@@ -47,7 +47,7 @@ pnpm --filter @logeek/bot dev
 
 ### ブランチ命名規則
 
-ブランチ名は `<種別>-<Issue番号>-<内容>` とし、内容は英小文字の kebab-case で簡潔に記述する。Issue がない場合は番号を省略する（例: `docs-update-setup`）。
+ブランチ名は `<種別>/<Issue番号>-<内容>` とし、内容は英小文字の kebab-case で簡潔に記述する。Issue がない場合は番号を省略する（例: `docs-update-setup`）。
 
 | 種別 | 用途 | 例 |
 | :--- | :--- | :--- |
