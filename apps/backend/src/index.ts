@@ -1,11 +1,5 @@
 import { serve } from "@hono/node-server";
-import { Hono } from "hono";
-
-const app = new Hono();
-
-app.get("/health", (c) => {
-  return c.json({ ok: true });
-});
+import { app } from "./app";
 
 const port = Number(process.env.PORT ?? 8787);
 
