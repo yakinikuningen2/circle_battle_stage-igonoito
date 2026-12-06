@@ -1,0 +1,119 @@
+# LoGeek 技術アーカイブ＆リアルタイムSNSギャラリー
+
+LoGeek Gallery は、サークル生が Discord から登録した作品を、公開 Web サイトで紹介する技術アーカイブです。まず Discord Bot、API、データベース、Web 画面をつなぐ MVP を開発し、その後リアルタイム更新や技術ノードグラフを追加します。
+
+## MVP の目標
+
+サークル生限定の Discord チャンネルで `/register` を実行すると作品が登録され、公開 Web サイトをリロードすると作品カードが一覧に表示される状態を目指します。
+
+```text
+Discord Bot → Hono API → PostgreSQL → Next.js 一覧画面
+```
+
+現在は開発初期段階です。フロントエンドの初期画面とバックエンドのヘルスチェック（`GET /health`）があり、作品の登録・一覧表示や Discord Bot は今後実装します。
+
+## MVP のスコープ
+
+| 領域 | MVP で実装する機能 | MVP 後に追加する機能 |
+| :--- | :--- | :--- |
+| Discord Bot | 限定チャンネルの権限チェック、`/register` と入力モーダル、登録 API の呼び出しと結果返信 | `/edit`、URL 差し替え、削除、ステータス切り替え |
+| バックエンド・DB | 共通 Zod スキーマ、DB テーブル、内部認証付き `POST /api/posts`、`GET /api/posts`、CORS、Railway への初期デプロイ | SSE 配信、GitHub・OGP 解析、`GET /api/graph`、更新・削除 API |
+| フロントエンド | 作品カード一覧、タイトル・コメント・ステータス・手動タグ・外部リンク、シンプルなレイアウト | `/graph`、アニメーション、リロードなしの更新、タグ検索、詳細モーダル |
+
+`/register` の入力項目は、タイトル、URL、一言コメント、ステータス、手動タグを予定しています。
+
+## 技術スタック
+
+| 領域 | 技術 | 用途 |
+| :--- | :--- | :--- |
+| 言語・パッケージ管理 | TypeScript、Node.js、pnpm Workspaces | モノレポと共通型の管理 |
+| フロントエンド | Next.js（App Router）、Tailwind CSS、shadcn/ui | 作品一覧と UI |
+| バックエンド | Hono、PostgreSQL、Drizzle ORM、Zod | API、データ保存、入力検証 |
+| Discord Bot | discord.js | コマンド、モーダル、権限チェック |
+| インフラ | Railway | Bot、API、PostgreSQL の運用を予定 |
+| テスト・CI | Vitest、Playwright、GitHub Actions | テストと CI を予定。初期は PR 時の型チェックを中心に運用 |
+| MVP 後の機能 | SSE、Octokit、Cheerio、react-force-graph-2d、Motion | リアルタイム更新、外部データ解析、グラフと演出を予定 |
+
+上記には採用予定の技術を含みます。現時点ですべての機能や依存パッケージが実装済みではありません。
+
+## リポジトリ構成
+
+```text
+apps/
+├── frontend/       # Next.js の画面
+├── backend/        # Hono API・DB 関連
+└── bot/            # Discord Bot
+packages/
+└── shared/         # 共通スキーマ・型定義
+.github/            # GitHub 関連の設定
+.env.example        # 環境変数の例
+CONTRIBUTING.md     # 開発ルール
+project.md          # プロジェクトガイド
+```
+
+## セットアップ
+
+Node.js 20 以上と Corepack を用意してください。パッケージマネージャーには pnpm 9.15.0 を使用します。
+
+```bash
+corepack enable
+pnpm install --frozen-lockfile
+cp .env.example .env
+```
+
+`.env.example` を参考に、必要な環境変数を設定してください。環境変数の設定先や読み込み方法は各機能の実装に合わせて整備します。`.env` やトークンなどの機密情報はコミットしないでください。
+
+```bash
+# 全ワークスペースを開発モードで起動
+pnpm dev
+
+# 個別に起動
+pnpm --filter @logeek/frontend dev
+pnpm --filter @logeek/backend dev
+pnpm --filter @logeek/bot dev
+
+# 型チェックとビルド
+pnpm typecheck
+pnpm build
+```
+
+フロントエンドは通常 `http://localhost:3000`、バックエンドは既定で `http://localhost:8787` で起動します。バックエンドのポートは `PORT` で変更できます。
+
+## チーム体制
+
+| 担当 | 役割 | 主な担当範囲 |
+| :--- | :--- | :--- |
+| メンバー A | フロントエンド | `apps/frontend/`、作品一覧。MVP 後は SSE 受信とグラフ・演出 |
+| メンバー B | Bot・書き込み系 | `apps/bot/`、登録 API、内部認証。MVP 後は編集・削除とイベント通知 |
+| メンバー C | コアバック・DB・基盤 | 共通スキーマ、DB・マイグレーション、一覧 API、Railway。MVP 後は解析・SSE 配信基盤 |
+
+## MVP の初期タスク案
+
+以下の番号は計画上の識別子であり、実際の GitHub Issue 番号とは限りません。
+
+- **共通基盤**
+  - 1. pnpm Workspaces の初期セットアップと環境変数・開発ルールの整備
+  - 2. `packages/shared` に投稿用 Zod スキーマと共通型を作成
+- **メンバー A：フロントエンド**
+  - 3. トップページと作品カードを作成し、ダミーデータを表示
+  - 4. `GET /api/posts` と連携して作品一覧を表示
+  - 5. ステータスバッジと作品 URL へのリンクを実装
+- **メンバー B：Bot・書き込み系**
+  - 6. 内部認証・入力検証・DB 保存を含む `POST /api/posts` を実装
+  - 7. Bot の起動処理と限定チャンネルの権限チェックを実装
+  - 8. `/register` と入力モーダルを作成し、登録 API に送信
+- **メンバー C：DB・読み込み系・基盤**
+  - 9. 投稿・タグ・中間テーブルのスキーマとマイグレーションを作成
+  - 10. タグを含む作品一覧を新しい順に返す `GET /api/posts` と CORS を実装
+  - 11. Railway に PostgreSQL・API・Bot の実行環境を構築し、疎通を確認
+
+## 開発ロードマップ
+
+1. **MVP**：Discord の `/register` から DB 保存、Web 一覧表示までを接続する。
+2. **リアルタイム・編集**：SSE による自動更新と `/edit` による編集・削除を追加する。
+3. **技術解析・グラフ**：GitHub・OGP 解析、最新 50 件とランダム 50 件の抽出、`/graph` を実装する。
+4. **改善・仕上げ**：テストプレイで見つけた課題を Issue 化し、UI、エラー処理、デモ用データなどを整える。
+
+## 開発への参加
+
+Issue、ブランチ、PR の進め方やコーディング規則は [CONTRIBUTING.md](./CONTRIBUTING.md) を参照してください。プロジェクトの目標と役割分担は [project.md](./project.md) にもまとめています。
