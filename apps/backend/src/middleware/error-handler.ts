@@ -1,10 +1,10 @@
 import type { ApiErrorCode, ApiErrorResponse } from "@logeek/shared";
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
-import { ZodError } from "zod";
 import { AppError } from "../errors/app-error";
 
 const INTERNAL_ERROR_MESSAGE = "サーバー内部でエラーが発生しました";
+const DEFAULT_CLIENT_ERROR_MESSAGE = "リクエストエラーが発生しました";
 const CLIENT_ERROR_ALLOWED_HEADERS = ["www-authenticate", "allow", "retry-after"] as const;
 const SERVICE_UNAVAILABLE_ALLOWED_HEADERS = ["retry-after"] as const;
 
@@ -45,19 +45,6 @@ const mapStatusToErrorCode = (status: number): ApiErrorCode => {
       }
       return "INTERNAL_SERVER_ERROR";
   }
-};
-
-const toFieldDetails = (error: ZodError): Record<string, string[]> => {
-  const flattened = error.flatten().fieldErrors;
-  const details: Record<string, string[]> = {};
-
-  for (const [key, messages] of Object.entries(flattened)) {
-    if (Array.isArray(messages) && messages.length > 0) {
-      details[key] = messages;
-    }
-  }
-
-  return details;
 };
 
 const logServerError = (err: Error, c: Context, status: number): void => {
@@ -102,28 +89,15 @@ export const handleError = (err: Error, c: Context): Response => {
     const body: ApiErrorResponse = {
       error: {
         code: err.code,
-        message: err.message,
+        message: err.message.trim() || DEFAULT_CLIENT_ERROR_MESSAGE,
         ...(err.details ? { details: err.details } : {}),
       },
     };
     return c.json(body, err.statusCode);
   }
 
-  if (err instanceof ZodError) {
-    const details = toFieldDetails(err);
-    const body: ApiErrorResponse = {
-      error: {
-        code: "BAD_REQUEST",
-        message: "入力値が不正です",
-        ...(Object.keys(details).length > 0 ? { details } : {}),
-      },
-    };
-    return c.json(body, 400);
-  }
-
   if (err instanceof HTTPException) {
     const status = err.status >= 400 && err.status < 600 ? err.status : 500;
-    const originalResponse = err.getResponse();
 
     if (status >= 500) {
       logServerError(err, c, status);
@@ -133,11 +107,13 @@ export const handleError = (err: Error, c: Context): Response => {
       error: {
         code: mapStatusToErrorCode(status),
         message:
-          status >= 500 ? INTERNAL_ERROR_MESSAGE : err.message || "リクエストエラーが発生しました",
+          status >= 500
+            ? INTERNAL_ERROR_MESSAGE
+            : err.message.trim() || DEFAULT_CLIENT_ERROR_MESSAGE,
       },
     };
 
-    return buildJsonErrorResponse(body, status, originalResponse.headers);
+    return buildJsonErrorResponse(body, status, err.res?.headers);
   }
 
   logServerError(err, c, 500);
