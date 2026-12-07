@@ -1,9 +1,10 @@
 import type { ApiErrorCode, ApiErrorResponse } from "@logeek/shared";
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
-import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { ZodError } from "zod";
 import { AppError } from "../errors/app-error";
+
+const INTERNAL_ERROR_MESSAGE = "サーバー内部でエラーが発生しました";
 
 const mapStatusToErrorCode = (status: number): ApiErrorCode => {
   switch (status) {
@@ -18,6 +19,9 @@ const mapStatusToErrorCode = (status: number): ApiErrorCode => {
     case 409:
       return "CONFLICT";
     default:
+      if (status >= 400 && status < 500) {
+        return "CLIENT_ERROR";
+      }
       return "INTERNAL_SERVER_ERROR";
   }
 };
@@ -35,8 +39,44 @@ const toFieldDetails = (error: ZodError): Record<string, string[]> => {
   return details;
 };
 
+const logServerError = (err: Error, c: Context, status: number): void => {
+  // 機密情報を含む可能性があるため、例外メッセージ本文はログに出力しない
+  console.error("Backend server error", {
+    name: err.name,
+    status,
+    method: c.req.method,
+    path: c.req.path,
+  });
+};
+
+const buildJsonErrorResponse = (
+  body: ApiErrorResponse,
+  status: number,
+  sourceHeaders?: Headers,
+): Response => {
+  const headers = new Headers(sourceHeaders);
+  headers.delete("Content-Length");
+  headers.set("Content-Type", "application/json; charset=UTF-8");
+
+  return new Response(JSON.stringify(body), {
+    status,
+    headers,
+  });
+};
+
 export const handleError = (err: Error, c: Context): Response => {
   if (err instanceof AppError) {
+    if (err.statusCode >= 500) {
+      logServerError(err, c, err.statusCode);
+      const body: ApiErrorResponse = {
+        error: {
+          code: "INTERNAL_SERVER_ERROR",
+          message: INTERNAL_ERROR_MESSAGE,
+        },
+      };
+      return c.json(body, err.statusCode);
+    }
+
     const body: ApiErrorResponse = {
       error: {
         code: err.code,
@@ -59,33 +99,31 @@ export const handleError = (err: Error, c: Context): Response => {
     return c.json(body, 400);
   }
 
-  if (err instanceof SyntaxError) {
-    const body: ApiErrorResponse = {
-      error: {
-        code: "BAD_REQUEST",
-        message: "リクエストボディのJSON形式が不正です",
-      },
-    };
-    return c.json(body, 400);
-  }
-
   if (err instanceof HTTPException) {
-    const status = err.status as ContentfulStatusCode;
+    const status = err.status >= 400 && err.status < 600 ? err.status : 500;
+    const originalResponse = err.getResponse();
+
+    if (status >= 500) {
+      logServerError(err, c, status);
+    }
+
     const body: ApiErrorResponse = {
       error: {
         code: mapStatusToErrorCode(status),
-        message: status >= 500 ? "サーバー内部でエラーが発生しました" : err.message,
+        message:
+          status >= 500 ? INTERNAL_ERROR_MESSAGE : err.message || "リクエストエラーが発生しました",
       },
     };
-    return c.json(body, status);
+
+    return buildJsonErrorResponse(body, status, originalResponse.headers);
   }
 
-  console.error("Unhandled backend error:", err.message);
+  logServerError(err, c, 500);
 
   const body: ApiErrorResponse = {
     error: {
       code: "INTERNAL_SERVER_ERROR",
-      message: "サーバー内部でエラーが発生しました",
+      message: INTERNAL_ERROR_MESSAGE,
     },
   };
   return c.json(body, 500);

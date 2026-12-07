@@ -1,10 +1,12 @@
 import { apiErrorResponseSchema } from "@logeek/shared";
 import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { app, createApp } from "./app";
 import { AppError } from "./errors/app-error";
 import { parseAllowedOrigins } from "./middleware/cors";
+import { parseJsonBody } from "./utils/parse-json-body";
 
 describe("GET /health", () => {
   it("200 と ok: true を返す", async () => {
@@ -28,7 +30,7 @@ describe("共通エラーハンドリング", () => {
     expect(body.error.code).toBe("NOT_FOUND");
   });
 
-  it("AppError を指定ステータスと統一エラー形式で返す", async () => {
+  it("4xx の AppError を指定ステータスと統一エラー形式で返す", async () => {
     const testApp = createApp();
     testApp.get("/test-app-error", () => {
       throw new AppError({
@@ -48,6 +50,58 @@ describe("共通エラーハンドリング", () => {
     });
   });
 
+  it("500系の AppError では内部メッセージと details を返さず公開メッセージのみ返す", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const testApp = createApp();
+    testApp.get("/test-app-500", () => {
+      throw new AppError({
+        statusCode: 503,
+        code: "INTERNAL_SERVER_ERROR",
+        message: "db secret connection string leaked",
+        details: { db: ["postgres://user:secret@host/db"] },
+      });
+    });
+
+    const res = await testApp.request("/test-app-500");
+
+    expect(res.status).toBe(503);
+    const rawText = await res.text();
+    expect(rawText).not.toContain("db secret connection string leaked");
+    expect(rawText).not.toContain("postgres://");
+    const body = apiErrorResponseSchema.parse(JSON.parse(rawText));
+    expect(body.error).toEqual({
+      code: "INTERNAL_SERVER_ERROR",
+      message: "サーバー内部でエラーが発生しました",
+    });
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain("db secret connection string leaked");
+  });
+
+  it("500系の AppError では内部メッセージと details を返さず公開メッセージのみ返す", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const testApp = createApp();
+    testApp.get("/test-app-500", () => {
+      throw new AppError({
+        statusCode: 503,
+        code: "INTERNAL_SERVER_ERROR",
+        message: "db secret connection string leaked",
+        details: { db: ["postgres://user:secret@host/db"] },
+      });
+    });
+
+    const res = await testApp.request("/test-app-500");
+
+    expect(res.status).toBe(503);
+    const rawText = await res.text();
+    expect(rawText).not.toContain("db secret connection string leaked");
+    expect(rawText).not.toContain("postgres://");
+    const body = apiErrorResponseSchema.parse(JSON.parse(rawText));
+    expect(body.error).toEqual({
+      code: "INTERNAL_SERVER_ERROR",
+      message: "サーバー内部でエラーが発生しました",
+    });
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain("db secret connection string leaked");
+  });
+
   it("ZodError を 400 BAD_REQUEST とフィールド詳細に変換する", async () => {
     const testApp = createApp();
     const schema = z.object({ title: z.string().min(1, "タイトルは必須です") });
@@ -64,10 +118,10 @@ describe("共通エラーハンドリング", () => {
     expect(body.error.details?.title).toEqual(["タイトルは必須です"]);
   });
 
-  it("不正な JSON リクエスト時の SyntaxError を 400 BAD_REQUEST に変換する", async () => {
+  it("parseJsonBody でリクエスト JSON が不正な場合は 400 BAD_REQUEST を返す", async () => {
     const testApp = createApp();
     testApp.post("/test-json", async (c) => {
-      await c.req.json();
+      await parseJsonBody(c);
       return c.json({ ok: true });
     });
 
@@ -82,8 +136,56 @@ describe("共通エラーハンドリング", () => {
     expect(body.error.code).toBe("BAD_REQUEST");
   });
 
-  it("予期しない例外時は内部メッセージを露出せず 500 を返す", async () => {
+  it("サーバー内部で発生した SyntaxError は 500 INTERNAL_SERVER_ERROR として扱う", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
+    const testApp = createApp();
+    testApp.get("/test-internal-syntax", () => {
+      JSON.parse("{broken-external-payload");
+      return new Response("ok");
+    });
+
+    const res = await testApp.request("/test-internal-syntax");
+
+    expect(res.status).toBe(500);
+    const body = apiErrorResponseSchema.parse(await res.json());
+    expect(body.error.code).toBe("INTERNAL_SERVER_ERROR");
+  });
+
+  it("HTTPException で必要なレスポンスヘッダーを引き継ぎ、未定義の 4xx を CLIENT_ERROR にマップする", async () => {
+    const testApp = createApp();
+    testApp.get("/test-http-401", () => {
+      throw new HTTPException(401, {
+        message: "認証が必要です",
+        res: new Response(null, {
+          status: 401,
+          headers: { "WWW-Authenticate": 'Bearer realm="logeek"' },
+        }),
+      });
+    });
+    testApp.get("/test-http-422", () => {
+      throw new HTTPException(422, { message: "処理できない入力です" });
+    });
+
+    const res401 = await testApp.request("/test-http-401", {
+      headers: { Origin: "http://localhost:3000" },
+    });
+    expect(res401.status).toBe(401);
+    expect(res401.headers.get("WWW-Authenticate")).toBe('Bearer realm="logeek"');
+    expect(res401.headers.get("Access-Control-Allow-Origin")).toBe("http://localhost:3000");
+    const body401 = apiErrorResponseSchema.parse(await res401.json());
+    expect(body401.error.code).toBe("UNAUTHORIZED");
+
+    const res422 = await testApp.request("/test-http-422");
+    expect(res422.status).toBe(422);
+    const body422 = apiErrorResponseSchema.parse(await res422.json());
+    expect(body422.error).toEqual({
+      code: "CLIENT_ERROR",
+      message: "処理できない入力です",
+    });
+  });
+
+  it("予期しない例外時は内部メッセージを露出せずログにも生メッセージを出さない", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const testApp = createApp();
     const child = new Hono();
     child.get("/boom", () => {
@@ -98,6 +200,7 @@ describe("共通エラーハンドリング", () => {
     expect(rawText).not.toContain("internal db password leak");
     const body = apiErrorResponseSchema.parse(JSON.parse(rawText));
     expect(body.error.code).toBe("INTERNAL_SERVER_ERROR");
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain("internal db password leak");
   });
 });
 

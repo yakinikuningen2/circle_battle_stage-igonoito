@@ -17,6 +17,17 @@ describe("apiErrorResponseSchema", () => {
     expect(parsed.error.details?.url).toEqual(["有効なURLを入力してください"]);
   });
 
+  it("汎用4xx用の CLIENT_ERROR コードをパースできる", () => {
+    const parsed = apiErrorResponseSchema.parse({
+      error: {
+        code: "CLIENT_ERROR",
+        message: "リクエストを処理できませんでした",
+      },
+    });
+
+    expect(parsed.error.code).toBe("CLIENT_ERROR");
+  });
+
   it("未知のエラーコードや空メッセージを拒否する", () => {
     expect(() =>
       apiErrorResponseSchema.parse({
