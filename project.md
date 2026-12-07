@@ -19,8 +19,8 @@
 ## 3. コンフリクト回避ルール
 
 1. **`apps/backend` は機能ごとにファイルを分ける**
-   - `src/index.ts` に直接ロジックを書かず、DB関連は `src/db/`、APIルートは `src/routes/`（書き込み系・読み込み系などで別ファイル）へ分割する。
-   - `src/index.ts` には `app.route(...)` でのマウントのみを記述する。
+   - `src/app.ts`（`createApp()`）や `src/index.ts` に直接ロジックを書かず、DB関連は `src/db/`、APIルートは `src/routes/`（書き込み系・読み込み系などで別ファイル）へ分割する。
+   - `src/app.ts` には `app.route(...)` でのマウントのみを記述し、`src/index.ts` はサーバー起動のみを行う。
 
 2. **`packages/shared` を最初に `main` へマージする**
    - 最初にメンバーCが `packages/shared/` の共通 Zod スキーマ・型定義を `main` にマージする。
