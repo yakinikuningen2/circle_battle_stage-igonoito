@@ -5,6 +5,27 @@ import { ZodError } from "zod";
 import { AppError } from "../errors/app-error";
 
 const INTERNAL_ERROR_MESSAGE = "サーバー内部でエラーが発生しました";
+const CLIENT_ERROR_ALLOWED_HEADERS = ["www-authenticate", "allow", "retry-after"] as const;
+const SERVICE_UNAVAILABLE_ALLOWED_HEADERS = ["retry-after"] as const;
+
+const pickAllowedExceptionHeaders = (sourceHeaders: Headers, status: number): Headers => {
+  const headers = new Headers();
+  const allowedNames =
+    status >= 500
+      ? status === 503
+        ? SERVICE_UNAVAILABLE_ALLOWED_HEADERS
+        : []
+      : CLIENT_ERROR_ALLOWED_HEADERS;
+
+  for (const name of allowedNames) {
+    const value = sourceHeaders.get(name);
+    if (value !== null) {
+      headers.set(name, value);
+    }
+  }
+
+  return headers;
+};
 
 const mapStatusToErrorCode = (status: number): ApiErrorCode => {
   switch (status) {
@@ -54,8 +75,9 @@ const buildJsonErrorResponse = (
   status: number,
   sourceHeaders?: Headers,
 ): Response => {
-  const headers = new Headers(sourceHeaders);
-  headers.delete("Content-Length");
+  const headers = sourceHeaders
+    ? pickAllowedExceptionHeaders(sourceHeaders, status)
+    : new Headers();
   headers.set("Content-Type", "application/json; charset=UTF-8");
 
   return new Response(JSON.stringify(body), {
