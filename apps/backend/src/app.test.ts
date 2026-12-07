@@ -223,60 +223,6 @@ describe("共通エラーハンドリング", () => {
     expect(evilOriginRes.headers.get("Content-Encoding")).toBeNull();
     expect(evilOriginRes.headers.get("WWW-Authenticate")).toBe('Bearer realm="logeek"');
     expect(evilOriginRes.headers.get("Retry-After")).toBe("30");
-    expect(apiErrorResponseSchema.parse(await evilOriginRes.json()).error.code).toBe("UNAUTHORIZED");
-
-    const res503 = await testApp.request("/test-http-503");
-    expect(res503.status).toBe(503);
-    expect(res503.headers.get("Retry-After")).toBe("60");
-    expect(res503.headers.get("X-Debug-Upstream")).toBeNull();
-    expect(res503.headers.get("Content-Encoding")).toBeNull();
-    const raw503Text = await res503.text();
-    expect(raw503Text).not.toContain("redis://secret");
-    expect(apiErrorResponseSchema.parse(JSON.parse(raw503Text)).error).toEqual({
-      code: "INTERNAL_SERVER_ERROR",
-      message: "サーバー内部でエラーが発生しました",
-    });
-  });
-
-  it("HTTPException の元の CORS・Content-Encoding・503診断ヘッダーを遮断し、必要な標準ヘッダーのみ引き継ぐ", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const testApp = createApp();
-    testApp.get("/test-http-cors-gzip", () => {
-      throw new HTTPException(401, {
-        message: "認証が必要です",
-        res: new Response("compressed-body", {
-          status: 401,
-          headers: {
-            "WWW-Authenticate": 'Bearer realm="logeek"',
-            "Retry-After": "30",
-            "Access-Control-Allow-Origin": "https://evil.example.com",
-            "Content-Encoding": "gzip",
-          },
-        }),
-      });
-    });
-    testApp.get("/test-http-503", () => {
-      throw new HTTPException(503, {
-        message: "internal upstream redis://secret failed",
-        res: new Response(null, {
-          status: 503,
-          headers: {
-            "Retry-After": "60",
-            "X-Debug-Upstream": "postgres://secret@internal:5432",
-            "Content-Encoding": "gzip",
-          },
-        }),
-      });
-    });
-
-    const evilOriginRes = await testApp.request("/test-http-cors-gzip", {
-      headers: { Origin: "https://evil.example.com" },
-    });
-    expect(evilOriginRes.status).toBe(401);
-    expect(evilOriginRes.headers.get("Access-Control-Allow-Origin")).toBeNull();
-    expect(evilOriginRes.headers.get("Content-Encoding")).toBeNull();
-    expect(evilOriginRes.headers.get("WWW-Authenticate")).toBe('Bearer realm="logeek"');
-    expect(evilOriginRes.headers.get("Retry-After")).toBe("30");
     expect(apiErrorResponseSchema.parse(await evilOriginRes.json()).error.code).toBe(
       "UNAUTHORIZED",
     );
