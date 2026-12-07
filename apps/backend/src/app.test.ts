@@ -7,6 +7,7 @@ import { app, createApp } from "./app";
 import { AppError } from "./errors/app-error";
 import { parseAllowedOrigins } from "./middleware/cors";
 import { parseJsonBody } from "./utils/parse-json-body";
+import { validateInput } from "./utils/validate-input";
 
 describe("GET /health", () => {
   it("200 と ok: true を返す", async () => {
@@ -18,8 +19,15 @@ describe("GET /health", () => {
 });
 
 describe("共通エラーハンドリング", () => {
+  const originalCorsOrigin = process.env.CORS_ORIGIN;
+
   afterEach(() => {
     vi.restoreAllMocks();
+    if (originalCorsOrigin === undefined) {
+      delete process.env.CORS_ORIGIN;
+    } else {
+      process.env.CORS_ORIGIN = originalCorsOrigin;
+    }
   });
 
   it("存在しないルートに対して統一形式の 404 を返す", async () => {
@@ -50,30 +58,24 @@ describe("共通エラーハンドリング", () => {
     });
   });
 
-  it("500系の AppError では内部メッセージと details を返さず公開メッセージのみ返す", async () => {
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  it("4xx の AppError で空メッセージが渡された場合は既定文言にフォールバックする", async () => {
     const testApp = createApp();
-    testApp.get("/test-app-500", () => {
+    testApp.get("/test-empty-app-error", () => {
       throw new AppError({
-        statusCode: 503,
-        code: "INTERNAL_SERVER_ERROR",
-        message: "db secret connection string leaked",
-        details: { db: ["postgres://user:secret@host/db"] },
+        statusCode: 400,
+        code: "BAD_REQUEST",
+        message: "   ",
       });
     });
 
-    const res = await testApp.request("/test-app-500");
+    const res = await testApp.request("/test-empty-app-error");
 
-    expect(res.status).toBe(503);
-    const rawText = await res.text();
-    expect(rawText).not.toContain("db secret connection string leaked");
-    expect(rawText).not.toContain("postgres://");
-    const body = apiErrorResponseSchema.parse(JSON.parse(rawText));
+    expect(res.status).toBe(400);
+    const body = apiErrorResponseSchema.parse(await res.json());
     expect(body.error).toEqual({
-      code: "INTERNAL_SERVER_ERROR",
-      message: "サーバー内部でエラーが発生しました",
+      code: "BAD_REQUEST",
+      message: "リクエストエラーが発生しました",
     });
-    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain("db secret connection string leaked");
   });
 
   it("500系の AppError では内部メッセージと details を返さず公開メッセージのみ返す", async () => {
@@ -102,20 +104,47 @@ describe("共通エラーハンドリング", () => {
     expect(JSON.stringify(errorSpy.mock.calls)).not.toContain("db secret connection string leaked");
   });
 
-  it("ZodError を 400 BAD_REQUEST とフィールド詳細に変換する", async () => {
+  it("validateInput はリクエスト入力の検証失敗を 400 BAD_REQUEST とフィールド詳細に変換する", async () => {
     const testApp = createApp();
     const schema = z.object({ title: z.string().min(1, "タイトルは必須です") });
-    testApp.post("/test-zod", () => {
-      schema.parse({ title: "" });
-      return new Response("ok");
+    testApp.post("/test-validate-input", async (c) => {
+      const raw = await parseJsonBody(c);
+      validateInput(schema, raw);
+      return c.json({ ok: true });
     });
 
-    const res = await testApp.request("/test-zod", { method: "POST" });
+    const res = await testApp.request("/test-validate-input", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "" }),
+    });
 
     expect(res.status).toBe(400);
     const body = apiErrorResponseSchema.parse(await res.json());
     expect(body.error.code).toBe("BAD_REQUEST");
     expect(body.error.details?.title).toEqual(["タイトルは必須です"]);
+  });
+
+  it("サーバー側データ検証で発生した ZodError は 500 INTERNAL_SERVER_ERROR として扱い詳細を返さない", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const testApp = createApp();
+    const responseSchema = z.object({ internalToken: z.string().min(1) });
+    testApp.get("/test-server-zod", () => {
+      responseSchema.parse({ internalToken: 123 });
+      return new Response("ok");
+    });
+
+    const res = await testApp.request("/test-server-zod");
+
+    expect(res.status).toBe(500);
+    const rawText = await res.text();
+    expect(rawText).not.toContain("internalToken");
+    const body = apiErrorResponseSchema.parse(JSON.parse(rawText));
+    expect(body.error).toEqual({
+      code: "INTERNAL_SERVER_ERROR",
+      message: "サーバー内部でエラーが発生しました",
+    });
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain("internalToken");
   });
 
   it("parseJsonBody でリクエスト JSON が不正な場合は 400 BAD_REQUEST を返す", async () => {
@@ -152,6 +181,7 @@ describe("共通エラーハンドリング", () => {
   });
 
   it("HTTPException で必要なレスポンスヘッダーを引き継ぎ、未定義の 4xx を CLIENT_ERROR にマップする", async () => {
+    process.env.CORS_ORIGIN = "http://localhost:3000";
     const testApp = createApp();
     testApp.get("/test-http-401", () => {
       throw new HTTPException(401, {
@@ -181,6 +211,36 @@ describe("共通エラーハンドリング", () => {
     expect(body422.error).toEqual({
       code: "CLIENT_ERROR",
       message: "処理できない入力です",
+    });
+  });
+
+  it("HTTPException で上流レスポンス本文が読み取り済みでも 503 と Retry-After を維持する", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const testApp = createApp();
+    testApp.get("/test-consumed-503", async () => {
+      const upstreamRes = new Response("upstream busy", {
+        status: 503,
+        headers: {
+          "Retry-After": "120",
+          "X-Debug-Detail": "internal-upstream-host",
+        },
+      });
+      await upstreamRes.text();
+      throw new HTTPException(503, {
+        message: "upstream unavailable",
+        res: upstreamRes,
+      });
+    });
+
+    const res = await testApp.request("/test-consumed-503");
+
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("120");
+    expect(res.headers.get("X-Debug-Detail")).toBeNull();
+    const body = apiErrorResponseSchema.parse(await res.json());
+    expect(body.error).toEqual({
+      code: "INTERNAL_SERVER_ERROR",
+      message: "サーバー内部でエラーが発生しました",
     });
   });
 
@@ -271,16 +331,16 @@ describe("CORS 設定", () => {
     }
   });
 
-  it("カンマ区切りの CORS_ORIGIN をパースでき、末尾スラッシュを正規化する", () => {
-    expect(parseAllowedOrigins("https://a.example.com/, https://b.example.com")).toEqual([
+  it("カンマ区切りの CORS_ORIGIN をパースでき、デフォルトポートや末尾スラッシュを正規化する", () => {
+    expect(parseAllowedOrigins("https://a.example.com:443/, http://b.example.com:80")).toEqual([
       "https://a.example.com",
-      "https://b.example.com",
+      "http://b.example.com",
     ]);
     expect(parseAllowedOrigins(undefined)).toEqual(["http://localhost:3000"]);
   });
 
-  it("許可されたオリジンには Access-Control-Allow-Origin を付与し、未許可オリジンには付与しない", async () => {
-    process.env.CORS_ORIGIN = "https://gallery.example.com";
+  it("許可されたオリジン（:443 指定含む）には Access-Control-Allow-Origin を付与し、未許可オリジンには付与しない", async () => {
+    process.env.CORS_ORIGIN = "https://gallery.example.com:443";
 
     const allowedRes = await app.request("/health", {
       headers: { Origin: "https://gallery.example.com" },
