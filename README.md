@@ -63,7 +63,7 @@ cp .env.example .env
 
 `.env.example` を参考に、必要な環境変数を設定してください。環境変数の設定先や読み込み方法は各機能の実装に合わせて整備します。`.env` やトークンなどの機密情報はコミットしないでください。
 
-Discord Bot の起動には `DISCORD_TOKEN`、`DISCORD_GUILD_ID`、`DISCORD_ALLOWED_CHANNEL_ID` を実行環境に設定してください。`DISCORD_ALLOWED_ROLE_ID` を設定すると、許可チャンネルでそのロールを持つメンバーに実行を限定します。リポジトリルートの `.env` を使ってローカル起動する場合は、`pnpm --filter @logeek/bot exec tsx --env-file=../../.env src/index.ts` を実行してください。
+Discord Bot の起動には `DISCORD_TOKEN`、`DISCORD_CLIENT_ID`、`DISCORD_GUILD_ID`、`DISCORD_ALLOWED_CHANNEL_ID`、`BACKEND_API_URL`、`INTERNAL_API_SECRET` を実行環境に設定してください。`DISCORD_ALLOWED_ROLE_ID` を設定すると、許可チャンネルでそのロールを持つメンバーに実行を限定します。リポジトリルートの `.env` を使ってローカル起動する場合は、`pnpm --filter @logeek/bot exec tsx --env-file=../../.env src/index.ts` を実行してください。
 
 バックエンドの起動には `DATABASE_URL` を設定してください（`pnpm --filter @logeek/backend dev` や `pnpm dev` 実行時は、リポジトリルートの `.env` が存在すれば自動で読み込みます）。マイグレーション（`pnpm --filter @logeek/backend db:migrate`）を実行する際は、あらかじめ `DATABASE_URL` を環境変数に設定して実行してください。
 
