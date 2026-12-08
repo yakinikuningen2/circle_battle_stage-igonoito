@@ -10,7 +10,7 @@ LoGeek Gallery は、サークル生が Discord から登録した作品を、�
 Discord Bot → Hono API → PostgreSQL → Next.js 一覧画面
 ```
 
-現在は開発初期段階です。フロントエンドの初期画面とバックエンドのヘルスチェック（`GET /health`）があり、作品の登録・一覧表示や Discord Bot は今後実装します。
+現在は開発初期段階です。フロントエンドの初期画面、バックエンドのヘルスチェック（`GET /health`）、Discord Bot の起動・権限チェック基盤があります。作品の登録・一覧表示は今後実装します。
 
 ## MVP のスコープ
 
@@ -62,6 +62,8 @@ cp .env.example .env
 ```
 
 `.env.example` を参考に、必要な環境変数を設定してください。環境変数の設定先や読み込み方法は各機能の実装に合わせて整備します。`.env` やトークンなどの機密情報はコミットしないでください。
+
+Discord Bot の起動には `DISCORD_TOKEN`、`DISCORD_GUILD_ID`、`DISCORD_ALLOWED_CHANNEL_ID` を実行環境に設定してください。`DISCORD_ALLOWED_ROLE_ID` を設定すると、許可チャンネルでそのロールを持つメンバーに実行を限定します。リポジトリルートの `.env` を使ってローカル起動する場合は、`pnpm --filter @logeek/bot exec tsx --env-file=../../.env src/index.ts` を実行してください。
 
 ```bash
 # 全ワークスペースを開発モードで起動
