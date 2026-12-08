@@ -42,9 +42,7 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
             <h2>タグ</h2>
             <div className="tags">
               {post.tags.map((tag) => (
-                <Link key={tag} href={`/?tag=${encodeURIComponent(tag)}`}>
-                  #{tag}
-                </Link>
+                <span key={tag}>#{tag}</span>
               ))}
             </div>
           </section>

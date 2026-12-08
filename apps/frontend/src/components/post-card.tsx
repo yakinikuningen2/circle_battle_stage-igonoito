@@ -59,16 +59,10 @@ export function PostCard({
           )}
           <p className="excerpt">{post.comment || "この作品の紹介文はまだありません。"}</p>
           <div className="tags" aria-label="使用技術">
-            {post.tags.slice(0, 3).map((tag, index) =>
-              showDetail ? (
-                <a key={`${tag}-${index}`} href={`/?tag=${encodeURIComponent(tag)}`}>
-                  #{tag}
-                </a>
-              ) : (
-                <span key={`${tag}-${index}`}>#{tag}</span>
-              ),
-            )}
-            {post.tags.length > 3 && <span>+{post.tags.length - 3}</span>}
+            {(showDetail ? post.tags.slice(0, 3) : post.tags).map((tag, index) => (
+              <span key={`${tag}-${index}`}>#{tag}</span>
+            ))}
+            {showDetail && post.tags.length > 3 && <span>+{post.tags.length - 3}</span>}
           </div>
           <div className="card-bottom">
             {details && (

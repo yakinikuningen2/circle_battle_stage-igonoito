@@ -58,9 +58,23 @@ describe("PostCard", () => {
   });
 
   it("does not link API posts to mock detail pages", () => {
-    const html = renderToStaticMarkup(<PostCard post={post} showDetail={false} />);
+    const html = renderToStaticMarkup(
+      <PostCard
+        post={{ ...post, tags: ["React", "TypeScript", "Node.js", "PostgreSQL"] }}
+        showDetail={false}
+      />,
+    );
     expect(html).not.toContain(`/posts/${post.id}`);
     expect(html).toContain(`href="${post.url}"`);
+    expect(html).toContain("#PostgreSQL");
+    expect(html).not.toContain("+1");
+  });
+
+  it("shows sample tags as labels and keeps the detail link", () => {
+    const html = renderToStaticMarkup(<PostCard post={post} />);
+    expect(html).toContain("<span>#React</span>");
+    expect(html).not.toContain("/?tag=");
+    expect(html).toContain(`href="/posts/${post.id}"`);
   });
 
   it("escapes user content instead of interpreting HTML", () => {
