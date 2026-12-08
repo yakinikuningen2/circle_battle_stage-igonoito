@@ -5,7 +5,7 @@ import { createApp } from "../app";
 import type { Database } from "../db/client";
 import { postTags, posts, tags } from "../db/schema";
 import { handleError, handleNotFound } from "../middleware/error-handler";
-import { createPost } from "../services/post-write-service";
+import { createPost, deletePost, updatePost } from "../services/post-write-service";
 import { createPostsWriteRoutes, type PostsWriteRouteDeps } from "./posts-write";
 
 const TEST_SECRET = "super-secret-internal-token-value";
@@ -21,8 +21,22 @@ const createTestApp = (deps: PostsWriteRouteDeps = {}): Hono => {
   return testApp;
 };
 
+interface FakePostRecord {
+  id: string;
+  title: string;
+  url: string;
+  comment: string;
+  status: "wip" | "published";
+  ogpImageUrl: string | null;
+  authorDiscordId: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 interface FakeDbOptions {
+  existingPosts?: FakePostRecord[];
   existingTags?: Array<{ id: string; name: string }>;
+  existingPostTags?: Array<{ postId: string; tagId: string }>;
   failOnPostTagsInsert?: boolean;
 }
 
@@ -30,17 +44,50 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
   const insertedPosts: Array<Record<string, unknown>> = [];
   const insertedTagBatches: Array<Array<{ name: string }>> = [];
   const insertedPostTagBatches: Array<Array<{ postId: string; tagId: string }>> = [];
+  const postStore = new Map<string, FakePostRecord>(
+    (options.existingPosts ?? []).map((post) => [post.id, { ...post }]),
+  );
   const tagStore = new Map<string, string>(
     (options.existingTags ?? []).map((tag) => [tag.name, tag.id]),
   );
+  let postTagStore: Array<{ postId: string; tagId: string }> = [
+    ...(options.existingPostTags ?? []),
+  ];
   const generatedTagIds = [SAMPLE_TAG_TS_ID, SAMPLE_TAG_HONO_ID].filter(
     (id) => !Array.from(tagStore.values()).includes(id),
   );
   let tagSeq = 0;
   let transactionCalled = false;
+  let forUpdateCalled = false;
 
   const createdAt = new Date("2026-04-01T12:00:00.000Z");
   const updatedAt = new Date("2026-04-01T12:00:00.000Z");
+
+  const extractStringParams = (condition: unknown): string[] => {
+    const params: string[] = [];
+    const visit = (node: unknown): void => {
+      if (!node || typeof node !== "object") {
+        return;
+      }
+      if (
+        "queryChunks" in node &&
+        Array.isArray((node as { queryChunks: unknown[] }).queryChunks)
+      ) {
+        for (const chunk of (node as { queryChunks: unknown[] }).queryChunks) {
+          visit(chunk);
+        }
+        return;
+      }
+      if ("value" in node) {
+        const val = (node as { value: unknown }).value;
+        if (typeof val === "string") {
+          params.push(val);
+        }
+      }
+    };
+    visit(condition);
+    return params;
+  };
 
   const tx = {
     insert: (table: unknown) => ({
@@ -48,20 +95,20 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
         if (table === posts) {
           const row = values as Record<string, unknown>;
           insertedPosts.push(row);
+          const created: FakePostRecord = {
+            id: SAMPLE_POST_ID,
+            title: row.title as string,
+            url: row.url as string,
+            comment: row.comment as string,
+            status: row.status as "wip" | "published",
+            ogpImageUrl: null,
+            authorDiscordId: row.authorDiscordId as string,
+            createdAt,
+            updatedAt,
+          };
+          postStore.set(created.id, created);
           return {
-            returning: async () => [
-              {
-                id: SAMPLE_POST_ID,
-                title: row.title as string,
-                url: row.url as string,
-                comment: row.comment as string,
-                status: row.status as "wip" | "published",
-                ogpImageUrl: null,
-                authorDiscordId: row.authorDiscordId as string,
-                createdAt,
-                updatedAt,
-              },
-            ],
+            returning: async () => [created],
           };
         }
 
@@ -91,6 +138,15 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
               if (options.failOnPostTagsInsert) {
                 throw new Error("db connection lost during post_tags insert");
               }
+              for (const row of rows) {
+                if (
+                  !postTagStore.some(
+                    (existing) => existing.postId === row.postId && existing.tagId === row.tagId,
+                  )
+                ) {
+                  postTagStore.push(row);
+                }
+              }
             },
           };
         }
@@ -98,18 +154,121 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
         throw new Error("Unexpected table");
       },
     }),
+    update: (table: unknown) => {
+      if (table !== posts) {
+        throw new Error("Unexpected update table");
+      }
+      return {
+        set: (values: Partial<FakePostRecord>) => ({
+          where: (condition: unknown) => ({
+            returning: async () => {
+              const [targetId, expectedAuthorId] = extractStringParams(condition);
+              if (!targetId) {
+                return [];
+              }
+              const current = postStore.get(targetId);
+              if (!current) {
+                return [];
+              }
+              if (expectedAuthorId && current.authorDiscordId !== expectedAuthorId) {
+                return [];
+              }
+              const next: FakePostRecord = {
+                ...current,
+                ...values,
+              };
+              postStore.set(targetId, next);
+              return [next];
+            },
+          }),
+        }),
+      };
+    },
+    delete: (table: unknown) => ({
+      where: (condition: unknown) => {
+        const [targetId, expectedAuthorId] = extractStringParams(condition);
+        if (table === posts) {
+          return {
+            returning: async () => {
+              if (!targetId) {
+                return [];
+              }
+              const current = postStore.get(targetId);
+              if (!current) {
+                return [];
+              }
+              if (expectedAuthorId && current.authorDiscordId !== expectedAuthorId) {
+                return [];
+              }
+              postStore.delete(targetId);
+              postTagStore = postTagStore.filter((row) => row.postId !== targetId);
+              return [{ id: targetId }];
+            },
+          };
+        }
+        if (table === postTags) {
+          return (async () => {
+            if (targetId) {
+              postTagStore = postTagStore.filter((row) => row.postId !== targetId);
+            }
+          })();
+        }
+        throw new Error("Unexpected delete table");
+      },
+    }),
     select: () => ({
       from: (table: unknown) => {
-        if (table !== tags) {
-          throw new Error("Unexpected select table");
+        if (table === tags) {
+          return {
+            where: async () =>
+              Array.from(tagStore.entries()).map(([name, id]) => ({
+                id,
+                name,
+              })),
+          };
         }
-        return {
-          where: async () =>
-            Array.from(tagStore.entries()).map(([name, id]) => ({
-              id,
-              name,
-            })),
-        };
+        if (table === posts) {
+          return {
+            where: (condition: unknown) => {
+              const [targetId] = extractStringParams(condition);
+              const resolveRows = async () => {
+                if (!targetId) {
+                  return [];
+                }
+                const found = postStore.get(targetId);
+                return found ? [found] : [];
+              };
+              return {
+                for: (mode: string) => {
+                  if (mode === "update") {
+                    forUpdateCalled = true;
+                  }
+                  return resolveRows();
+                },
+              };
+            },
+          };
+        }
+        if (table === postTags) {
+          return {
+            innerJoin: () => ({
+              where: (condition: unknown) => ({
+                orderBy: async () => {
+                  const [targetId] = extractStringParams(condition);
+                  const tagNameById = new Map(
+                    Array.from(tagStore.entries()).map(([name, id]) => [id, name]),
+                  );
+                  return postTagStore
+                    .filter((row) => row.postId === targetId)
+                    .map((row) => ({ name: tagNameById.get(row.tagId) ?? "" }))
+                    .filter((row) => row.name.length > 0)
+                    .sort((a, b) => a.name.localeCompare(b.name));
+                },
+              }),
+            }),
+          };
+        }
+        throw new Error("Unexpected select table");
       },
     }),
   };
@@ -125,6 +284,13 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
     db,
     get transactionCalled() {
       return transactionCalled;
+    },
+    get forUpdateCalled() {
+      return forUpdateCalled;
+    },
+    postStore,
+    get postTagStore() {
+      return postTagStore;
     },
     insertedPosts,
     insertedTagBatches,
@@ -462,5 +628,425 @@ describe("POST /api/posts", () => {
         ],
       ]);
     });
+  });
+});
+
+describe("PATCH /api/posts/:id", () => {
+  const originalSecret = process.env.INTERNAL_API_SECRET;
+  const OWNER_ID = "123456789012345678";
+  const OTHER_USER_ID = "999999999999999999";
+
+  const createSeededFakeDb = () =>
+    createFakeDb({
+      existingPosts: [
+        {
+          id: SAMPLE_POST_ID,
+          title: "初期タイトル",
+          url: "https://example.com/initial",
+          comment: "初期コメント",
+          status: "wip",
+          ogpImageUrl: null,
+          authorDiscordId: OWNER_ID,
+          createdAt: new Date("2026-04-01T12:00:00.000Z"),
+          updatedAt: new Date("2026-04-01T12:00:00.000Z"),
+        },
+      ],
+      existingTags: [
+        { id: SAMPLE_TAG_TS_ID, name: "TypeScript" },
+        { id: SAMPLE_TAG_HONO_ID, name: "Hono" },
+      ],
+      existingPostTags: [
+        { postId: SAMPLE_POST_ID, tagId: SAMPLE_TAG_TS_ID },
+        { postId: SAMPLE_POST_ID, tagId: SAMPLE_TAG_HONO_ID },
+      ],
+    });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (originalSecret === undefined) {
+      delete process.env.INTERNAL_API_SECRET;
+    } else {
+      process.env.INTERNAL_API_SECRET = originalSecret;
+    }
+  });
+
+  it("所有者が URL・コメント・ステータスを部分更新すると 200 と更新後データ（既存タグ維持）を返す", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const fake = createSeededFakeDb();
+    const testApp = createTestApp({
+      updatePost: (id, input) => updatePost(id, input, fake.db),
+    });
+
+    const res = await testApp.request(`/api/posts/${SAMPLE_POST_ID}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        url: "https://example.com/updated",
+        comment: "公開しました！",
+        status: "published",
+        authorDiscordId: OWNER_ID,
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    const rawJson: unknown = await res.json();
+    expect("authorDiscordId" in (rawJson as Record<string, unknown>)).toBe(false);
+    const body = postResponseSchema.parse(rawJson);
+    expect(body).toMatchObject({
+      id: SAMPLE_POST_ID,
+      title: "初期タイトル",
+      url: "https://example.com/updated",
+      comment: "公開しました！",
+      status: "published",
+      tags: ["Hono", "TypeScript"],
+      ogpImageUrl: null,
+      createdAt: "2026-04-01T12:00:00.000Z",
+    });
+    expect(body.updatedAt).not.toBe("2026-04-01T12:00:00.000Z");
+    expect(fake.forUpdateCalled).toBe(true);
+  });
+
+  it("タグ配列を指定した場合は既存タグを差し替え（重複除去含む）、空配列で全解除できる", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const fake = createSeededFakeDb();
+    const testApp = createTestApp({
+      updatePost: (id, input) => updatePost(id, input, fake.db),
+    });
+
+    const replaceRes = await testApp.request(`/api/posts/${SAMPLE_POST_ID}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        tags: ["React", "TypeScript", "React"],
+        authorDiscordId: OWNER_ID,
+      }),
+    });
+    expect(replaceRes.status).toBe(200);
+    expect(postResponseSchema.parse(await replaceRes.json()).tags).toEqual(["React", "TypeScript"]);
+
+    const clearRes = await testApp.request(`/api/posts/${SAMPLE_POST_ID}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        tags: [],
+        authorDiscordId: OWNER_ID,
+      }),
+    });
+    expect(clearRes.status).toBe(200);
+    expect(postResponseSchema.parse(await clearRes.json()).tags).toEqual([]);
+    expect(fake.postTagStore).toEqual([]);
+  });
+
+  it("所有者不一致の場合は 403 FORBIDDEN を返し DB を更新しない", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const fake = createSeededFakeDb();
+    const testApp = createTestApp({
+      updatePost: (id, input) => updatePost(id, input, fake.db),
+    });
+
+    const res = await testApp.request(`/api/posts/${SAMPLE_POST_ID}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        title: "乗っ取りタイトル",
+        authorDiscordId: OTHER_USER_ID,
+      }),
+    });
+
+    expect(res.status).toBe(403);
+    const body = apiErrorResponseSchema.parse(await res.json());
+    expect(body.error.code).toBe("FORBIDDEN");
+    expect(fake.postStore.get(SAMPLE_POST_ID)?.title).toBe("初期タイトル");
+  });
+
+  it("対象 ID が存在しない場合は 404 NOT_FOUND を返す", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const fake = createSeededFakeDb();
+    const testApp = createTestApp({
+      updatePost: (id, input) => updatePost(id, input, fake.db),
+    });
+
+    const res = await testApp.request("/api/posts/99999999-9999-4999-8999-999999999999", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        status: "published",
+        authorDiscordId: OWNER_ID,
+      }),
+    });
+
+    expect(res.status).toBe(404);
+    const body = apiErrorResponseSchema.parse(await res.json());
+    expect(body.error.code).toBe("NOT_FOUND");
+  });
+
+  it("不正な UUID・更新項目なし・不正 URL の場合は 400 BAD_REQUEST を返す", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const updateSpy = vi.fn();
+    const testApp = createTestApp({ updatePost: updateSpy });
+
+    const invalidIdRes = await testApp.request("/api/posts/not-a-uuid", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({ status: "published", authorDiscordId: OWNER_ID }),
+    });
+    expect(invalidIdRes.status).toBe(400);
+
+    const emptyUpdateRes = await testApp.request(`/api/posts/${SAMPLE_POST_ID}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({ authorDiscordId: OWNER_ID }),
+    });
+    expect(emptyUpdateRes.status).toBe(400);
+    expect(apiErrorResponseSchema.parse(await emptyUpdateRes.json()).error.message).toBe(
+      "更新する項目を1つ以上指定してください",
+    );
+
+    const invalidUrlRes = await testApp.request(`/api/posts/${SAMPLE_POST_ID}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({ url: "javascript:alert(1)", authorDiscordId: OWNER_ID }),
+    });
+    expect(invalidUrlRes.status).toBe(400);
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
+
+  it("内部認証トークン欠落時は 401、不一致時は 403 を返す", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const mountedApp = createApp();
+
+    const noAuthRes = await mountedApp.request(`/api/posts/${SAMPLE_POST_ID}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "published", authorDiscordId: OWNER_ID }),
+    });
+    expect(noAuthRes.status).toBe(401);
+
+    const badAuthRes = await mountedApp.request(`/api/posts/${SAMPLE_POST_ID}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": "wrong-secret",
+      },
+      body: JSON.stringify({ status: "published", authorDiscordId: OWNER_ID }),
+    });
+    expect(badAuthRes.status).toBe(403);
+  });
+
+  it("タグ更新途中で DB エラーが発生した場合は 500 を返し内部情報を露出しない", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fake = createFakeDb({
+      existingPosts: [
+        {
+          id: SAMPLE_POST_ID,
+          title: "初期タイトル",
+          url: "https://example.com/initial",
+          comment: "初期コメント",
+          status: "wip",
+          ogpImageUrl: null,
+          authorDiscordId: OWNER_ID,
+          createdAt: new Date("2026-04-01T12:00:00.000Z"),
+          updatedAt: new Date("2026-04-01T12:00:00.000Z"),
+        },
+      ],
+      failOnPostTagsInsert: true,
+    });
+    const testApp = createTestApp({
+      updatePost: (id, input) => updatePost(id, input, fake.db),
+    });
+
+    const res = await testApp.request(`/api/posts/${SAMPLE_POST_ID}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        tags: ["TypeScript"],
+        authorDiscordId: OWNER_ID,
+      }),
+    });
+
+    expect(res.status).toBe(500);
+    const rawText = await res.text();
+    expect(rawText).not.toContain("db connection lost");
+    expect(apiErrorResponseSchema.parse(JSON.parse(rawText)).error.code).toBe(
+      "INTERNAL_SERVER_ERROR",
+    );
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain("db connection lost");
+  });
+});
+
+describe("DELETE /api/posts/:id", () => {
+  const originalSecret = process.env.INTERNAL_API_SECRET;
+  const OWNER_ID = "123456789012345678";
+  const OTHER_USER_ID = "999999999999999999";
+
+  const createSeededFakeDb = () =>
+    createFakeDb({
+      existingPosts: [
+        {
+          id: SAMPLE_POST_ID,
+          title: "削除対象作品",
+          url: "https://example.com/delete-target",
+          comment: "",
+          status: "wip",
+          ogpImageUrl: null,
+          authorDiscordId: OWNER_ID,
+          createdAt: new Date("2026-04-01T12:00:00.000Z"),
+          updatedAt: new Date("2026-04-01T12:00:00.000Z"),
+        },
+      ],
+      existingTags: [{ id: SAMPLE_TAG_TS_ID, name: "TypeScript" }],
+      existingPostTags: [{ postId: SAMPLE_POST_ID, tagId: SAMPLE_TAG_TS_ID }],
+    });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (originalSecret === undefined) {
+      delete process.env.INTERNAL_API_SECRET;
+    } else {
+      process.env.INTERNAL_API_SECRET = originalSecret;
+    }
+  });
+
+  it("所有者が削除リクエストを送ると 204 を返し DB から削除される", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const fake = createSeededFakeDb();
+    const testApp = createTestApp({
+      deletePost: (id, input) => deletePost(id, input, fake.db),
+    });
+
+    const res = await testApp.request(`/api/posts/${SAMPLE_POST_ID}`, {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({ authorDiscordId: OWNER_ID }),
+    });
+
+    expect(res.status).toBe(204);
+    expect(await res.text()).toBe("");
+    expect(fake.forUpdateCalled).toBe(true);
+    expect(fake.postStore.has(SAMPLE_POST_ID)).toBe(false);
+    expect(fake.postTagStore).toEqual([]);
+  });
+
+  it("所有者不一致の場合は 403 FORBIDDEN を返し DB から削除しない", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const fake = createSeededFakeDb();
+    const testApp = createTestApp({
+      deletePost: (id, input) => deletePost(id, input, fake.db),
+    });
+
+    const res = await testApp.request(`/api/posts/${SAMPLE_POST_ID}`, {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({ authorDiscordId: OTHER_USER_ID }),
+    });
+
+    expect(res.status).toBe(403);
+    const body = apiErrorResponseSchema.parse(await res.json());
+    expect(body.error.code).toBe("FORBIDDEN");
+    expect(fake.postStore.has(SAMPLE_POST_ID)).toBe(true);
+  });
+
+  it("対象 ID が存在しない場合は 404 NOT_FOUND を返す", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const fake = createSeededFakeDb();
+    const testApp = createTestApp({
+      deletePost: (id, input) => deletePost(id, input, fake.db),
+    });
+
+    const res = await testApp.request("/api/posts/99999999-9999-4999-8999-999999999999", {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({ authorDiscordId: OWNER_ID }),
+    });
+
+    expect(res.status).toBe(404);
+    const body = apiErrorResponseSchema.parse(await res.json());
+    expect(body.error.code).toBe("NOT_FOUND");
+  });
+
+  it("不正な UUID または authorDiscordId 欠落時は 400 BAD_REQUEST を返す", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const deleteSpy = vi.fn();
+    const testApp = createTestApp({ deletePost: deleteSpy });
+
+    const invalidIdRes = await testApp.request("/api/posts/invalid-id", {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({ authorDiscordId: OWNER_ID }),
+    });
+    expect(invalidIdRes.status).toBe(400);
+
+    const missingAuthorRes = await testApp.request(`/api/posts/${SAMPLE_POST_ID}`, {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({}),
+    });
+    expect(missingAuthorRes.status).toBe(400);
+    expect(deleteSpy).not.toHaveBeenCalled();
+  });
+
+  it("内部認証トークン欠落時は 401、不一致時は 403 を返す", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const mountedApp = createApp();
+
+    const noAuthRes = await mountedApp.request(`/api/posts/${SAMPLE_POST_ID}`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ authorDiscordId: OWNER_ID }),
+    });
+    expect(noAuthRes.status).toBe(401);
+
+    const badAuthRes = await mountedApp.request(`/api/posts/${SAMPLE_POST_ID}`, {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": "wrong-secret",
+      },
+      body: JSON.stringify({ authorDiscordId: OWNER_ID }),
+    });
+    expect(badAuthRes.status).toBe(403);
   });
 });

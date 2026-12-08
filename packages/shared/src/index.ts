@@ -8,13 +8,18 @@ export {
 export {
   POST_STATUSES,
   createPostInputSchema,
+  deletePostInputSchema,
   httpUrlSchema,
+  postIdSchema,
   postResponseSchema,
   postStatusSchema,
   postsListResponseSchema,
   tagNameSchema,
+  updatePostInputSchema,
   type CreatePostInput,
+  type DeletePostInput,
   type PostResponse,
   type PostStatus,
   type PostsListResponse,
+  type UpdatePostInput,
 } from "./post-schema";

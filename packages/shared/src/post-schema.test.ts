@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   createPostInputSchema,
+  deletePostInputSchema,
   httpUrlSchema,
+  postIdSchema,
   postResponseSchema,
   postsListResponseSchema,
+  updatePostInputSchema,
 } from "./post-schema";
 
 describe("httpUrlSchema", () => {
@@ -117,5 +120,48 @@ describe("postResponseSchema / postsListResponseSchema", () => {
     const parsed = postsListResponseSchema.parse({ posts: [validPost] });
     expect(parsed.posts).toHaveLength(1);
     expect(parsed.posts[0]?.title).toBe("作品A");
+  });
+});
+
+describe("postIdSchema / updatePostInputSchema / deletePostInputSchema", () => {
+  it("postIdSchema は UUID のみ許可する", () => {
+    expect(postIdSchema.parse("550e8400-e29b-41d4-a716-446655440000")).toBe(
+      "550e8400-e29b-41d4-a716-446655440000",
+    );
+    expect(() => postIdSchema.parse("not-a-uuid")).toThrow();
+  });
+
+  it("updatePostInputSchema は部分更新を受け付け、更新項目が0件の場合は拒否する", () => {
+    const parsed = updatePostInputSchema.parse({
+      url: "https://example.com/updated",
+      status: "published",
+      authorDiscordId: " 123456789 ",
+    });
+
+    expect(parsed).toEqual({
+      url: "https://example.com/updated",
+      status: "published",
+      authorDiscordId: "123456789",
+    });
+
+    expect(() =>
+      updatePostInputSchema.parse({
+        authorDiscordId: "123456789",
+      }),
+    ).toThrow("更新する項目を1つ以上指定してください");
+
+    expect(() =>
+      updatePostInputSchema.parse({
+        url: "javascript:alert(1)",
+        authorDiscordId: "123456789",
+      }),
+    ).toThrow();
+  });
+
+  it("deletePostInputSchema は authorDiscordId を必須とする", () => {
+    expect(deletePostInputSchema.parse({ authorDiscordId: " 123456789 " })).toEqual({
+      authorDiscordId: "123456789",
+    });
+    expect(() => deletePostInputSchema.parse({ authorDiscordId: "   " })).toThrow();
   });
 });
