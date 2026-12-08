@@ -53,7 +53,7 @@ project.md          # プロジェクトガイド
 
 ## セットアップ
 
-Node.js 20 以上と Corepack を用意してください。パッケージマネージャーには pnpm 9.15.0 を使用します。
+Node.js 22.13.0 以上の 22 系、または 24 系と Corepack を用意してください。Node.js は 22 系の最新パッチ版を推奨します。パッケージマネージャーには pnpm 9.15.0 を使用します。
 
 ```bash
 corepack enable
