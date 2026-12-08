@@ -27,9 +27,7 @@ export default async function MemberPage({ params }: { params: Promise<{ id: str
       <h2 className="profile-heading">使用技術</h2>
       <div className="tags">
         {tags.map((tag) => (
-          <Link key={tag} href={`/?tag=${encodeURIComponent(tag)}`}>
-            #{tag}
-          </Link>
+          <span key={tag}>#{tag}</span>
         ))}
       </div>
       <div className="results-heading">

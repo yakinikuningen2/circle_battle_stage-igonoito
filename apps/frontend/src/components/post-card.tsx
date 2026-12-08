@@ -9,7 +9,15 @@ type CardDetails = {
   comments: number;
 };
 
-export function PostCard({ post, details }: { post: PostResponse; details?: CardDetails }) {
+export function PostCard({
+  post,
+  details,
+  showDetail = true,
+}: {
+  post: PostResponse;
+  details?: CardDetails;
+  showDetail?: boolean;
+}) {
   const safeUrl = httpUrlSchema.safeParse(post.url);
   const date = new Intl.DateTimeFormat("ja-JP", {
     year: "numeric",
@@ -20,13 +28,19 @@ export function PostCard({ post, details }: { post: PostResponse; details?: Card
   return (
     <article aria-labelledby={`post-${post.id}`}>
       <Card className="work-card">
-        <Link
-          href={`/posts/${post.id}`}
-          className="media-placeholder"
-          aria-label={`${post.title}の詳細を見る`}
-        >
-          <span>画像なし</span>
-        </Link>
+        {showDetail ? (
+          <Link
+            href={`/posts/${post.id}`}
+            className="media-placeholder"
+            aria-label={`${post.title}の詳細を見る`}
+          >
+            <span>画像なし</span>
+          </Link>
+        ) : (
+          <div className="media-placeholder">
+            <span>画像なし</span>
+          </div>
+        )}
         <div className="work-body">
           <div className="work-top">
             <Badge variant="secondary" className="status">
@@ -35,7 +49,7 @@ export function PostCard({ post, details }: { post: PostResponse; details?: Card
             <time dateTime={post.createdAt}>{date}</time>
           </div>
           <h2 id={`post-${post.id}`}>
-            <Link href={`/posts/${post.id}`}>{post.title}</Link>
+            {showDetail ? <Link href={`/posts/${post.id}`}>{post.title}</Link> : post.title}
           </h2>
           {details && (
             <Link className="author" href={`/members/${details.author.id}`}>
@@ -45,12 +59,10 @@ export function PostCard({ post, details }: { post: PostResponse; details?: Card
           )}
           <p className="excerpt">{post.comment || "この作品の紹介文はまだありません。"}</p>
           <div className="tags" aria-label="使用技術">
-            {post.tags.slice(0, 3).map((tag, index) => (
-              <a key={`${tag}-${index}`} href={`/?tag=${encodeURIComponent(tag)}`}>
-                #{tag}
-              </a>
+            {(showDetail ? post.tags.slice(0, 3) : post.tags).map((tag, index) => (
+              <span key={`${tag}-${index}`}>#{tag}</span>
             ))}
-            {post.tags.length > 3 && <span>+{post.tags.length - 3}</span>}
+            {showDetail && post.tags.length > 3 && <span>+{post.tags.length - 3}</span>}
           </div>
           <div className="card-bottom">
             {details && (
@@ -63,7 +75,7 @@ export function PostCard({ post, details }: { post: PostResponse; details?: Card
                 作品を見る ↗<span className="sr-only">（外部サイト・新しいタブで開く）</span>
               </a>
             )}
-            <Link href={`/posts/${post.id}`}>詳細を見る →</Link>
+            {showDetail && <Link href={`/posts/${post.id}`}>詳細を見る →</Link>}
           </div>
         </div>
       </Card>

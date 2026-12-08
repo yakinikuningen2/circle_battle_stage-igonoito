@@ -61,6 +61,14 @@ pnpm install --frozen-lockfile
 cp .env.example .env
 ```
 
+`apps/frontend/.env.local` を作成し、次の設定を追加してください。ファイルがすでにある場合は、このキーを更新してください。
+
+```dotenv
+NEXT_PUBLIC_API_URL=http://localhost:8787
+```
+
+開発中にこの設定を変更した場合はフロントエンドを再起動してください。本番用の値はフロントエンドのビルド前に設定してください。
+
 `.env.example` を参考に、必要な環境変数を設定してください。環境変数の設定先や読み込み方法は各機能の実装に合わせて整備します。`.env` やトークンなどの機密情報はコミットしないでください。
 
 Discord Bot の起動には `DISCORD_TOKEN`、`DISCORD_GUILD_ID`、`DISCORD_ALLOWED_CHANNEL_ID` を実行環境に設定してください。`DISCORD_ALLOWED_ROLE_ID` を設定すると、許可チャンネルでそのロールを持つメンバーに実行を限定します。リポジトリルートの `.env` を使ってローカル起動する場合は、`pnpm --filter @logeek/bot exec tsx --env-file=../../.env src/index.ts` を実行してください。
