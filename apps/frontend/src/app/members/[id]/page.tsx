@@ -1,7 +1,7 @@
-﻿import Link from "next/link";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { galleryPosts } from "@/lib/gallery-data";
-import { WorkCard } from "@/components/gallery";
+import { PostCard } from "@/components/post-card";
 export function generateStaticParams() {
   return Array.from(new Set(galleryPosts.map((post) => post.author.id))).map((id) => ({ id }));
 }
@@ -38,7 +38,7 @@ export default async function MemberPage({ params }: { params: Promise<{ id: str
       </div>
       <div className="work-grid">
         {posts.map((post) => (
-          <WorkCard key={post.id} post={post} />
+          <PostCard key={post.id} post={post} details={post} />
         ))}
       </div>
     </main>

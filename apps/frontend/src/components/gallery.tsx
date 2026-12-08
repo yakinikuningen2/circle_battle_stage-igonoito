@@ -1,56 +1,8 @@
 "use client";
-import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { galleryPosts, type GalleryPost } from "@/lib/gallery-data";
+import { galleryPosts } from "@/lib/gallery-data";
+import { PostCard } from "@/components/post-card";
 
-const date = (value: string) =>
-  new Intl.DateTimeFormat("ja-JP", {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    timeZone: "Asia/Tokyo",
-  }).format(new Date(value));
-export function WorkCard({ post }: { post: GalleryPost }) {
-  return (
-    <article className="work-card">
-      <Link
-        href={`/posts/${post.id}`}
-        className="media-placeholder"
-        aria-label={`${post.title}の詳細を見る`}
-      >
-        <span>画像なし</span>
-      </Link>
-      <div className="work-body">
-        <div className="work-top">
-          <span className="status">{post.status === "wip" ? "開発中" : "公開済み"}</span>
-          <time dateTime={post.createdAt}>{date(post.createdAt)}</time>
-        </div>
-        <h2>
-          <Link href={`/posts/${post.id}`}>{post.title}</Link>
-        </h2>
-        <Link className="author" href={`/members/${post.author.id}`}>
-          <span className="avatar">{post.author.name.slice(0, 1)}</span>
-          {post.author.name}
-        </Link>
-        <p className="excerpt">{post.comment || "コメントはありません。"}</p>
-        <div className="tags">
-          {post.tags.slice(0, 3).map((tag) => (
-            <a key={tag} href={`/?tag=${encodeURIComponent(tag)}`}>
-              #{tag}
-            </a>
-          ))}
-          {post.tags.length > 3 && <span>+{post.tags.length - 3}</span>}
-        </div>
-        <div className="card-bottom">
-          <span>
-            ♡ {post.likes} コメント {post.comments}
-          </span>
-          <Link href={`/posts/${post.id}`}>詳細を見る →</Link>
-        </div>
-      </div>
-    </article>
-  );
-}
 export function Gallery() {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
@@ -65,8 +17,16 @@ export function Gallery() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     setQuery(params.get("q") || "");
-    setStatus(params.get("status") || "all");
-    setSort(params.get("sort") || "new");
+    const requestedStatus = params.get("status");
+    const requestedSort = params.get("sort");
+    setStatus(
+      requestedStatus === "wip" || requestedStatus === "published" ? requestedStatus : "all",
+    );
+    setSort(
+      requestedSort && ["new", "old", "likes", "comments", "updated"].includes(requestedSort)
+        ? requestedSort
+        : "new",
+    );
     setTags(params.getAll("tag"));
     setReady(true);
   }, []);
@@ -177,19 +137,33 @@ export function Gallery() {
         {(query || status !== "all" || tags.length > 0 || sort !== "new") && (
           <div className="active-filters">
             <span>選択中:</span>
-            {query && <button onClick={() => setQuery("")}>検索: {query} ×</button>}
+            {query && (
+              <button type="button" onClick={() => setQuery("")}>
+                検索: {query} ×
+              </button>
+            )}
             {status !== "all" && (
-              <button onClick={() => setStatus("all")}>
+              <button type="button" onClick={() => setStatus("all")}>
                 {status === "wip" ? "開発中" : "公開済み"} ×
               </button>
             )}
             {tags.map((tag) => (
-              <button key={tag} onClick={() => setTags(tags.filter((t) => t !== tag))}>
+              <button
+                type="button"
+                key={tag}
+                onClick={() => setTags(tags.filter((t) => t !== tag))}
+              >
                 #{tag} ×
               </button>
             ))}
-            {sort !== "new" && <button onClick={() => setSort("new")}>並べ替え ×</button>}
-            <button onClick={clear}>すべて解除</button>
+            {sort !== "new" && (
+              <button type="button" onClick={() => setSort("new")}>
+                並べ替え ×
+              </button>
+            )}
+            <button type="button" onClick={clear}>
+              すべて解除
+            </button>
           </div>
         )}
       </section>
@@ -200,13 +174,15 @@ export function Gallery() {
       {posts.length ? (
         <div className="work-grid">
           {posts.map((post) => (
-            <WorkCard key={post.id} post={post} />
+            <PostCard key={post.id} post={post} details={post} />
           ))}
         </div>
       ) : (
         <div className="empty">
           <p>該当する作品がありません。</p>
-          <button onClick={clear}>条件を解除する</button>
+          <button type="button" onClick={clear}>
+            条件を解除する
+          </button>
         </div>
       )}
     </main>

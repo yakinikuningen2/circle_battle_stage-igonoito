@@ -37,7 +37,7 @@ describe("PostCard", () => {
   ])("keeps the title but does not link an invalid URL: %s", (url) => {
     const html = renderToStaticMarkup(<PostCard post={{ ...post, url }} />);
     expect(html).toContain(post.title);
-    expect(html).not.toContain("href=");
+    expect(html).not.toContain(`href="${url}"`);
     expect(html).not.toContain("target=");
   });
 

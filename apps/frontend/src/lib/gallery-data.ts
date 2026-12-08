@@ -1,4 +1,4 @@
-﻿import type { PostResponse } from "@logeek/shared";
+import type { PostResponse } from "@logeek/shared";
 import { demoPosts } from "./demo-posts";
 
 export type GalleryPost = PostResponse & {

@@ -1,4 +1,4 @@
-﻿@import "tailwindcss";
+@import "tailwindcss";
 :root {
   color-scheme: dark;
   --bg: #101012;
@@ -512,4 +512,19 @@ aside h2 {
   .detail-media {
     aspect-ratio: 4/3;
   }
+}
+
+.work-card {
+  height: 100%;
+  display: block;
+  padding: 0;
+  gap: 0;
+  box-shadow: none;
+  color: var(--text);
+}
+.work-top .status {
+  background: #303034;
+  color: #dedee4;
+  border: 0;
+  font-weight: 400;
 }

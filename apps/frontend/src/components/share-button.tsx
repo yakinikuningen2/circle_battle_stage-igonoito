@@ -1,10 +1,11 @@
-﻿"use client";
+"use client";
 import { useState } from "react";
 export function ShareButton() {
   const [message, setMessage] = useState("");
   return (
     <>
       <button
+        type="button"
         className="share-button"
         onClick={async () => {
           try {

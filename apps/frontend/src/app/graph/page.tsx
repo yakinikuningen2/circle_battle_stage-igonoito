@@ -1,4 +1,4 @@
-﻿import Link from "next/link";
+import Link from "next/link";
 export default function GraphPage() {
   return (
     <main id="main-content" className="shell page">
