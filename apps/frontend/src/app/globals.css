@@ -195,6 +195,12 @@ input::placeholder {
   color: var(--muted);
   font-size: 12px;
 }
+.active-filters button {
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
 .active-filters button,
 .empty button,
 .share-button {
