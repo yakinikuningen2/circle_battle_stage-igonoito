@@ -65,6 +65,8 @@ cp .env.example .env
 
 Discord Bot の起動には `DISCORD_TOKEN`、`DISCORD_GUILD_ID`、`DISCORD_ALLOWED_CHANNEL_ID` を実行環境に設定してください。`DISCORD_ALLOWED_ROLE_ID` を設定すると、許可チャンネルでそのロールを持つメンバーに実行を限定します。リポジトリルートの `.env` を使ってローカル起動する場合は、`pnpm --filter @logeek/bot exec tsx --env-file=../../.env src/index.ts` を実行してください。
 
+バックエンドの起動には `DATABASE_URL` を設定してください（`pnpm --filter @logeek/backend dev` や `pnpm dev` 実行時は、リポジトリルートの `.env` が存在すれば自動で読み込みます）。マイグレーション（`pnpm --filter @logeek/backend db:migrate`）を実行する際は、あらかじめ `DATABASE_URL` を環境変数に設定して実行してください。
+
 ```bash
 # 全ワークスペースを開発モードで起動
 pnpm dev
