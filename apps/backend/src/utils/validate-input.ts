@@ -1,7 +1,7 @@
-import type { ZodType } from "zod";
+import type { ZodType, ZodTypeDef } from "zod";
 import { AppError } from "../errors/app-error";
 
-export const validateInput = <T>(schema: ZodType<T>, input: unknown): T => {
+export const validateInput = <T>(schema: ZodType<T, ZodTypeDef, unknown>, input: unknown): T => {
   const result = schema.safeParse(input);
   if (result.success) {
     return result.data;
