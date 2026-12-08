@@ -528,3 +528,20 @@ aside h2 {
   border: 0;
   font-weight: 400;
 }
+
+.nav-unavailable {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: #a1a1aa;
+  font-size: 13px;
+}
+.nav-unavailable small {
+  font-size: 10px;
+}
+.tags span {
+  background: #2a2a2e;
+  border-radius: 3px;
+  padding: 4px 7px;
+  overflow-wrap: anywhere;
+}

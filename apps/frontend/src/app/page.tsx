@@ -1,4 +1,4 @@
-import { Gallery } from "@/components/gallery";
+import { PostList } from "@/components/post-list";
 export default function HomePage() {
-  return <Gallery />;
+  return <PostList />;
 }

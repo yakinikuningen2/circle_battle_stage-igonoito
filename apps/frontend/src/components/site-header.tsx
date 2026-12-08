@@ -17,7 +17,9 @@ export function SiteHeader() {
           <Link href="/graph" aria-current={pathname === "/graph" ? "page" : undefined}>
             技術マップ
           </Link>
-          <Link href="/#search">検索</Link>
+          <span className="nav-unavailable">
+            検索 <small>準備中</small>
+          </span>
         </nav>
         <div className="header-actions">
           <span>

@@ -57,6 +57,12 @@ describe("PostCard", () => {
     expect(html).toContain("この作品の紹介文はまだありません。");
   });
 
+  it("does not link API posts to mock detail pages", () => {
+    const html = renderToStaticMarkup(<PostCard post={post} showDetail={false} />);
+    expect(html).not.toContain(`/posts/${post.id}`);
+    expect(html).toContain(`href="${post.url}"`);
+  });
+
   it("escapes user content instead of interpreting HTML", () => {
     const html = renderToStaticMarkup(
       <PostCard
