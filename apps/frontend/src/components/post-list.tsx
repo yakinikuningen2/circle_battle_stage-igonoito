@@ -6,6 +6,17 @@ import { fetchPosts } from "@/lib/api-client";
 
 type State =
   { status: "loading" } | { status: "error" } | { status: "success"; posts: PostResponse[] };
+
+export function PostGrid({ posts }: { posts: PostResponse[] }) {
+  return (
+    <div className="work-grid">
+      {posts.map((post) => (
+        <PostCard key={post.id} post={post} showDetail={false} />
+      ))}
+    </div>
+  );
+}
+
 export function PostList() {
   const [state, setState] = useState<State>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
@@ -34,7 +45,7 @@ export function PostList() {
       <div className="page-heading">
         <div>
           <h1>作品一覧</h1>
-          <p>サークルメンバーの作品</p>
+          <p>サークルメンバーの作品を新着順に紹介します</p>
         </div>
       </div>
       <div className="results-heading">
@@ -62,11 +73,7 @@ export function PostList() {
       )}
       {state.status === "success" &&
         (state.posts.length ? (
-          <div className="work-grid">
-            {state.posts.map((post) => (
-              <PostCard key={post.id} post={post} showDetail={false} />
-            ))}
-          </div>
+          <PostGrid posts={state.posts} />
         ) : (
           <div className="empty">作品はまだありません。</div>
         ))}
