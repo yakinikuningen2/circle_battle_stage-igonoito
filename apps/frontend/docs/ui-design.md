@@ -1,6 +1,6 @@
 # LoGeek Gallery UI設計
 
-状態: ダークテーマの作品一覧プロトタイプ。チームレビュー未実施。
+状態: ダークテーマの作品一覧プロトタイプ。画面配置・遷移についてチーム全員で確認済み。今後の修正を予定。
 
 ## 方針
 
@@ -29,6 +29,6 @@
 
 ## 確認
 
-`pnpm typecheck`、`pnpm lint`、`pnpm test`、`pnpm build` を実行する。画面を確認するには `pnpm --filter @logeek/frontend dev` を起動し、`http://localhost:3000` を開く。実機・チームによるレビューは未実施。
+`pnpm typecheck`、`pnpm lint`、`pnpm test`、`pnpm build` を実行する。画面を確認するには `pnpm --filter @logeek/frontend dev` を起動し、`http://localhost:3000` を開く。実機での確認は未実施。
 
 UI基盤の公式コンポーネントのMITライセンスは `docs/shadcn-ui-license.txt` に保存している。
