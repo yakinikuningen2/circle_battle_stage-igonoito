@@ -255,34 +255,31 @@ describe("register command & modal", () => {
       }),
       expectedMessage: "作品登録 API との認証に失敗しました。管理者に連絡してください。",
     },
-  ])(
-    "$label 時は非公開の元応答を編集し、公開送信しない",
-    async ({ error, expectedMessage }) => {
-      const interaction = createModalInteraction(
-        {
-          [REGISTER_FIELD_IDS.title]: "通信エラーテスト",
-          [REGISTER_FIELD_IDS.url]: "https://example.com/ok",
-          [REGISTER_FIELD_IDS.comment]: "",
-          [REGISTER_FIELD_IDS.tags]: "",
-        },
-        {
-          [REGISTER_FIELD_IDS.status]: ["wip"],
-        },
-      );
-      const backendClient: BackendClient = {
-        createPost: vi.fn().mockRejectedValue(error),
-      };
+  ])("$label 時は非公開の元応答を編集し、公開送信しない", async ({ error, expectedMessage }) => {
+    const interaction = createModalInteraction(
+      {
+        [REGISTER_FIELD_IDS.title]: "通信エラーテスト",
+        [REGISTER_FIELD_IDS.url]: "https://example.com/ok",
+        [REGISTER_FIELD_IDS.comment]: "",
+        [REGISTER_FIELD_IDS.tags]: "",
+      },
+      {
+        [REGISTER_FIELD_IDS.status]: ["wip"],
+      },
+    );
+    const backendClient: BackendClient = {
+      createPost: vi.fn().mockRejectedValue(error),
+    };
 
-      await handleRegisterModalSubmit(interaction, backendClient);
+    await handleRegisterModalSubmit(interaction, backendClient);
 
-      expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
-      expect(interaction.deleteReply).not.toHaveBeenCalled();
-      expect(interaction.editReply).toHaveBeenCalledExactlyOnceWith({
-        content: expectedMessage,
-      });
-      expect(interaction.followUp).not.toHaveBeenCalled();
-    },
-  );
+    expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+    expect(interaction.deleteReply).not.toHaveBeenCalled();
+    expect(interaction.editReply).toHaveBeenCalledExactlyOnceWith({
+      content: expectedMessage,
+    });
+    expect(interaction.followUp).not.toHaveBeenCalled();
+  });
 
   it("予期しない API エラー時は非公開の元応答を編集し、公開送信しない", async () => {
     const interaction = createModalInteraction(
@@ -304,7 +301,8 @@ describe("register command & modal", () => {
 
     expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
     expect(interaction.editReply).toHaveBeenCalledExactlyOnceWith({
-      content: "登録結果を確認できませんでした。すでに登録されている可能性があります。再送前に作品一覧を確認してください。",
+      content:
+        "登録結果を確認できませんでした。すでに登録されている可能性があります。再送前に作品一覧を確認してください。",
     });
     expect(interaction.followUp).not.toHaveBeenCalled();
   });
