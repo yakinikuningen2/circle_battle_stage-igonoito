@@ -134,7 +134,7 @@ describe("register command & modal", () => {
       await handleRegisterModalSubmit(interaction, backendClient);
 
       expect(interaction.deferReply).toHaveBeenCalledTimes(1);
-      expect(interaction.deferReply).toHaveBeenCalledWith();
+      expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
       expect(backendClient.createPost).toHaveBeenCalledWith({
         title: "LoGeek App",
         url: "https://example.com/app",
@@ -146,8 +146,19 @@ describe("register command & modal", () => {
       expect(interaction.editReply).toHaveBeenCalledTimes(1);
       expect(interaction.reply).not.toHaveBeenCalled();
       expect(interaction.deleteReply).not.toHaveBeenCalled();
-      expect(interaction.followUp).not.toHaveBeenCalled();
-      const replyArg = interaction.editReply.mock.calls[0]?.[0] as { content: string };
+      expect(interaction.editReply).toHaveBeenCalledWith({ content: "作品を登録しました。" });
+      expect(interaction.followUp).toHaveBeenCalledTimes(1);
+      expect(interaction.deferReply.mock.invocationCallOrder[0]!).toBeLessThan(
+        interaction.editReply.mock.invocationCallOrder[0]!,
+      );
+      expect(interaction.editReply.mock.invocationCallOrder[0]!).toBeLessThan(
+        interaction.followUp.mock.invocationCallOrder[0]!,
+      );
+      expect(interaction.followUp).toHaveBeenCalledWith({
+        content: expect.any(String),
+        allowedMentions: { parse: [] },
+      });
+      const replyArg = interaction.followUp.mock.calls[0]?.[0] as { content: string };
       expect(replyArg.content).toContain("作品を登録しました");
       expect(replyArg.content).toContain("LoGeek App");
       expect(replyArg.content).toContain("https://example.com/app");
@@ -218,9 +229,22 @@ describe("register command & modal", () => {
       label: "バックエンド通信失敗",
       error: new BackendApiError({
         message: "secret-token-leak",
-        userMessage: "バックエンド API に接続できませんでした。時間をおいて再度お試しください。",
+        userMessage:
+          "登録結果を確認できませんでした。すでに登録されている可能性があります。再送前に作品一覧を確認してください。",
       }),
-      expectedMessage: "バックエンド API に接続できませんでした。時間をおいて再度お試しください。",
+      expectedMessage:
+        "登録結果を確認できませんでした。すでに登録されている可能性があります。再送前に作品一覧を確認してください。",
+    },
+    {
+      label: "201 応答の詳細取得失敗",
+      error: new BackendApiError({
+        message: "invalid response",
+        statusCode: 201,
+        userMessage:
+          "作品は登録されました。詳細を表示できなかったため、作品一覧で確認してください。",
+      }),
+      expectedMessage:
+        "作品は登録されました。詳細を表示できなかったため、作品一覧で確認してください。",
     },
     {
       label: "API 認証エラー",
@@ -232,7 +256,7 @@ describe("register command & modal", () => {
       expectedMessage: "作品登録 API との認証に失敗しました。管理者に連絡してください。",
     },
   ])(
-    "$label 時は保留応答を削除し、エフェメラルで安全なエラーメッセージを返す",
+    "$label 時は非公開の元応答を編集し、公開送信しない",
     async ({ error, expectedMessage }) => {
       const interaction = createModalInteraction(
         {
@@ -251,17 +275,16 @@ describe("register command & modal", () => {
 
       await handleRegisterModalSubmit(interaction, backendClient);
 
-      expect(interaction.deferReply).toHaveBeenCalledWith();
-      expect(interaction.deleteReply).toHaveBeenCalledTimes(1);
-      expect(interaction.editReply).not.toHaveBeenCalled();
-      expect(interaction.followUp).toHaveBeenCalledExactlyOnceWith({
+      expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+      expect(interaction.deleteReply).not.toHaveBeenCalled();
+      expect(interaction.editReply).toHaveBeenCalledExactlyOnceWith({
         content: expectedMessage,
-        flags: MessageFlags.Ephemeral,
       });
+      expect(interaction.followUp).not.toHaveBeenCalled();
     },
   );
 
-  it("API エラー時に deleteReply が失敗してもエフェメラルでエラーを通知する", async () => {
+  it("予期しない API エラー時は非公開の元応答を編集し、公開送信しない", async () => {
     const interaction = createModalInteraction(
       {
         [REGISTER_FIELD_IDS.title]: "削除失敗テスト",
@@ -273,18 +296,17 @@ describe("register command & modal", () => {
         [REGISTER_FIELD_IDS.status]: ["wip"],
       },
     );
-    interaction.deleteReply.mockRejectedValue(new Error("Unknown Message"));
     const backendClient: BackendClient = {
       createPost: vi.fn().mockRejectedValue(new Error("unexpected failure")),
     };
 
     await handleRegisterModalSubmit(interaction, backendClient);
 
-    expect(interaction.editReply).not.toHaveBeenCalled();
-    expect(interaction.followUp).toHaveBeenCalledExactlyOnceWith({
-      content: "作品の登録中にエラーが発生しました。時間をおいて再度お試しください。",
-      flags: MessageFlags.Ephemeral,
+    expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+    expect(interaction.editReply).toHaveBeenCalledExactlyOnceWith({
+      content: "登録結果を確認できませんでした。すでに登録されている可能性があります。再送前に作品一覧を確認してください。",
     });
+    expect(interaction.followUp).not.toHaveBeenCalled();
   });
 
   it("長い URL 入力時でも API には切り詰めず送信し、Discord 返信は 2000 文字以内に収める", async () => {
@@ -316,7 +338,7 @@ describe("register command & modal", () => {
 
     expect(createPostMock).toHaveBeenCalledWith(expect.objectContaining({ url: longUrl }));
     expect(interaction.editReply).toHaveBeenCalledTimes(1);
-    const replyArg = interaction.editReply.mock.calls[0]?.[0] as { content: string };
+    const replyArg = interaction.followUp.mock.calls[0]?.[0] as { content: string };
     expect(replyArg.content.length).toBeLessThanOrEqual(DISCORD_MESSAGE_MAX_LENGTH);
     expect(replyArg.content).toContain("作品を登録しました！");
     expect(replyArg.content.endsWith("…")).toBe(true);

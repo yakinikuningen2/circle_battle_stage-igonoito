@@ -6,8 +6,10 @@ import {
 } from "@logeek/shared";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
-const TIMEOUT_USER_MESSAGE =
-  "バックエンド API への接続がタイムアウトしました。時間をおいて再度お試しください。";
+export const UNKNOWN_REGISTRATION_MESSAGE =
+  "登録結果を確認できませんでした。すでに登録されている可能性があります。再送前に作品一覧を確認してください。";
+const REGISTERED_WITHOUT_DETAILS_MESSAGE =
+  "作品は登録されました。詳細を表示できなかったため、作品一覧で確認してください。";
 
 export class BackendApiError extends Error {
   readonly statusCode?: number;
@@ -137,6 +139,7 @@ export const createBackendClient = (options: CreateBackendClientOptions): Backen
           response = await raceWithAbort(
             fetchFn(endpointUrl, {
               method: "POST",
+              redirect: "error",
               headers: {
                 "Content-Type": "application/json",
                 "X-Internal-Secret": options.internalApiSecret,
@@ -150,13 +153,12 @@ export const createBackendClient = (options: CreateBackendClientOptions): Backen
           if (isAbortError(error, controller.signal)) {
             throw new BackendApiError({
               message: "Backend API request timed out",
-              userMessage: TIMEOUT_USER_MESSAGE,
+              userMessage: UNKNOWN_REGISTRATION_MESSAGE,
             });
           }
           throw new BackendApiError({
             message: "Backend API network error",
-            userMessage:
-              "バックエンド API に接続できませんでした。時間をおいて再度お試しください。",
+            userMessage: UNKNOWN_REGISTRATION_MESSAGE,
           });
         }
 
@@ -168,13 +170,8 @@ export const createBackendClient = (options: CreateBackendClientOptions): Backen
           } | null;
           try {
             errorBody = await parseErrorBody(response, controller.signal);
-          } catch (error: unknown) {
-            if (isAbortError(error, controller.signal)) {
-              throw new BackendApiError({
-                message: "Backend API error response body timed out",
-                userMessage: TIMEOUT_USER_MESSAGE,
-              });
-            }
+          } catch {
+            // HTTP status is already known even if the error body cannot be read.
             errorBody = null;
           }
 
@@ -198,9 +195,17 @@ export const createBackendClient = (options: CreateBackendClientOptions): Backen
 
           throw new BackendApiError({
             message: `Backend API returned status ${response.status}`,
-            userMessage: "作品登録サーバーでエラーが発生しました。時間をおいて再度お試しください。",
+            userMessage: UNKNOWN_REGISTRATION_MESSAGE,
             statusCode: response.status,
             code: errorBody?.code,
+          });
+        }
+
+        if (response.status !== 201) {
+          throw new BackendApiError({
+            message: `Backend API returned unexpected success status ${response.status}`,
+            userMessage: UNKNOWN_REGISTRATION_MESSAGE,
+            statusCode: response.status,
           });
         }
 
@@ -211,13 +216,13 @@ export const createBackendClient = (options: CreateBackendClientOptions): Backen
           if (isAbortError(error, controller.signal)) {
             throw new BackendApiError({
               message: "Backend API response body timed out",
-              userMessage: TIMEOUT_USER_MESSAGE,
+              userMessage: REGISTERED_WITHOUT_DETAILS_MESSAGE,
+              statusCode: response.status,
             });
           }
           throw new BackendApiError({
             message: "Backend API returned non-JSON response",
-            userMessage:
-              "作品登録サーバーからの応答を読み取れませんでした。時間をおいて再度お試しください。",
+            userMessage: REGISTERED_WITHOUT_DETAILS_MESSAGE,
             statusCode: response.status,
           });
         }
@@ -226,8 +231,7 @@ export const createBackendClient = (options: CreateBackendClientOptions): Backen
         if (!parsed.success) {
           throw new BackendApiError({
             message: "Backend API response failed schema validation",
-            userMessage:
-              "作品登録サーバーからの応答形式が不正です。時間をおいて再度お試しください。",
+            userMessage: REGISTERED_WITHOUT_DETAILS_MESSAGE,
             statusCode: response.status,
           });
         }

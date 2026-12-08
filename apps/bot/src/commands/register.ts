@@ -10,7 +10,11 @@ import {
   TextInputStyle,
   type ChatInputCommandInteraction,
 } from "discord.js";
-import { BackendApiError, type BackendClient } from "../services/backend-client";
+import {
+  BackendApiError,
+  UNKNOWN_REGISTRATION_MESSAGE,
+  type BackendClient,
+} from "../services/backend-client";
 
 export const REGISTER_COMMAND_NAME = "register";
 export const REGISTER_MODAL_CUSTOM_ID = "register-post-modal";
@@ -202,10 +206,9 @@ export interface RegisterModalSubmitInteraction {
     id: string;
   };
   reply: (options: { content: string; flags: MessageFlags.Ephemeral }) => Promise<unknown>;
-  deferReply: (options?: { flags?: MessageFlags.Ephemeral }) => Promise<unknown>;
+  deferReply: (options: { flags: MessageFlags.Ephemeral }) => Promise<unknown>;
   editReply: (options: { content: string }) => Promise<unknown>;
-  deleteReply: () => Promise<unknown>;
-  followUp: (options: { content: string; flags: MessageFlags.Ephemeral }) => Promise<unknown>;
+  followUp: (options: { content: string; allowedMentions: { parse: [] } }) => Promise<unknown>;
 }
 
 export const handleRegisterModalSubmit = async (
@@ -230,31 +233,21 @@ export const handleRegisterModalSubmit = async (
     return;
   }
 
-  // 成功時は通常メッセージとしてチャンネルに残すため、非エフェメラルで3秒以内に保留応答する
-  await interaction.deferReply();
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   let created: PostResponse;
   try {
     created = await backendClient.createPost(parsed.data);
   } catch (error: unknown) {
     const content =
-      error instanceof BackendApiError
-        ? error.userMessage
-        : "作品の登録中にエラーが発生しました。時間をおいて再度お試しください。";
-    // エラー時は非エフェメラルの保留応答を削除し、本人だけにエフェメラルで通知する
-    try {
-      await interaction.deleteReply();
-    } catch {
-      // 保留応答の削除に失敗しても、本人へのエラー通知を優先する
-    }
-    await interaction.followUp({
-      content: truncateDiscordMessage(content),
-      flags: MessageFlags.Ephemeral,
-    });
+      error instanceof BackendApiError ? error.userMessage : UNKNOWN_REGISTRATION_MESSAGE;
+    await interaction.editReply({ content: truncateDiscordMessage(content) });
     return;
   }
 
-  await interaction.editReply({
+  await interaction.editReply({ content: "作品を登録しました。" });
+  await interaction.followUp({
     content: formatRegisteredPostMessage(created),
+    allowedMentions: { parse: [] },
   });
 };

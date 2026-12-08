@@ -69,6 +69,7 @@ describe("createBackendClient", () => {
     const [url, init] = fetchFn.mock.calls[0]!;
     expect(url).toBe("https://example.com/gallery/api/posts");
     expect(init?.method).toBe("POST");
+    expect(init?.redirect).toBe("error");
     expect(init?.headers).toEqual({
       "Content-Type": "application/json",
       "X-Internal-Secret": SECRET,
@@ -152,10 +153,12 @@ describe("createBackendClient", () => {
     await expect(client.createPost(sampleInput)).rejects.toSatisfy((error: unknown) => {
       expect(error).toBeInstanceOf(BackendApiError);
       const apiError = error as BackendApiError;
+      expect(apiError.userMessage).toContain("作品一覧");
       expect(apiError.userMessage).not.toContain("postgres://");
       expect(apiError.userMessage).not.toContain(SECRET);
       return true;
     });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
   it("fetch 待機中にタイムアウトすると AbortSignal が中断され BackendApiError を返す", async () => {
@@ -176,13 +179,14 @@ describe("createBackendClient", () => {
     const requestPromise = client.createPost(sampleInput);
     const assertion = expect(requestPromise).rejects.toSatisfy((error: unknown) => {
       expect(error).toBeInstanceOf(BackendApiError);
-      expect((error as BackendApiError).userMessage).toContain("タイムアウト");
+      expect((error as BackendApiError).userMessage).toContain("作品一覧");
       return true;
     });
 
     await vi.advanceTimersByTimeAsync(250);
     await assertion;
 
+    expect(fetchFn).toHaveBeenCalledTimes(1);
     expect(capturedSignal?.aborted).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -211,13 +215,16 @@ describe("createBackendClient", () => {
     const requestPromise = client.createPost(sampleInput);
     const assertion = expect(requestPromise).rejects.toSatisfy((error: unknown) => {
       expect(error).toBeInstanceOf(BackendApiError);
-      expect((error as BackendApiError).userMessage).toContain("タイムアウト");
+      expect((error as BackendApiError).statusCode).toBe(201);
+      expect((error as BackendApiError).userMessage).toContain("作品は登録されました");
+      expect((error as BackendApiError).userMessage).toContain("作品一覧");
       return true;
     });
 
     await vi.advanceTimersByTimeAsync(300);
     await assertion;
 
+    expect(fetchFn).toHaveBeenCalledTimes(1);
     expect(capturedSignal?.aborted).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -240,9 +247,11 @@ describe("createBackendClient", () => {
       expect(error).toBeInstanceOf(BackendApiError);
       const apiError = error as BackendApiError;
       expect(apiError.statusCode).toBe(201);
-      expect(apiError.userMessage).toContain("応答を読み取れませんでした");
+      expect(apiError.userMessage).toContain("作品一覧");
+      expect(apiError.userMessage).toContain("作品は登録されました");
       return true;
     });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
   it("201 レスポンスがスキーマ違反の場合は BackendApiError を返す", async () => {
@@ -263,9 +272,11 @@ describe("createBackendClient", () => {
       expect(error).toBeInstanceOf(BackendApiError);
       const apiError = error as BackendApiError;
       expect(apiError.statusCode).toBe(201);
-      expect(apiError.userMessage).toContain("応答形式が不正です");
+      expect(apiError.userMessage).toContain("作品一覧");
+      expect(apiError.userMessage).toContain("作品は登録されました");
       return true;
     });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
   it("ネットワークエラー時は接続失敗メッセージを返す", async () => {
@@ -280,9 +291,10 @@ describe("createBackendClient", () => {
     await expect(client.createPost(sampleInput)).rejects.toSatisfy((error: unknown) => {
       expect(error).toBeInstanceOf(BackendApiError);
       const apiError = error as BackendApiError;
-      expect(apiError.userMessage).toContain("接続できませんでした");
+      expect(apiError.userMessage).toContain("作品一覧");
       expect(apiError.userMessage).not.toContain("ECONNREFUSED");
       return true;
     });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 });

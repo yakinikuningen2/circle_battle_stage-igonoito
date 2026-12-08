@@ -199,7 +199,7 @@ describe("Discord Bot の起動と応答", () => {
       followUp,
     });
 
-    expect(deferReply).toHaveBeenCalledWith();
+    expect(deferReply).toHaveBeenCalledWith({ flags: Discord.MessageFlags.Ephemeral });
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     const [calledUrl, init] = fetchSpy.mock.calls[0]!;
     expect(calledUrl).toBe("http://localhost:8787/api/posts");
@@ -209,8 +209,13 @@ describe("Discord Bot の起動と応答", () => {
     });
     expect(editReply).toHaveBeenCalledTimes(1);
     expect(deleteReply).not.toHaveBeenCalled();
-    expect(followUp).not.toHaveBeenCalled();
-    const replyArg = editReply.mock.calls[0]?.[0] as { content: string };
+    expect(editReply).toHaveBeenCalledWith({ content: "作品を登録しました。" });
+    expect(followUp).toHaveBeenCalledTimes(1);
+    expect(followUp).toHaveBeenCalledWith({
+      content: expect.any(String),
+      allowedMentions: { parse: [] },
+    });
+    const replyArg = followUp.mock.calls[0]?.[0] as { content: string };
     expect(replyArg.content).toContain("作品を登録しました！");
     expect(replyArg.content).toContain("ルーティングテスト作品");
   });
