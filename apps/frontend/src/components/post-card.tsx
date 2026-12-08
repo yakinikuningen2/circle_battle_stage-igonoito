@@ -1,0 +1,72 @@
+import { httpUrlSchema, type PostResponse } from "@logeek/shared";
+import Link from "next/link";
+import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
+
+type CardDetails = {
+  author: { id: string; name: string };
+  likes: number;
+  comments: number;
+};
+
+export function PostCard({ post, details }: { post: PostResponse; details?: CardDetails }) {
+  const safeUrl = httpUrlSchema.safeParse(post.url);
+  const date = new Intl.DateTimeFormat("ja-JP", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    timeZone: "Asia/Tokyo",
+  }).format(new Date(post.createdAt));
+  return (
+    <article aria-labelledby={`post-${post.id}`}>
+      <Card className="work-card">
+        <Link
+          href={`/posts/${post.id}`}
+          className="media-placeholder"
+          aria-label={`${post.title}の詳細を見る`}
+        >
+          <span>画像なし</span>
+        </Link>
+        <div className="work-body">
+          <div className="work-top">
+            <Badge variant="secondary" className="status">
+              {post.status === "wip" ? "WIP" : "公開中"}
+            </Badge>
+            <time dateTime={post.createdAt}>{date}</time>
+          </div>
+          <h2 id={`post-${post.id}`}>
+            <Link href={`/posts/${post.id}`}>{post.title}</Link>
+          </h2>
+          {details && (
+            <Link className="author" href={`/members/${details.author.id}`}>
+              <span className="avatar">{details.author.name.slice(0, 1)}</span>
+              {details.author.name}
+            </Link>
+          )}
+          <p className="excerpt">{post.comment || "この作品の紹介文はまだありません。"}</p>
+          <div className="tags" aria-label="使用技術">
+            {post.tags.slice(0, 3).map((tag, index) => (
+              <a key={`${tag}-${index}`} href={`/?tag=${encodeURIComponent(tag)}`}>
+                #{tag}
+              </a>
+            ))}
+            {post.tags.length > 3 && <span>+{post.tags.length - 3}</span>}
+          </div>
+          <div className="card-bottom">
+            {details && (
+              <span>
+                ♡ {details.likes} コメント {details.comments}
+              </span>
+            )}
+            {safeUrl.success && (
+              <a href={safeUrl.data} target="_blank" rel="noopener noreferrer">
+                作品を見る ↗<span className="sr-only">（外部サイト・新しいタブで開く）</span>
+              </a>
+            )}
+            <Link href={`/posts/${post.id}`}>詳細を見る →</Link>
+          </div>
+        </div>
+      </Card>
+    </article>
+  );
+}
