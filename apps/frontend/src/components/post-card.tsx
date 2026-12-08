@@ -28,7 +28,7 @@ export function PostCard({
   return (
     <article aria-labelledby={`post-${post.id}`}>
       <Card className="work-card">
-        {showDetail ? (
+        {showDetail && (
           <Link
             href={`/posts/${post.id}`}
             className="media-placeholder"
@@ -36,21 +36,17 @@ export function PostCard({
           >
             <span>画像なし</span>
           </Link>
-        ) : (
-          <div className="media-placeholder">
-            <span>画像なし</span>
-          </div>
         )}
         <div className="work-body">
-          <div className="work-top">
-            <Badge variant="secondary" className="status">
-              {post.status === "wip" ? "WIP" : "公開中"}
-            </Badge>
-            <time dateTime={post.createdAt}>{date}</time>
-          </div>
           <h2 id={`post-${post.id}`}>
             {showDetail ? <Link href={`/posts/${post.id}`}>{post.title}</Link> : post.title}
           </h2>
+          <div className="work-top">
+            <Badge variant="secondary" className={`status status-${post.status}`}>
+              {post.status === "wip" ? "開発中" : "公開中"}
+            </Badge>
+            <time dateTime={post.createdAt}>投稿日 {date}</time>
+          </div>
           {details && (
             <Link className="author" href={`/members/${details.author.id}`}>
               <span className="avatar">{details.author.name.slice(0, 1)}</span>

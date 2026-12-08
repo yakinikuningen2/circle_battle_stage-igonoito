@@ -41,9 +41,9 @@ describe("PostCard", () => {
     expect(html).not.toContain("target=");
   });
 
-  it("renders content, tags, WIP and a deterministic Japan date", () => {
+  it("renders content, tags, development status and a deterministic Japan date", () => {
     const html = renderToStaticMarkup(<PostCard post={post} />);
-    for (const text of [post.title, post.comment, "React", "TypeScript", "WIP", "2026/12/08"]) {
+    for (const text of [post.title, post.comment, "React", "TypeScript", "開発中", "2026/12/08"]) {
       expect(html).toContain(text);
     }
     expect(html).toMatch(new RegExp(`datetime="${post.createdAt}"`, "i"));
