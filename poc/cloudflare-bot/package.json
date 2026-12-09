@@ -1,0 +1,22 @@
+{
+  "name": "logeek-cloudflare-bot-poc",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "cf-typegen": "wrangler types",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "register-commands": "node scripts/register-commands.mjs"
+  },
+  "dependencies": {
+    "hono": "4.13.23",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "vitest": "^3.2.4",
+    "wrangler": "4.172.1"
+  }
+}

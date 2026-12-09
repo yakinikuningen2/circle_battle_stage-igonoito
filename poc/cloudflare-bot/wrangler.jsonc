@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "logeek-bot-poc",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-03-01",
+  // CPU 時間やリクエストログ・ctx.waitUntil の outcome を Cloudflare 上で観測できるようにする
+  "observability": {
+    "enabled": true,
+  },
+  // 既存 apps/bot・packages/shared を直接 import する際、ルート側 node_modules との重複バンドルを防ぐ
+  "alias": {
+    "@logeek/shared": "../../packages/shared/src/index.ts",
+    "zod": "./node_modules/zod",
+    "hono": "./node_modules/hono",
+  },
+  // Backend PoC Worker (logeek-backend-poc) へ Service Binding 経由で通信する
+  "services": [
+    {
+      "binding": "BACKEND",
+      "service": "logeek-backend-poc",
+    },
+  ],
+}
