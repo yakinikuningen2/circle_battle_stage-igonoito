@@ -27,17 +27,52 @@ export const tagNameSchema = z
   .min(1, "タグ名は1文字以上で入力してください")
   .max(30, "タグ名は30文字以内で入力してください");
 
+export const postIdSchema = z.string().uuid("有効な作品IDを指定してください");
+
+const postTitleSchema = z
+  .string()
+  .trim()
+  .min(1, "タイトルは必須です")
+  .max(100, "タイトルは100文字以内で入力してください");
+
+const postCommentSchema = z.string().trim().max(500, "コメントは500文字以内で入力してください");
+
+const postTagsSchema = z.array(tagNameSchema).max(10, "タグは10個以内で指定してください");
+
+const authorDiscordIdSchema = z.string().trim().min(1, "投稿者IDは必須です").max(64);
+
 export const createPostInputSchema = z.object({
-  title: z
-    .string()
-    .trim()
-    .min(1, "タイトルは必須です")
-    .max(100, "タイトルは100文字以内で入力してください"),
+  title: postTitleSchema,
   url: httpUrlSchema,
-  comment: z.string().trim().max(500, "コメントは500文字以内で入力してください").default(""),
+  comment: postCommentSchema.default(""),
   status: postStatusSchema.default("wip"),
-  tags: z.array(tagNameSchema).max(10, "タグは10個以内で指定してください").default([]),
-  authorDiscordId: z.string().trim().min(1, "投稿者IDは必須です").max(64),
+  tags: postTagsSchema.default([]),
+  authorDiscordId: authorDiscordIdSchema,
+});
+
+export const updatePostInputSchema = z
+  .object({
+    title: postTitleSchema.optional(),
+    url: httpUrlSchema.optional(),
+    comment: postCommentSchema.optional(),
+    status: postStatusSchema.optional(),
+    tags: postTagsSchema.optional(),
+    authorDiscordId: authorDiscordIdSchema,
+  })
+  .refine(
+    (value) =>
+      value.title !== undefined ||
+      value.url !== undefined ||
+      value.comment !== undefined ||
+      value.status !== undefined ||
+      value.tags !== undefined,
+    {
+      message: "更新する項目を1つ以上指定してください",
+    },
+  );
+
+export const deletePostInputSchema = z.object({
+  authorDiscordId: authorDiscordIdSchema,
 });
 
 export const postResponseSchema = z.object({
@@ -58,5 +93,7 @@ export const postsListResponseSchema = z.object({
 
 export type PostStatus = z.infer<typeof postStatusSchema>;
 export type CreatePostInput = z.infer<typeof createPostInputSchema>;
+export type UpdatePostInput = z.infer<typeof updatePostInputSchema>;
+export type DeletePostInput = z.infer<typeof deletePostInputSchema>;
 export type PostResponse = z.infer<typeof postResponseSchema>;
 export type PostsListResponse = z.infer<typeof postsListResponseSchema>;
