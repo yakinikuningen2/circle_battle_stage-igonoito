@@ -2,7 +2,10 @@ import { apiErrorResponseSchema, graphResponseSchema } from "@logeek/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ZodError, z } from "zod";
 import { createApp } from "../app";
+import * as dbClientModule from "../db/client";
+import * as graphServiceModule from "../services/graph-service";
 import { createGraphService, type GraphService } from "../services/graph-service";
+import { createWorkerApp } from "../worker";
 
 describe("GET /api/graph", () => {
   const originalCorsOrigin = process.env.CORS_ORIGIN;
@@ -156,5 +159,45 @@ describe("GET /api/graph", () => {
     expect(res.status).toBe(404);
     const body = apiErrorResponseSchema.parse(await res.json());
     expect(body.error.code).toBe("NOT_FOUND");
+  });
+
+  it("resolveDbRunner 経由でリクエスト単位の DB を注入できる", async () => {
+    const fakeDb = {} as dbClientModule.Database;
+    const repositorySpy = vi
+      .spyOn(graphServiceModule, "createDrizzleGraphRepository")
+      .mockImplementation((getDatabase) => {
+        expect(getDatabase?.()).toBe(fakeDb);
+        return {
+          findGraphPostRows: vi.fn().mockResolvedValue([]),
+        };
+      });
+    const resolveDbRunner = vi.fn().mockReturnValue(
+      vi.fn().mockImplementation(async (fn: (db: dbClientModule.Database) => Promise<unknown>) => {
+        return fn(fakeDb);
+      }),
+    );
+    const testApp = createApp({ resolveDbRunner });
+
+    const res = await testApp.request("/api/graph");
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ posts: [] });
+    expect(resolveDbRunner).toHaveBeenCalledTimes(1);
+    expect(repositorySpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("Workers で HYPERDRIVE 未設定時は Node.js の DB 経路にフォールバックせず 500 を返す", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const nodeDbSpy = vi
+      .spyOn(dbClientModule, "runWithNodeDb")
+      .mockRejectedValue(new Error("runWithNodeDb should not be called on Workers"));
+    const workerApp = createWorkerApp();
+
+    const res = await workerApp.request("/api/graph", undefined, {});
+
+    expect(res.status).toBe(500);
+    const body = apiErrorResponseSchema.parse(await res.json());
+    expect(body.error.code).toBe("INTERNAL_SERVER_ERROR");
+    expect(nodeDbSpy).not.toHaveBeenCalled();
   });
 });

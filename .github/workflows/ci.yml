@@ -44,3 +44,15 @@ jobs:
 
       - name: Test
         run: pnpm test
+
+      - name: Build Workers bundle (dry-run)
+        env:
+          WRANGLER_SEND_METRICS: "false"
+        run: pnpm --filter @logeek/backend run build:worker
+
+      - name: Workers runtime smoke test
+        env:
+          WRANGLER_SEND_METRICS: "false"
+          INTERNAL_API_SECRET: "ci-worker-smoke-dummy-secret"
+          CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE: "postgresql://ci:ci@127.0.0.1:5432/ci"
+        run: pnpm --filter @logeek/backend run test:worker-smoke

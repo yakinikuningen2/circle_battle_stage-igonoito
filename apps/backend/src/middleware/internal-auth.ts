@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { MiddlewareHandler } from "hono";
 import { AppError } from "../errors/app-error";
+import { nodeRuntimeEnvReader, type BackendAppEnv, type RuntimeEnvReader } from "../types/bindings";
 
 const INTERNAL_SECRET_HEADER = "x-internal-secret";
 const AUTHORIZATION_HEADER = "authorization";
@@ -33,9 +34,24 @@ const constantTimeEqual = (a: string, b: string): boolean => {
   return timingSafeEqual(hashA, hashB);
 };
 
-export const createInternalAuthMiddleware = (expectedSecret?: string): MiddlewareHandler => {
+export interface InternalAuthMiddlewareOptions {
+  expectedSecret?: string;
+  envReader?: Pick<RuntimeEnvReader, "getInternalApiSecret">;
+}
+
+export const createInternalAuthMiddleware = (
+  expectedSecretOrOptions?: string | InternalAuthMiddlewareOptions,
+): MiddlewareHandler<BackendAppEnv> => {
+  const options: InternalAuthMiddlewareOptions =
+    typeof expectedSecretOrOptions === "string"
+      ? { expectedSecret: expectedSecretOrOptions }
+      : (expectedSecretOrOptions ?? {});
+  const envReader = options.envReader ?? nodeRuntimeEnvReader;
+
   return async (c, next) => {
-    const configuredSecret = (expectedSecret ?? process.env.INTERNAL_API_SECRET)?.trim();
+    const configuredSecret = (
+      options.expectedSecret ?? envReader.getInternalApiSecret(c.env)
+    )?.trim();
     if (!configuredSecret) {
       throw new AppError({
         statusCode: 500,

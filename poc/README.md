@@ -243,7 +243,7 @@ Remove-Variable neonUrl
 ```
 
 ### 3. ローカル検証時の接続文字列設定（任意・`wrangler dev` 用）
-`wrangler dev` で `GET /poc/db/hyperdrive` を試す場合は、PowerShell 環境変数で渡す（`wrangler.jsonc` に機密値を残さない）：
+`wrangler dev` で `GET /poc/db/hyperdrive` を試す場合は、`.dev.vars` に `POC_API_TOKEN` を設定したうえで、接続文字列を PowerShell 環境変数で渡す（`wrangler.jsonc` に機密値を残さない）：
 
 ```powershell
 $line = Get-Content .dev.vars | Where-Object { $_ -match '^DATABASE_URL=' } | Select-Object -First 1
@@ -251,9 +251,14 @@ $env:CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE = ($line -split '=
 pnpm --ignore-workspace exec wrangler dev --persist-to "$env:TEMP\logeek-poc-wrangler-state"
 ```
 
-別ターミナルから実行：
+リポジトリルートから開いた別ターミナル（PowerShell）で `.dev.vars` の `POC_API_TOKEN` を読み込んで実行（トークン値を画面へ出力しない手順）：
+> ※ `.dev.vars` の `POC_API_TOKEN` はテンプレートと同じく、引用符・行末コメントなしの 1 行で記載してください。
+
 ```powershell
-curl.exe -i http://127.0.0.1:8787/poc/db/hyperdrive
+Set-Location poc/cloudflare-backend
+$tokenLine = Get-Content .dev.vars | Where-Object { $_ -match '^POC_API_TOKEN=' } | Select-Object -First 1
+$env:POC_API_TOKEN = ($tokenLine -split '=', 2)[1].Trim()
+curl.exe -i -H "X-Poc-Token: $env:POC_API_TOKEN" http://127.0.0.1:8787/poc/db/hyperdrive
 ```
 
 ### 4. 実 Cloudflare Workers へのデプロイと Secrets 設定（実施済み）
@@ -274,28 +279,38 @@ pnpm --ignore-workspace exec wrangler secret list
 
 ## Step 2：Neon WebSocket Pool での DB 接続手順
 
-### 1. `.dev.vars` にテスト用 Neon の接続文字列を設定する
-`poc/cloudflare-backend/.dev.vars.example` を参考に、同ディレクトリの `.dev.vars`（Git 管理対象外）へ Neon の **Direct connection** 文字列を記載する：
+### 1. `.dev.vars` にテスト用 Neon の接続文字列と認証トークンを設定する
+`poc/cloudflare-backend/.dev.vars.example` を参考に、同ディレクトリの `.dev.vars`（Git 管理対象外）へ Neon の **Direct connection** 文字列と検証用エンドポイントの認証トークン（`POC_API_TOKEN`）を記載する：
 
 ```env
 DATABASE_URL=postgresql://<user>:<password>@<neon-host>/<database>?sslmode=require
+POC_API_TOKEN=<任意のランダム文字列>
 ```
 
 ### 2. （任意）既存マイグレーションをテスト用 Neon へ適用する
 誤適用を防ぐため、Step 2 から `db:migrate` を直接実行しない。マイグレーションが必要な場合は、完全ホスト名一致ガード（`POC_EXPECTED_DB_HOST`）や事前状態確認を備えた **「Step 4：WSS 経由マイグレーション手順（既存 `drizzle-kit` 互換）」** を参照すること。
 
 ### 3. `wrangler dev` を起動して接続テストする
+`wrangler.jsonc` で `HYPERDRIVE` バインディングが宣言されているため、Neon のルートのみを試す場合でも **Wrangler を起動する側のターミナル** で Hyperdrive ローカル接続文字列の環境変数を設定してから起動する（起動確認のみであればダミーのローカル PostgreSQL 接続文字列でも可）：
+
 ```powershell
 cd poc/cloudflare-backend
+$line = Get-Content .dev.vars | Where-Object { $_ -match '^DATABASE_URL=' } | Select-Object -First 1
+$env:CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE = ($line -split '=', 2)[1].Trim()
 pnpm --ignore-workspace exec wrangler dev --persist-to "$env:TEMP\logeek-poc-wrangler-state"
 ```
 
-別ターミナルから実行：
+リポジトリルートから開いた別ターミナル（PowerShell）で `.dev.vars` の `POC_API_TOKEN` を読み込んで実行（トークン値を画面へ出力しない手順）：
+> ※ `.dev.vars` の `POC_API_TOKEN` はテンプレートと同じく、引用符・行末コメントなしの 1 行で記載してください。
+
 ```powershell
-curl.exe -i http://127.0.0.1:8787/poc/db/neon-ws
+Set-Location poc/cloudflare-backend
+$tokenLine = Get-Content .dev.vars | Where-Object { $_ -match '^POC_API_TOKEN=' } | Select-Object -First 1
+$env:POC_API_TOKEN = ($tokenLine -split '=', 2)[1].Trim()
+curl.exe -i -H "X-Poc-Token: $env:POC_API_TOKEN" http://127.0.0.1:8787/poc/db/neon-ws
 ```
 
-期待結果：`HTTP/1.1 200 OK` で `driver: "neon-serverless-ws"`, `transactionVerified: true`, `publicTables`, `durationMs` が返却されること。
+期待結果：`HTTP/1.1 200 OK` で `driver: "neon-serverless-ws"`, `transactionVerified: true`, `connectionClosed: true`（正常に接続を解放した場合）, `durationMs` が返却されること。
 
 ---
 

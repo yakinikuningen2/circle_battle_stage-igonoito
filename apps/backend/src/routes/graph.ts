@@ -1,11 +1,36 @@
 import { Hono } from "hono";
-import { defaultGraphService, type GraphService } from "../services/graph-service";
+import { runWithNodeDb, type DbRunner } from "../db/client";
+import {
+  createDrizzleGraphRepository,
+  createGraphService,
+  type GraphService,
+} from "../services/graph-service";
+import type { BackendAppEnv, BackendBindings } from "../types/bindings";
 
-export const createGraphRoutes = (graphService: GraphService = defaultGraphService): Hono => {
-  const routes = new Hono();
+export interface GraphRouteDeps {
+  graphService?: GraphService;
+  resolveDbRunner?: (env: BackendBindings | undefined) => DbRunner;
+}
+
+export const createGraphRoutes = (
+  graphServiceOrDeps?: GraphService | GraphRouteDeps,
+): Hono<BackendAppEnv> => {
+  const deps: GraphRouteDeps =
+    graphServiceOrDeps && "getGraph" in graphServiceOrDeps
+      ? { graphService: graphServiceOrDeps }
+      : (graphServiceOrDeps ?? {});
+  const routes = new Hono<BackendAppEnv>();
 
   routes.get("/", async (c) => {
-    const payload = await graphService.getGraph();
+    if (deps.graphService) {
+      const payload = await deps.graphService.getGraph();
+      return c.json(payload, 200);
+    }
+
+    const runWithDb = deps.resolveDbRunner ? deps.resolveDbRunner(c.env) : runWithNodeDb;
+    const payload = await runWithDb((db) =>
+      createGraphService(createDrizzleGraphRepository(() => db)).getGraph(),
+    );
     return c.json(payload, 200);
   });
 

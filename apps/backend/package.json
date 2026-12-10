@@ -5,10 +5,14 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
+    "dev:worker": "wrangler dev",
+    "cf-typegen": "wrangler types",
     "build": "tsc --noEmit",
+    "build:worker": "wrangler deploy --dry-run",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
+    "test:worker-smoke": "node scripts/smoke-worker.mjs",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate"
   },
@@ -17,7 +21,7 @@
     "@logeek/shared": "workspace:*",
     "drizzle-orm": "^0.39.3",
     "hono": "^4.7.1",
-    "pg": "^8.13.3",
+    "pg": "^8.16.3",
     "zod": "^3.24.2"
   },
   "devDependencies": {
@@ -25,6 +29,7 @@
     "@types/pg": "^8.11.11",
     "drizzle-kit": "^0.30.4",
     "tsx": "^4.19.3",
-    "typescript": "^5.7.3"
+    "typescript": "^5.7.3",
+    "wrangler": "^4.172.1"
   }
 }
