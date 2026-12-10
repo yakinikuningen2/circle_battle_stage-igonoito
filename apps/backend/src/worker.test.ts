@@ -300,21 +300,49 @@ describe("Cloudflare Workers エントリ（src/worker.ts）", () => {
     expect(evilRes.headers.get("Access-Control-Allow-Origin")).toBeNull();
   });
 
-  it("Workers で HYPERDRIVE 未設定時は Node.js 共有 Pool（getDb）へフォールバックせず 500 を返し機密を漏らさない", async () => {
+  it("Workers で HYPERDRIVE 未設定時は Node.js 用 DB 接続（runWithNodeDb）へフォールバックせず 500 を返し機密を漏らさない", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    const getDbSpy = vi.spyOn(dbClientModule, "getDb");
+    const runWithNodeDbSpy = vi
+      .spyOn(dbClientModule, "runWithNodeDb")
+      .mockImplementation(async () => {
+        throw new Error("Node.js DB path must not be used in Workers");
+      });
     process.env.DATABASE_URL = FAKE_HYPERDRIVE_URL;
 
-    const res = await workerApp.fetch(new Request("https://backend.internal/api/posts"), {});
-
-    expect(res.status).toBe(500);
-    expect(getDbSpy).not.toHaveBeenCalled();
-    const rawText = await res.text();
-    expect(rawText).not.toContain("super-secret-pass");
-    expect(rawText).not.toContain("HYPERDRIVE");
-    expect(apiErrorResponseSchema.parse(JSON.parse(rawText)).error.code).toBe(
+    const getRes = await workerApp.fetch(new Request("https://backend.internal/api/posts"), {});
+    expect(getRes.status).toBe(500);
+    expect(runWithNodeDbSpy).not.toHaveBeenCalled();
+    const getRawText = await getRes.text();
+    expect(getRawText).not.toContain("super-secret-pass");
+    expect(getRawText).not.toContain("HYPERDRIVE");
+    expect(apiErrorResponseSchema.parse(JSON.parse(getRawText)).error.code).toBe(
       "INTERNAL_SERVER_ERROR",
     );
+
+    const postRes = await workerApp.fetch(
+      new Request("https://backend.internal/api/posts", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Internal-Secret": "worker-secret",
+        },
+        body: JSON.stringify({
+          title: "Fallback Guard Test",
+          url: "https://example.com/fallback-guard",
+          authorDiscordId: "123456789012345678",
+        }),
+      }),
+      { INTERNAL_API_SECRET: "worker-secret" },
+    );
+    expect(postRes.status).toBe(500);
+    expect(runWithNodeDbSpy).not.toHaveBeenCalled();
+    const postRawText = await postRes.text();
+    expect(postRawText).not.toContain("super-secret-pass");
+    expect(postRawText).not.toContain("HYPERDRIVE");
+    expect(apiErrorResponseSchema.parse(JSON.parse(postRawText)).error.code).toBe(
+      "INTERNAL_SERVER_ERROR",
+    );
+
     expect(JSON.stringify(errorSpy.mock.calls)).not.toContain("super-secret-pass");
   });
 

@@ -96,17 +96,29 @@ pnpm build
 `apps/backend` は既存の Node.js エントリ（`src/index.ts`）を維持したまま、Cloudflare Workers 用エントリ（`src/worker.ts`）と `wrangler.jsonc` を備えています。`wrangler.jsonc` の `HYPERDRIVE.id` は初期状態で `<YOUR_HYPERDRIVE_ID>` プレースホルダのまま型生成・ドライランビルドが可能です（実 Hyperdrive リソースへの接続設定は #47 で実施）。
 
 ```bash
-# Workers 用ランタイム型定義（worker-configuration.d.ts、Git 管理対象外）を生成
+# 1. Workers 用ランタイム型定義（worker-configuration.d.ts、Git 管理対象外）を生成
 pnpm --filter @logeek/backend run cf-typegen
 
-# Workers バンドルのドライランビルド（クラウドリソース操作・デプロイなし）
+# 2. Workers バンドルのドライランビルド（クラウドリソース操作・デプロイなし）
 pnpm --filter @logeek/backend run build:worker
 
-# ローカルでの Workers 開発起動（.dev.vars.example を参考に apps/backend/.dev.vars を設定）
+# 3. ローカルでの Workers 開発起動
+#    ※ apps/backend/.dev.vars.example を参考に apps/backend/.dev.vars を設定してください
+#    ※ /health 等の起動確認でも Hyperdrive ローカル接続文字列（ダミー値可）の設定が必要です
+#       CRUD を試す段階では接続先のローカル PostgreSQL 等を起動し、その接続文字列を指定してください
+# bash / zsh の場合:
+export CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE="postgresql://user:password@127.0.0.1:5432/logeek"
 pnpm --filter @logeek/backend run dev:worker
 ```
 
-- ローカルで `wrangler dev` を使って Hyperdrive バインディングをエミュレーションする場合は、シェル環境変数 `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE` にローカル PostgreSQL 接続文字列を設定してください（`wrangler.jsonc` に機密情報を記載しない）。
+PowerShell の場合は、起動前に次のように設定します：
+
+```powershell
+$env:CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE = "postgresql://user:password@127.0.0.1:5432/logeek"
+pnpm --filter @logeek/backend run dev:worker
+```
+
+- 接続文字列や機密情報は `wrangler.jsonc` に記載せず、上記のシェル環境変数または Git 管理対象外の `apps/backend/.dev.vars` で管理してください。
 - Windows でリポジトリパスに日本語を含む場合、`workerd` のローカル状態保存先でエラーになることがあるため、`pnpm --filter @logeek/backend exec wrangler dev --persist-to "$env:TEMP\logeek-backend-wrangler-state"` のように ASCII パスを指定して起動してください。
 - Workers 実行時は `c.env` のみを参照し、`INTERNAL_API_SECRET` 未設定時は `process.env` へフォールバックせず書き込み API を拒否します。
 
