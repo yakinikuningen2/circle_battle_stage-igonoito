@@ -91,6 +91,25 @@ pnpm build
 
 フロントエンドは通常 `http://localhost:3000`、バックエンドは既定で `http://localhost:8787` で起動します。バックエンドのポートは `PORT` で変更できます。
 
+### バックエンド（Cloudflare Workers）の型生成・ビルド・ローカル起動
+
+`apps/backend` は既存の Node.js エントリ（`src/index.ts`）を維持したまま、Cloudflare Workers 用エントリ（`src/worker.ts`）と `wrangler.jsonc` を備えています。`wrangler.jsonc` の `HYPERDRIVE.id` は初期状態で `<YOUR_HYPERDRIVE_ID>` プレースホルダのまま型生成・ドライランビルドが可能です（実 Hyperdrive リソースへの接続設定は #47 で実施）。
+
+```bash
+# Workers 用ランタイム型定義（worker-configuration.d.ts、Git 管理対象外）を生成
+pnpm --filter @logeek/backend run cf-typegen
+
+# Workers バンドルのドライランビルド（クラウドリソース操作・デプロイなし）
+pnpm --filter @logeek/backend run build:worker
+
+# ローカルでの Workers 開発起動（.dev.vars.example を参考に apps/backend/.dev.vars を設定）
+pnpm --filter @logeek/backend run dev:worker
+```
+
+- ローカルで `wrangler dev` を使って Hyperdrive バインディングをエミュレーションする場合は、シェル環境変数 `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE` にローカル PostgreSQL 接続文字列を設定してください（`wrangler.jsonc` に機密情報を記載しない）。
+- Windows でリポジトリパスに日本語を含む場合、`workerd` のローカル状態保存先でエラーになることがあるため、`pnpm --filter @logeek/backend exec wrangler dev --persist-to "$env:TEMP\logeek-backend-wrangler-state"` のように ASCII パスを指定して起動してください。
+- Workers 実行時は `c.env` のみを参照し、`INTERNAL_API_SECRET` 未設定時は `process.env` へフォールバックせず書き込み API を拒否します。
+
 ## チーム体制
 
 | 担当 | 役割 | 主な担当範囲 |
