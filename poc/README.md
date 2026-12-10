@@ -252,6 +252,8 @@ pnpm --ignore-workspace exec wrangler dev --persist-to "$env:TEMP\logeek-poc-wra
 ```
 
 リポジトリルートから開いた別ターミナル（PowerShell）で `.dev.vars` の `POC_API_TOKEN` を読み込んで実行（トークン値を画面へ出力しない手順）：
+> ※ `.dev.vars` の `POC_API_TOKEN` はテンプレートと同じく、引用符・行末コメントなしの 1 行で記載してください。
+
 ```powershell
 Set-Location poc/cloudflare-backend
 $tokenLine = Get-Content .dev.vars | Where-Object { $_ -match '^POC_API_TOKEN=' } | Select-Object -First 1
@@ -289,12 +291,18 @@ POC_API_TOKEN=<任意のランダム文字列>
 誤適用を防ぐため、Step 2 から `db:migrate` を直接実行しない。マイグレーションが必要な場合は、完全ホスト名一致ガード（`POC_EXPECTED_DB_HOST`）や事前状態確認を備えた **「Step 4：WSS 経由マイグレーション手順（既存 `drizzle-kit` 互換）」** を参照すること。
 
 ### 3. `wrangler dev` を起動して接続テストする
+`wrangler.jsonc` で `HYPERDRIVE` バインディングが宣言されているため、Neon のルートのみを試す場合でも **Wrangler を起動する側のターミナル** で Hyperdrive ローカル接続文字列の環境変数を設定してから起動する（起動確認のみであればダミーのローカル PostgreSQL 接続文字列でも可）：
+
 ```powershell
 cd poc/cloudflare-backend
+$line = Get-Content .dev.vars | Where-Object { $_ -match '^DATABASE_URL=' } | Select-Object -First 1
+$env:CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE = ($line -split '=', 2)[1].Trim()
 pnpm --ignore-workspace exec wrangler dev --persist-to "$env:TEMP\logeek-poc-wrangler-state"
 ```
 
 リポジトリルートから開いた別ターミナル（PowerShell）で `.dev.vars` の `POC_API_TOKEN` を読み込んで実行（トークン値を画面へ出力しない手順）：
+> ※ `.dev.vars` の `POC_API_TOKEN` はテンプレートと同じく、引用符・行末コメントなしの 1 行で記載してください。
+
 ```powershell
 Set-Location poc/cloudflare-backend
 $tokenLine = Get-Content .dev.vars | Where-Object { $_ -match '^POC_API_TOKEN=' } | Select-Object -First 1
