@@ -6,13 +6,18 @@ node_modules/
 dist/
 .next/
 out/
+.wrangler/
 *.tsbuildinfo
 next-env.d.ts
+worker-configuration.d.ts
 
 # Environment variables
 .env
 .env.local
 .env.*.local
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
 
 # OS / Editor
 .DS_Store

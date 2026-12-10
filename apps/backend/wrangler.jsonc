@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "logeek-backend",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-03-01",
+  // pg (node-postgres) と node:crypto を Workers 上で利用するため nodejs_compat を有効化
+  "compatibility_flags": ["nodejs_compat"],
+  // CPU 時間やリクエストログを Cloudflare Observability で確認できるようにする
+  "observability": {
+    "enabled": true,
+  },
+  // ※ 機密情報を含む localConnectionString は本ファイルに記載せず、
+  //    ローカル実行時は環境変数 CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE を使用する
+  // ※ 本番 Hyperdrive リソース作成（#47）時に <YOUR_HYPERDRIVE_ID> を実 ID へ置換する
+  //    （wrangler deploy --dry-run / wrangler types はプレースホルダのまま実行可能）
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "<YOUR_HYPERDRIVE_ID>",
+    },
+  ],
+}

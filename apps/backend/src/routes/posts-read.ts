@@ -1,13 +1,36 @@
 import { Hono } from "hono";
-import { defaultPostReadService, type PostReadService } from "../services/post-read-service";
+import { runWithNodeDb, type DbRunner } from "../db/client";
+import {
+  createDrizzlePostReadRepository,
+  createPostReadService,
+  type PostReadService,
+} from "../services/post-read-service";
+import type { BackendAppEnv, BackendBindings } from "../types/bindings";
+
+export interface PostsReadRouteDeps {
+  postReadService?: PostReadService;
+  resolveDbRunner?: (env: BackendBindings | undefined) => DbRunner;
+}
 
 export const createPostsReadRoutes = (
-  readService: PostReadService = defaultPostReadService,
-): Hono => {
-  const routes = new Hono();
+  readServiceOrDeps?: PostReadService | PostsReadRouteDeps,
+): Hono<BackendAppEnv> => {
+  const deps: PostsReadRouteDeps =
+    readServiceOrDeps && "listPosts" in readServiceOrDeps
+      ? { postReadService: readServiceOrDeps }
+      : (readServiceOrDeps ?? {});
+  const routes = new Hono<BackendAppEnv>();
 
   routes.get("/", async (c) => {
-    const payload = await readService.listPosts();
+    if (deps.postReadService) {
+      const payload = await deps.postReadService.listPosts();
+      return c.json(payload, 200);
+    }
+
+    const runWithDb = deps.resolveDbRunner ? deps.resolveDbRunner(c.env) : runWithNodeDb;
+    const payload = await runWithDb((db) =>
+      createPostReadService(createDrizzlePostReadRepository(() => db)).listPosts(),
+    );
     return c.json(payload, 200);
   });
 
