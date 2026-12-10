@@ -99,7 +99,7 @@ poc/
 │   ├── pnpm-lock.yaml         # PoC 専用 lockfile
 │   ├── tsconfig.json          # wrangler types 生成型＋@logeek/shared・依存単一解決 paths 設定
 │   ├── wrangler.jsonc         # Workers 設定（nodejs_compat, observability, alias, HYPERDRIVE［<YOUR_HYPERDRIVE_ID>］, Durable Objects new_sqlite_classes）
-│   ├── .dev.vars.example      # ローカル秘密情報テンプレート（DATABASE_URL, POC_EXPECTED_DB_HOST, POC_API_TOKEN）
+│   ├── .dev.vars.example      # ローカル秘密情報テンプレート（DATABASE_URL, POC_EXPECTED_DB_HOST, POC_API_TOKEN, INTERNAL_API_SECRET）
 │   ├── scripts/
 │   │   └── migrate-ws.mjs     # Step 4: WSS (TCP:443) 経由マイグレーション適用＋厳密安全ガード・冪等性確認
 │   └── src/
@@ -139,32 +139,28 @@ poc/
 
 ## 新規チェックアウト時の型定義生成・型チェック・テスト手順
 
-`worker-configuration.d.ts` は `wrangler types` による自動生成ファイルのため Git 管理対象外（`poc/.gitignore` で除外）としている。新規チェックアウト直後は以下の手順で依存導入・型生成・型チェック・自動テストを実行できる（クラウド認証・Secrets・実 Hyperdrive ID なしで実行可能）。
+`worker-configuration.d.ts` は `wrangler types` による自動生成ファイルのため Git 管理対象外（`poc/.gitignore` で除外）としている。また PoC コードは既存 `apps/backend` / `apps/bot` / `packages/shared` のソースを直接参照するため、先にリポジトリルートでワークスペース依存を導入したうえで、以下をすべて**リポジトリルートから**順に実行する（クラウド認証・Secrets・実 Hyperdrive ID なしで実行可能）。
 
-### 1. PoC Backend (`poc/cloudflare-backend/`)
-```powershell
-Set-Location poc/cloudflare-backend
-pnpm install --ignore-workspace
-pnpm --ignore-workspace run cf-typegen   # worker-configuration.d.ts を生成
-pnpm --ignore-workspace run typecheck    # tsc --noEmit
+```sh
+pnpm install --frozen-lockfile
+
+pnpm --dir poc/cloudflare-backend install --ignore-workspace --frozen-lockfile
+pnpm --dir poc/cloudflare-backend --ignore-workspace run cf-typegen
+pnpm --dir poc/cloudflare-backend --ignore-workspace run typecheck
+
+pnpm --dir poc/cloudflare-bot install --ignore-workspace --frozen-lockfile
+pnpm --dir poc/cloudflare-bot --ignore-workspace run cf-typegen
+pnpm --dir poc/cloudflare-bot --ignore-workspace run typecheck
+pnpm --dir poc/cloudflare-bot --ignore-workspace run test
 ```
 
-### 2. PoC Bot (`poc/cloudflare-bot/`)
-```powershell
-Set-Location poc/cloudflare-bot
-pnpm install --ignore-workspace
-pnpm --ignore-workspace run cf-typegen   # worker-configuration.d.ts を生成
-pnpm --ignore-workspace run typecheck    # tsc --noEmit
-pnpm --ignore-workspace run test         # Vitest 12 ケース
-```
-
-> ※ 実際にデプロイやマイグレーションを行う場合は、`poc/cloudflare-backend/wrangler.jsonc` の `<YOUR_HYPERDRIVE_ID>` を自身の Hyperdrive ID へ置換し、各 `.dev.vars.example` を参考に `.dev.vars`（`POC_EXPECTED_DB_HOST` 等）を設定すること。
+> ※ 実際にデプロイやマイグレーションを行う場合は、`poc/cloudflare-backend/wrangler.jsonc` の `<YOUR_HYPERDRIVE_ID>` を自身の Hyperdrive ID へ置換し、各 `.dev.vars.example` を参考に `.dev.vars`（`POC_EXPECTED_DB_HOST`・`INTERNAL_API_SECRET` 等）を設定すること。
 
 ---
 
 ## PoC-2：Discord HTTP Interaction のセットアップ・検証手順
 
-`poc/cloudflare-bot/` は `discord.js` および `nodejs_compat` に一切依存せず、Web Crypto（Ed25519）＋ Hono ＋ Service Binding のみで動作する。**Bot Token（`DISCORD_TOKEN`）は Worker Secrets へ登録せず、ローカルでのスラッシュコマンド登録時のみ使用する**。
+`poc/cloudflare-bot/` は `discord.js` および `nodejs_compat` に一切依存せず、Web Crypto（Ed25519）＋ Hono ＋ Service Binding のみで動作する。**`DISCORD_TOKEN` はローカルでのスラッシュコマンド登録専用**であり、Worker Secrets へは絶対に登録しない。また、`INTERNAL_API_SECRET` は Backend Worker（`logeek-backend-poc`）と Bot Worker（`logeek-bot-poc`）の双方に**同じ PoC 専用の値**を設定する。
 
 ```powershell
 Set-Location poc/cloudflare-bot
@@ -178,9 +174,16 @@ pnpm --ignore-workspace run register-commands
 # Bot Worker のデプロイ（logeek-bot-poc）
 pnpm --ignore-workspace exec wrangler deploy
 
-# Worker Secrets 登録（DISCORD_TOKEN は絶対に登録しない）
-# DISCORD_PUBLIC_KEY, DISCORD_CLIENT_ID, DISCORD_GUILD_ID,
-# DISCORD_ALLOWED_CHANNEL_ID, DISCORD_ALLOWED_ROLE_ID, INTERNAL_API_SECRET
+# Bot Worker の Secrets 登録（DISCORD_TOKEN はローカルコマンド登録専用のため登録しない）
+# ※ INTERNAL_API_SECRET は Backend Worker と同じ PoC 専用の値を設定する
+pnpm --ignore-workspace exec wrangler secret put DISCORD_PUBLIC_KEY
+pnpm --ignore-workspace exec wrangler secret put DISCORD_CLIENT_ID
+pnpm --ignore-workspace exec wrangler secret put DISCORD_GUILD_ID
+pnpm --ignore-workspace exec wrangler secret put DISCORD_ALLOWED_CHANNEL_ID
+pnpm --ignore-workspace exec wrangler secret put INTERNAL_API_SECRET
+# （任意）ロール制限を試す場合のみ設定
+# pnpm --ignore-workspace exec wrangler secret put DISCORD_ALLOWED_ROLE_ID
+
 pnpm --ignore-workspace exec wrangler secret list
 ```
 
@@ -254,13 +257,14 @@ curl.exe -i http://127.0.0.1:8787/poc/db/hyperdrive
 ```
 
 ### 4. 実 Cloudflare Workers へのデプロイと Secrets 設定（実施済み）
-実 Hyperdrive 接続プールと Neon 自動休止の相互作用を測るため、PoC 専用 Worker `logeek-backend-poc` をデプロイし、`DATABASE_URL` と `POC_API_TOKEN` を Wrangler Secrets へ登録して実測する（Secrets は `wrangler secret put` 経由で標準入力から設定し、画面・ログには一切出力しない）：
+実 Hyperdrive 接続プールと Neon 自動休止の相互作用および Bot Worker からの内部 API 連携を検証するため、PoC 専用 Worker `logeek-backend-poc` をデプロイし、`DATABASE_URL`・`POC_API_TOKEN`・`INTERNAL_API_SECRET` を Wrangler Secrets へ登録する（Secrets は `wrangler secret put` 経由で標準入力から設定し、画面・ログには一切出力しない）。`INTERNAL_API_SECRET` は Bot Worker（`logeek-bot-poc`）と同じ PoC 専用の値を設定する（未設定のまま `/register` を実行すると内部 API が HTTP 500 を返す）：
 
 ```powershell
 Set-Location poc/cloudflare-backend
 pnpm --ignore-workspace exec wrangler deploy
 pnpm --ignore-workspace exec wrangler secret put DATABASE_URL
 pnpm --ignore-workspace exec wrangler secret put POC_API_TOKEN
+pnpm --ignore-workspace exec wrangler secret put INTERNAL_API_SECRET
 pnpm --ignore-workspace exec wrangler secret list
 ```
 
@@ -436,6 +440,8 @@ curl.exe -i http://127.0.0.1:8787/undefined-route
 | **Opt 3**<br>(`11:02:18〜11:05:52Z`) | Opt 1+2 + **一覧取得出力側の軽量ランタイム契約検証**（入力側 Zod は全維持） | `85 / 85`<br>(**`0.0%`**) | `9.49` / **`6.0`** / **`28`** / `69 ms`<br>(`22.4%`) | `17.3` / `12.0` / `52 ms`<br>(`396 ms`, `53.3%`) | `18.1` / `12.0` / `69 ms`<br>(`556 ms`, `60.0%`) | **`5.8` / `5.5` / `8 ms`**<br>(**`0%`**) | `7.5` / `7.0` / `12 ms`<br>(`13.3%`) |
 
 #### 一覧取得（`GET /posts`）の件数スケーリング比較（10 件・50 件・100 件、各 3 タグ）
+
+> ※ 以下の Opt 3 一覧 CPU 計測結果は、URL 検証を `isAllowedHttpUrlFast` から共有スキーマ `@logeek/shared` の `httpUrlSchema.safeParse()` へ統一する変更前の実測値である。
 
 | 作品数 | Baseline（フル Zod・欠損率） | Opt 1（`{ schema }` 省略・フル Zod・欠損 `0%`） | **Opt 3（軽量契約検証・欠損 `0%`）** | 改善量（Opt 1 → Opt 3） |
 | :---: | :--- | :--- | :--- | :--- |

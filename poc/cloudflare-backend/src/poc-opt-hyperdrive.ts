@@ -1,4 +1,5 @@
 import {
+  httpUrlSchema,
   type CreatePostInput,
   type DeletePostInput,
   type PostResponse,
@@ -200,26 +201,22 @@ const toPostResponse = (post: typeof posts.$inferSelect, tagNames: string[]): Po
 /**
  * 改善 3: 一覧取得（出力側）の軽量ランタイム契約検証。
  * 書き込み時の入力 Zod バリデーション（createPostInputSchema / updatePostInputSchema /
- * deletePostInputSchema / postIdSchema）は一切省略せず、DB 読み出し後の出力契約のみ
- * 毎行の new URL() や Zod AST 生成を省いて同等不変条件（http/https スキーム、status、
- * タグ長、UUID 長、ISO 時刻）を検証する。異常データ検知時は 500 AppError を送出する。
+ * deletePostInputSchema / postIdSchema）は一切省略せず、DB 読み出し後の出力契約では
+ * URL（item.url および null 以外の item.ogpImageUrl）を登録時と同一の共有スキーマ
+ * `@logeek/shared` の `httpUrlSchema.safeParse()` で検証しつつ、元の URL 表記・
+ * パスの大文字・小文字はそのまま返却する。異常データ検知時は 500 AppError を送出する。
  */
-const isAllowedHttpUrlFast = (value: string): boolean => {
-  return (
-    (value.startsWith("https://") && value.length > 8) ||
-    (value.startsWith("http://") && value.length > 7)
-  );
-};
+const isAllowedHttpUrl = (value: string): boolean => httpUrlSchema.safeParse(value).success;
 
-const assertValidPostsListContract = (items: PostResponse[]): PostsListResponse => {
+export const assertValidPostsListContract = (items: PostResponse[]): PostsListResponse => {
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     if (
       !item ||
       item.id.length !== 36 ||
-      !isAllowedHttpUrlFast(item.url) ||
+      !isAllowedHttpUrl(item.url) ||
       (item.status !== "wip" && item.status !== "published") ||
-      (item.ogpImageUrl !== null && !isAllowedHttpUrlFast(item.ogpImageUrl)) ||
+      (item.ogpImageUrl !== null && !isAllowedHttpUrl(item.ogpImageUrl)) ||
       item.createdAt.length === 0 ||
       item.updatedAt.length === 0
     ) {
