@@ -1,0 +1,50 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "logeek-backend-poc",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-03-01",
+  // pg (node-postgres) が node:net / node:tls / node:crypto 等を使用するため nodejs_compat を有効化
+  "compatibility_flags": ["nodejs_compat"],
+  // CPU 時間やリクエストログを Cloudflare 上で観測できるようにする
+  "observability": {
+    "enabled": true,
+  },
+  // 既存 apps/backend・packages/shared を直接 import する際、PoC 側とルート側の
+  // node_modules で drizzle-orm / zod / hono / pg が二重バンドルされないよう単一実体へ統一する
+  "alias": {
+    "@logeek/shared": "../../packages/shared/src/index.ts",
+    "drizzle-orm": "./node_modules/drizzle-orm",
+    "drizzle-orm/pg-core": "./node_modules/drizzle-orm/pg-core",
+    "drizzle-orm/node-postgres": "./node_modules/drizzle-orm/node-postgres",
+    "drizzle-orm/neon-serverless": "./node_modules/drizzle-orm/neon-serverless",
+    "pg": "./node_modules/pg",
+    "zod": "./node_modules/zod",
+    "hono": "./node_modules/hono",
+    "hono/http-exception": "./node_modules/hono/dist/http-exception.js",
+  },
+  // ※ 機密情報を含む localConnectionString は本ファイルに記載せず、
+  //    ローカル開発時は環境変数 CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE を使用する
+  // ※ デプロイ時は `wrangler hyperdrive create logeek-poc-hd ... --caching-disabled` で発行した
+  //    自身の Hyperdrive ID へ <YOUR_HYPERDRIVE_ID> を置き換えること（型生成 wrangler types はこのまま実行可能）
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "<YOUR_HYPERDRIVE_ID>",
+    },
+  ],
+  // PoC-3: Durable Objects WebSocket Hibernation（Workers Free プラン対応のため SQLite バックエンドを使用）
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "POST_BROADCAST_HUB",
+        "class_name": "PostBroadcastHub",
+      },
+    ],
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["PostBroadcastHub"],
+    },
+  ],
+}

@@ -1,0 +1,18 @@
+# ==============================================================================
+# PoC-2: Cloudflare Workers Discord HTTP Interaction Bot (.dev.vars.example)
+# ※ 実ファイル `.dev.vars` は poc/.gitignore で Git 管理対象外。値は絶対にログ出力・共有しないこと。
+# ※ 本番 Discord Bot とは別の「PoC 専用 Discord Application」の値を使用すること。
+# ==============================================================================
+
+# --- Workers Secrets に登録する値（Bot Worker 実行時に使用） ---
+DISCORD_PUBLIC_KEY=0000000000000000000000000000000000000000000000000000000000000000
+DISCORD_CLIENT_ID=123456789012345678
+DISCORD_GUILD_ID=123456789012345678
+DISCORD_ALLOWED_CHANNEL_ID=123456789012345678
+# ロール制限をテストする場合は検証用ロール ID を設定（省略可）
+DISCORD_ALLOWED_ROLE_ID=123456789012345678
+# Service Binding 経由でも内部 API 認証を維持するため、logeek-backend-poc と同一の PoC 専用ランダム値を設定
+INTERNAL_API_SECRET=change-me-to-a-poc-only-random-secret
+
+# --- ローカルの単発スラッシュコマンド登録スクリプト専用（Workers Secrets には登録不要） ---
+DISCORD_TOKEN=change-me-local-command-registration-only

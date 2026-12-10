@@ -1,0 +1,18 @@
+# Local development secrets for Wrangler (.dev.vars is gitignored)
+# Step 2: Neon の PoC プロジェクトから取得した Direct connection 文字列を設定してください
+DATABASE_URL=postgresql://user:password@ep-example-123456.ap-southeast-1.aws.neon.tech/neondb?sslmode=require
+
+# Step 4: WSS マイグレーション誤適用防止ガード用（必須・未設定時は実行を拒否）
+# PoC 専用 Neon Direct エンドポイントの完全なホスト名を指定してください
+POC_EXPECTED_DB_HOST=ep-example-123456.ap-southeast-1.aws.neon.tech
+
+# Step 3: 検証用エンドポイント (/poc/db/*, /poc/crud/*, /poc/realtime/*) の認証トークン（任意のランダム文字列）
+POC_API_TOKEN=change-me-to-a-random-poc-token
+
+# PoC-2: Bot Worker からの Service Binding 経由内部 API (/poc/internal/api/posts) 認証用シークレット
+# Bot Worker (poc/cloudflare-bot) と同じ PoC 専用のランダム文字列を設定してください
+INTERNAL_API_SECRET=change-me-to-a-shared-poc-internal-secret
+
+# Step 3: wrangler dev で Hyperdrive バインディングをローカル検証する場合に指定
+# （wrangler.jsonc には機密値を含む localConnectionString を書かず、この環境変数を使う）
+# CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE=postgresql://user:password@ep-example-123456.ap-southeast-1.aws.neon.tech/neondb?sslmode=require
