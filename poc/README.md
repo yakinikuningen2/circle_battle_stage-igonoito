@@ -282,15 +282,7 @@ DATABASE_URL=postgresql://<user>:<password>@<neon-host>/<database>?sslmode=requi
 ```
 
 ### 2. （任意）既存マイグレーションをテスト用 Neon へ適用する
-Step 4 の CRUD 検証に備え、PowerShell でテスト用 Neon の Direct URL を一時的に設定してマイグレーションを適用できる：
-
-```powershell
-# リポジトリルートで実行（.dev.vars の値を環境変数へ一時読み込み、値は表示しない）
-$line = Get-Content poc/cloudflare-backend/.dev.vars | Where-Object { $_ -match '^DATABASE_URL=' } | Select-Object -First 1
-$env:DATABASE_URL = ($line -split '=', 2)[1].Trim()
-pnpm --filter @logeek/backend db:migrate
-Remove-Item Env:DATABASE_URL
-```
+誤適用を防ぐため、Step 2 から `db:migrate` を直接実行しない。マイグレーションが必要な場合は、完全ホスト名一致ガード（`POC_EXPECTED_DB_HOST`）や事前状態確認を備えた **「Step 4：WSS 経由マイグレーション手順（既存 `drizzle-kit` 互換）」** を参照すること。
 
 ### 3. `wrangler dev` を起動して接続テストする
 ```powershell
