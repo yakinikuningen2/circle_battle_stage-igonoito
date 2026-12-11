@@ -13,10 +13,12 @@ export function PostCard({
   post,
   details,
   showDetail = true,
+  onOpen,
 }: {
   post: PostResponse;
   details?: CardDetails;
   showDetail?: boolean;
+  onOpen?: () => void;
 }) {
   const safeUrl = httpUrlSchema.safeParse(post.url);
   const date = new Intl.DateTimeFormat("ja-JP", {
@@ -26,7 +28,16 @@ export function PostCard({
     timeZone: "Asia/Tokyo",
   }).format(new Date(post.createdAt));
   return (
-    <article aria-labelledby={`post-${post.id}`}>
+    <article
+      aria-labelledby={`post-${post.id}`}
+      onClick={
+        onOpen
+          ? (event) => {
+              if (!(event.target as HTMLElement).closest("a, button")) onOpen();
+            }
+          : undefined
+      }
+    >
       <Card className="work-card">
         {showDetail && (
           <Link
@@ -39,7 +50,15 @@ export function PostCard({
         )}
         <div className="work-body">
           <h2 id={`post-${post.id}`}>
-            {showDetail ? <Link href={`/posts/${post.id}`}>{post.title}</Link> : post.title}
+            {onOpen ? (
+              <button type="button" className="post-modal-trigger" onClick={onOpen}>
+                {post.title}
+              </button>
+            ) : showDetail ? (
+              <Link href={`/posts/${post.id}`}>{post.title}</Link>
+            ) : (
+              post.title
+            )}
           </h2>
           <div className="work-top">
             <Badge variant="secondary" className={`status status-${post.status}`}>
