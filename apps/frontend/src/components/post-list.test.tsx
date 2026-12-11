@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { PostResponse } from "@logeek/shared";
-import { PostGrid } from "./post-list";
+import { filterPosts, getPostTags, PostGrid } from "./post-list";
+import { TagFilter } from "./tag-filter";
 
 function makePosts(count: number): PostResponse[] {
   return Array.from({ length: count }, (_, index) => ({
@@ -25,5 +26,31 @@ describe("PostGrid", () => {
     expect(titles).toEqual(posts.map((post) => post.title));
     expect(html).toContain("開発中");
     if (count > 1) expect(html).toContain("公開中");
+  });
+});
+
+describe("filterPosts", () => {
+  it("combines query, status, and exact case-insensitive tag selection", () => {
+    const posts = makePosts(3);
+    posts[1]!.tags = ["React", "typescript"];
+    posts[2]!.tags = ["React Native"];
+    expect(filterPosts(posts, "", "all", "React")).toEqual([posts[1]]);
+    expect(filterPosts(posts, "", "wip", "React")).toEqual([]);
+    expect(filterPosts(posts, "番号 1", "published", "TYPESCRIPT")).toEqual([posts[1]]);
+    expect(filterPosts(posts, "", "all", "")).toEqual(posts);
+  });
+});
+
+describe("tag selection", () => {
+  it("derives unique selectable tags from all posts", () => {
+    const posts = makePosts(2);
+    posts[0]!.tags = ["React", "TypeScript"];
+    posts[1]!.tags = ["react", "Python"];
+    expect(getPostTags(posts)).toEqual(["Python", "React", "TypeScript"]);
+    const html = renderToStaticMarkup(
+      <TagFilter tags={getPostTags(posts)} selectedTag="React" onChange={() => {}} />,
+    );
+    expect(html).toContain('for="gallery-tag"');
+    expect(html).toContain('<option value="React" selected="">React</option>');
   });
 });
