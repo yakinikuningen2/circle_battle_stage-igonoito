@@ -13,7 +13,14 @@ export const DEFAULT_EXPECTED_DB_NAME = "neondb";
 
 const CONNECTION_TIMEOUT_MS = 15_000;
 const CLEANUP_TIMEOUT_MS = 3_000;
-const DISALLOWED_SSL_MODES = new Set(["disable", "allow", "prefer"]);
+const DEFAULT_NEON_PORT = 5432;
+const ALLOWED_SSL_MODES = new Set(["require", "verify-ca", "verify-full"]);
+const ALLOWED_CHANNEL_BINDINGS = new Set(["require", "prefer", "disable"]);
+const ALLOWED_QUERY_PARAMS = new Set(["sslmode", "channel_binding"]);
+const SUPPORTED_CLI_OPTIONS = "--check, --confirm-production, --env-file <path>";
+const REQUIRED_PUBLIC_TABLES = ["posts", "tags", "post_tags", "post_idempotency_keys"];
+const CREATE_TABLE_PATTERN =
+  /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:"public"|public)\.)?"?([a-zA-Z_][a-zA-Z0-9_]*)"?/gi;
 const SQLSTATE_PATTERN = /^[0-9A-Z]{5}$/;
 const NEON_HOST_PATTERN =
   /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.neon\.tech$/;
@@ -59,7 +66,9 @@ export const parseCliArgs = (argv) => {
       envFilePath = value;
       continue;
     }
-    throw new MigrationGuardError(`未対応のオプションです: ${arg}`);
+    throw new MigrationGuardError(
+      `未対応の CLI 引数です（引数位置: ${i + 1}）。使用可能なオプション: ${SUPPORTED_CLI_OPTIONS}`,
+    );
   }
 
   return { check, confirmProduction, envFilePath };
@@ -155,9 +164,10 @@ export const resolveMigrationConfig = ({
 
 /**
  * 本番適用時の明示確認および非自己申告ガード。
- * - 適用モード（check=false）では MIGRATION_TARGET_ENV（staging / production）の明示指定を必須とする
- * - MIGRATION_TARGET_ENV=production の場合は --confirm-production フラグを必須とする
- * - MIGRATION_PRODUCTION_DB_HOST が設定されている場合、自己申告が staging でも本番ホストへの適用を物理拒否する
+ * - 適用モード（check=false）では Staging・Production いずれも MIGRATION_TARGET_ENV および
+ *   MIGRATION_PRODUCTION_DB_HOST の明示指定を必須とする
+ * - 読み取り専用の --check モードでは MIGRATION_PRODUCTION_DB_HOST 省略可（指定時は形式検証）
+ * - 本番ホストへの適用は MIGRATION_TARGET_ENV=production・ホスト一致・--confirm-production の全条件一致時のみ許可する
  */
 export const validateProductionSafety = ({
   check,
@@ -166,9 +176,11 @@ export const validateProductionSafety = ({
   productionHost,
   targetMeta,
 }) => {
+  const trimmedProductionHost =
+    typeof productionHost === "string" ? productionHost.trim() : undefined;
   let normalizedProductionHost;
-  if (productionHost !== undefined) {
-    normalizedProductionHost = productionHost.toLowerCase();
+  if (trimmedProductionHost !== undefined && trimmedProductionHost.length > 0) {
+    normalizedProductionHost = trimmedProductionHost.toLowerCase();
     if (
       normalizedProductionHost.startsWith("ep-example-") ||
       !NEON_HOST_PATTERN.test(normalizedProductionHost) ||
@@ -194,8 +206,13 @@ export const validateProductionSafety = ({
     );
   }
 
-  const isTargetProductionHost =
-    normalizedProductionHost !== undefined && targetMeta.host === normalizedProductionHost;
+  if (!normalizedProductionHost) {
+    throw new MigrationGuardError(
+      "誤適用防止ガード: マイグレーション適用時は Staging・Production いずれも MIGRATION_PRODUCTION_DB_HOST の指定が必須です",
+    );
+  }
+
+  const isTargetProductionHost = targetMeta.host === normalizedProductionHost;
 
   if (isTargetProductionHost && (targetEnv !== "production" || !confirmProduction)) {
     throw new MigrationGuardError(
@@ -209,7 +226,7 @@ export const validateProductionSafety = ({
         "誤適用防止ガード: 本番環境へのマイグレーション適用には --confirm-production フラグの明示が必要です",
       );
     }
-    if (normalizedProductionHost !== undefined && targetMeta.host !== normalizedProductionHost) {
+    if (!isTargetProductionHost) {
       throw new MigrationGuardError(
         "誤適用防止ガード: MIGRATION_TARGET_ENV=production ですが接続先ホストが MIGRATION_PRODUCTION_DB_HOST と一致しません",
       );
@@ -218,8 +235,8 @@ export const validateProductionSafety = ({
 
   return {
     targetEnv,
-    productionConfirmed: targetEnv === "production" && confirmProduction,
-    productionHostGuardActive: normalizedProductionHost !== undefined,
+    productionConfirmed: targetEnv === "production" && confirmProduction && isTargetProductionHost,
+    productionHostGuardActive: true,
   };
 };
 
@@ -267,6 +284,30 @@ export const validateMigrationTarget = ({ databaseUrl, expectedHost, expectedDbN
     );
   }
 
+  if (parsed.hash) {
+    throw new MigrationGuardError(
+      "誤適用防止ガード: DATABASE_URL にフラグメント（#...）は指定できません",
+    );
+  }
+
+  if (parsed.port && parsed.port !== String(DEFAULT_NEON_PORT)) {
+    throw new MigrationGuardError(
+      `誤適用防止ガード: DATABASE_URL のポートは ${DEFAULT_NEON_PORT}（または省略）のみ許可されています`,
+    );
+  }
+
+  let decodedUser;
+  try {
+    decodedUser = decodeURIComponent(parsed.username);
+    decodeURIComponent(parsed.password);
+  } catch {
+    throw new MigrationGuardError("誤適用防止ガード: DATABASE_URL の認証情報エンコードが不正です");
+  }
+
+  if (!decodedUser) {
+    throw new MigrationGuardError("誤適用防止ガード: DATABASE_URL にユーザー名が含まれていません");
+  }
+
   const actualHost = parsed.hostname.toLowerCase();
   if (actualHost.includes("-pooler.")) {
     throw new MigrationGuardError(
@@ -280,11 +321,30 @@ export const validateMigrationTarget = ({ databaseUrl, expectedHost, expectedDbN
     );
   }
 
-  const sslMode = parsed.searchParams.get("sslmode")?.trim().toLowerCase();
-  if (sslMode && DISALLOWED_SSL_MODES.has(sslMode)) {
-    throw new MigrationGuardError(
-      "誤適用防止ガード: sslmode は TLS を無効化しない設定（require 以上、または未指定）にしてください",
-    );
+  const seenQueryKeys = new Set();
+  for (const [rawKey, rawValue] of parsed.searchParams.entries()) {
+    const normalizedKey = rawKey.trim().toLowerCase();
+    if (!ALLOWED_QUERY_PARAMS.has(normalizedKey)) {
+      throw new MigrationGuardError(
+        "誤適用防止ガード: DATABASE_URL に接続先やセッション設定を変更し得るクエリパラメータが含まれています（許可: sslmode, channel_binding のみ）",
+      );
+    }
+    if (seenQueryKeys.has(normalizedKey)) {
+      throw new MigrationGuardError(
+        "誤適用防止ガード: DATABASE_URL に重複したクエリパラメータが含まれています",
+      );
+    }
+    seenQueryKeys.add(normalizedKey);
+
+    const normalizedValue = rawValue.trim().toLowerCase();
+    if (normalizedKey === "sslmode" && !ALLOWED_SSL_MODES.has(normalizedValue)) {
+      throw new MigrationGuardError(
+        "誤適用防止ガード: sslmode は TLS を無効化しない設定（require / verify-ca / verify-full、または未指定）にしてください",
+      );
+    }
+    if (normalizedKey === "channel_binding" && !ALLOWED_CHANNEL_BINDINGS.has(normalizedValue)) {
+      throw new MigrationGuardError("誤適用防止ガード: channel_binding の指定値が不正です");
+    }
   }
 
   let actualDbName;
@@ -309,6 +369,48 @@ export const validateMigrationTarget = ({ databaseUrl, expectedHost, expectedDbN
   return {
     host: actualHost,
     database: actualDbName,
+  };
+};
+
+/**
+ * 検証済みの接続先メタデータ（host / database）と認証情報のみを用いて
+ * ドライバーへ渡す構造化 Pool 接続設定を組み立てる。
+ * - 生の connectionString はドライバーへ渡さず、クエリパラメータ等による接続先差し替えを構造的に防ぐ
+ * - TLS: @neondatabase/serverless は既定の useSecureWebSocket: true（wss:// 標準証明書検証）を使用し、
+ *   ここでも ssl: true（rejectUnauthorized: false / no-verify は一切使用しない）を指定する
+ * - sslmode / channel_binding: Neon Direct URL 互換のため validateMigrationTarget で安全値のみ許可する
+ *   （WSS 接続では wss:// 層で TLS 保護され、内側の PG SCRAM channel_binding はドライバー仕様上未使用）
+ */
+export const buildVerifiedPoolConfig = ({ databaseUrl, targetMeta }) => {
+  let parsed;
+  try {
+    parsed = new URL(databaseUrl);
+  } catch {
+    throw new MigrationGuardError("誤適用防止ガード: DATABASE_URL の URL 形式が不正です");
+  }
+
+  const parsedHost = parsed.hostname.toLowerCase();
+  const parsedDb = decodeURIComponent(parsed.pathname.replace(/^\/+/, ""));
+  if (parsedHost !== targetMeta.host || parsedDb !== targetMeta.database) {
+    throw new MigrationGuardError(
+      "誤適用防止ガード: 接続設定のホスト名または DB 名が検証済みメタデータと一致しません",
+    );
+  }
+
+  const user = decodeURIComponent(parsed.username);
+  const password = decodeURIComponent(parsed.password);
+  if (!user) {
+    throw new MigrationGuardError("誤適用防止ガード: DATABASE_URL にユーザー名が含まれていません");
+  }
+
+  return {
+    host: targetMeta.host,
+    port: DEFAULT_NEON_PORT,
+    database: targetMeta.database,
+    user,
+    password,
+    ssl: true,
+    connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
   };
 };
 
@@ -358,12 +460,20 @@ export const readLocalMigrations = (migrationsFolder = DEFAULT_MIGRATIONS_FOLDER
       );
     }
     const hash = crypto.createHash("sha256").update(sqlText).digest("hex");
+    const createdTables = [];
+    for (const match of sqlText.matchAll(CREATE_TABLE_PATTERN)) {
+      const tableName = match[1];
+      if (tableName && !createdTables.includes(tableName)) {
+        createdTables.push(tableName);
+      }
+    }
 
     return {
       idx: entry.idx,
       tag: entry.tag,
       when: entry.when,
       hash,
+      createdTables,
     };
   });
 };
@@ -372,6 +482,12 @@ export const evaluateMigrationState = ({ before, localEntries, targetMeta }) => 
   if (before.database !== targetMeta.database) {
     throw new MigrationGuardError(
       `誤適用防止ガード: 接続先 DB 名が想定値（${targetMeta.database}）と一致しません`,
+    );
+  }
+
+  if (before.currentSchema !== "public") {
+    throw new MigrationGuardError(
+      `誤適用防止ガード: 現在の作成先スキーマ（current_schema）が public ではありません（actual=${before.currentSchema || "(empty)"}, search_path=${before.searchPath}）。ロールと同名のスキーマが存在する場合、新規テーブルが public 外に作成されるため中断しました`,
     );
   }
 
@@ -415,6 +531,23 @@ export const evaluateMigrationState = ({ before, localEntries, targetMeta }) => 
     }
   }
 
+  if (appliedRows.length > 0) {
+    const appliedExpectedTables = Array.from(
+      new Set(
+        localEntries.slice(0, appliedRows.length).flatMap((entry) => entry.createdTables ?? []),
+      ),
+    );
+    const actualPublicTableSet = new Set(before.publicTables ?? []);
+    const missingAppliedTables = appliedExpectedTables.filter(
+      (tableName) => !actualPublicTableSet.has(tableName),
+    );
+    if (missingAppliedTables.length > 0) {
+      throw new MigrationGuardError(
+        `履歴整合性エラー: マイグレーション履歴は適用済みですが public スキーマに必要なテーブルが存在しません（missing=${missingAppliedTables.join(", ")}）`,
+      );
+    }
+  }
+
   const pendingEntries = localEntries.slice(appliedRows.length);
 
   return {
@@ -431,6 +564,12 @@ export const verifyPostMigrationState = ({ after, localEntries, targetMeta }) =>
     throw new MigrationGuardError("適用後検証エラー: 接続先 DB 名が一致しません");
   }
 
+  if (after.currentSchema !== "public") {
+    throw new MigrationGuardError(
+      `適用後検証エラー: 現在のスキーマ（current_schema）が public ではありません（actual=${after.currentSchema || "(empty)"}）`,
+    );
+  }
+
   if (after.migrationRows.length !== localEntries.length) {
     throw new MigrationGuardError(
       `適用後検証エラー: 履歴件数がローカル定義と一致しません（actual=${after.migrationRows.length}, expected=${localEntries.length}）`,
@@ -445,6 +584,22 @@ export const verifyPostMigrationState = ({ after, localEntries, targetMeta }) =>
         `適用後検証エラー: 適用済み履歴 ${local.tag} が _journal.json と一致しません`,
       );
     }
+  }
+
+  const discoveredTables = Array.from(
+    new Set(localEntries.flatMap((entry) => entry.createdTables ?? [])),
+  );
+  const expectedPublicTables =
+    discoveredTables.length > 0 ? discoveredTables : REQUIRED_PUBLIC_TABLES;
+  const actualPublicTableSet = new Set(after.publicTables ?? []);
+  const missingPublicTables = expectedPublicTables.filter(
+    (tableName) => !actualPublicTableSet.has(tableName),
+  );
+
+  if (missingPublicTables.length > 0) {
+    throw new MigrationGuardError(
+      `適用後検証エラー: マイグレーション履歴は一致していますが public スキーマに必要なテーブルが存在しません（missing=${missingPublicTables.join(", ")}）`,
+    );
   }
 
   return true;
@@ -623,14 +778,15 @@ export const runWssMigration = async ({
     targetMeta,
   });
   const localEntries = readLocalMigrations(migrationsFolder);
+  const verifiedPoolConfig = buildVerifiedPoolConfig({
+    databaseUrl: config.databaseUrl,
+    targetMeta,
+  });
 
   const createConnection =
     deps.createConnection ??
-    ((connectionString) => {
-      const pool = new Pool({
-        connectionString,
-        connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
-      });
+    ((poolConfig) => {
+      const pool = new Pool(poolConfig);
       pool.on("error", () => {});
       const db = drizzle(pool);
       return {
@@ -642,7 +798,7 @@ export const runWssMigration = async ({
   const inspect = deps.inspectDbState ?? inspectDbState;
   const runMigrate = deps.migrate ?? ((db, folder) => migrate(db, { migrationsFolder: folder }));
 
-  const connection = createConnection(config.databaseUrl);
+  const connection = createConnection(verifiedPoolConfig);
 
   try {
     const before = await inspect(connection.db);

@@ -1,9 +1,13 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Pool } from "@neondatabase/serverless";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { describe, expect, it, vi } from "vitest";
 import {
+  buildVerifiedPoolConfig,
   DEFAULT_EXPECTED_DB_NAME,
   DEFAULT_MIGRATIONS_FOLDER,
   evaluateMigrationState,
@@ -18,6 +22,9 @@ import {
   validateProductionSafety,
   verifyPostMigrationState,
 } from "./migrate-ws.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const MIGRATE_SCRIPT_PATH = path.resolve(__dirname, "./migrate-ws.mjs");
 
 const VALID_HOST = "ep-staging-real-123456.ap-southeast-1.aws.neon.tech";
 const PROD_HOST = "ep-prod-real-987654.ap-southeast-1.aws.neon.tech";
@@ -57,6 +64,40 @@ describe("migrate-ws CLI 引数・環境変数解決", () => {
     expect(() => parseCliArgs(["--env-file"])).toThrow(MigrationGuardError);
     expect(() => parseCliArgs(["--env-file", "--check"])).toThrow(MigrationGuardError);
     expect(() => parseCliArgs(["--env-file="])).toThrow(MigrationGuardError);
+  });
+
+  it("不明な CLI 引数に URL やパスワードが含まれてもエラーや標準出力・標準エラーへ値を露出しない", () => {
+    const dummyPassword = "dummy-cli-secret-password-98765";
+    const dummyUrlArg = `postgresql://neondb_owner:${dummyPassword}@${PROD_HOST}/neondb?sslmode=require`;
+
+    let caught;
+    try {
+      parseCliArgs(["--check", dummyUrlArg]);
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(MigrationGuardError);
+    expect(caught.message).toContain("引数位置: 2");
+    expect(caught.message).toContain("--check");
+    expect(caught.message).toContain("--confirm-production");
+    expect(caught.message).toContain("--env-file");
+    expect(caught.message).not.toContain(dummyPassword);
+    expect(caught.message).not.toContain(PROD_HOST);
+    expect(caught.message).not.toContain("postgresql://");
+
+    const proc = spawnSync(process.execPath, [MIGRATE_SCRIPT_PATH, "--check", dummyUrlArg], {
+      encoding: "utf8",
+    });
+
+    expect(proc.status).not.toBe(0);
+    const combinedOutput = `${proc.stdout ?? ""}\n${proc.stderr ?? ""}`;
+    expect(proc.stderr).toContain("MIGRATION_GUARD_ERROR");
+    expect(proc.stderr).toContain("引数位置: 2");
+    expect(proc.stderr).toContain("--env-file");
+    expect(combinedOutput).not.toContain(dummyPassword);
+    expect(combinedOutput).not.toContain(PROD_HOST);
+    expect(combinedOutput).not.toContain("postgresql://");
   });
 
   it("parseEnvFileContent はコメント・空行・前後引用符を処理し、最初の = で分割する", () => {
@@ -114,9 +155,10 @@ describe("migrate-ws CLI 引数・環境変数解決", () => {
 });
 
 describe("migrate-ws 接続先誤認防止ガード（validateMigrationTarget）", () => {
-  it("完全一致する Neon Direct URL のみ許可し、非機密メタデータのみ返す", () => {
+  it("完全一致する Neon Direct URL のみ許可し、非機密メタデータと検証済み Pool 接続設定を組み立てる", () => {
+    const urlWithChannelBinding = `${VALID_URL}&channel_binding=require`;
     const meta = validateMigrationTarget({
-      databaseUrl: VALID_URL,
+      databaseUrl: urlWithChannelBinding,
       expectedHost: VALID_HOST,
       expectedDbName: "neondb",
     });
@@ -127,6 +169,28 @@ describe("migrate-ws 接続先誤認防止ガード（validateMigrationTarget）
     });
     expect(JSON.stringify(meta)).not.toContain(SECRET_PASS);
     expect(JSON.stringify(meta)).not.toContain("neondb_owner");
+
+    const poolConfig = buildVerifiedPoolConfig({
+      databaseUrl: urlWithChannelBinding,
+      targetMeta: meta,
+    });
+    expect(poolConfig).toEqual({
+      host: VALID_HOST,
+      port: 5432,
+      database: "neondb",
+      user: "neondb_owner",
+      password: SECRET_PASS,
+      ssl: true,
+      connectionTimeoutMillis: 15_000,
+    });
+    expect("connectionString" in poolConfig).toBe(false);
+
+    // クラウドへ接続せず、ドライバーへ渡されるホスト・DB 名が検証結果と一致することを確認
+    const pool = new Pool(poolConfig);
+    expect(pool.options.host).toBe(VALID_HOST);
+    expect(pool.options.database).toBe("neondb");
+    expect(pool.options.port).toBe(5432);
+    expect(pool.options.connectionString).toBeUndefined();
   });
 
   it.each([
@@ -205,6 +269,94 @@ describe("migrate-ws 接続先誤認防止ガード（validateMigrationTarget）
         expectedDbName: "neondb",
       },
     ],
+    [
+      "クエリによる host 上書き（?host=...）",
+      {
+        databaseUrl: `${VALID_URL}&host=${PROD_HOST}`,
+        expectedHost: VALID_HOST,
+        expectedDbName: "neondb",
+      },
+    ],
+    [
+      "クエリによる hostaddr 指定（?hostaddr=...）",
+      {
+        databaseUrl: `${VALID_URL}&hostaddr=127.0.0.1`,
+        expectedHost: VALID_HOST,
+        expectedDbName: "neondb",
+      },
+    ],
+    [
+      "クエリによる dbname 上書き（?dbname=...）",
+      {
+        databaseUrl: `${VALID_URL}&dbname=otherdb`,
+        expectedHost: VALID_HOST,
+        expectedDbName: "neondb",
+      },
+    ],
+    [
+      "クエリによる database 上書き（?database=...）",
+      {
+        databaseUrl: `${VALID_URL}&database=otherdb`,
+        expectedHost: VALID_HOST,
+        expectedDbName: "neondb",
+      },
+    ],
+    [
+      "クエリによる options 指定（?options=endpoint=...）",
+      {
+        databaseUrl: `${VALID_URL}&options=endpoint%3Dep-prod-real-987654`,
+        expectedHost: VALID_HOST,
+        expectedDbName: "neondb",
+      },
+    ],
+    [
+      "クエリによる ssl 無効化（?ssl=false）",
+      {
+        databaseUrl: `${VALID_URL}&ssl=false`,
+        expectedHost: VALID_HOST,
+        expectedDbName: "neondb",
+      },
+    ],
+    [
+      "sslmode の重複指定（?sslmode=require&sslmode=disable）",
+      {
+        databaseUrl: `${VALID_URL}&sslmode=disable`,
+        expectedHost: VALID_HOST,
+        expectedDbName: "neondb",
+      },
+    ],
+    [
+      "sslmode=no-verify",
+      {
+        databaseUrl: `postgresql://u:p@${VALID_HOST}/neondb?sslmode=no-verify`,
+        expectedHost: VALID_HOST,
+        expectedDbName: "neondb",
+      },
+    ],
+    [
+      "5432 以外のポート指定",
+      {
+        databaseUrl: `postgresql://u:p@${VALID_HOST}:5433/neondb?sslmode=require`,
+        expectedHost: VALID_HOST,
+        expectedDbName: "neondb",
+      },
+    ],
+    [
+      "URL フラグメント（#...）の混入",
+      {
+        databaseUrl: `${VALID_URL}#fragment`,
+        expectedHost: VALID_HOST,
+        expectedDbName: "neondb",
+      },
+    ],
+    [
+      "ユーザー名欠落",
+      {
+        databaseUrl: `postgresql://${VALID_HOST}/neondb?sslmode=require`,
+        expectedHost: VALID_HOST,
+        expectedDbName: "neondb",
+      },
+    ],
   ])("不正な接続先設定（%s）を拒否し、機密情報をエラーへ含めない", (_label, input) => {
     let caught;
     try {
@@ -227,6 +379,8 @@ describe("migrate-ws ローカル定義・既存 TCP マイグレーションと
       "0000_sad_joystick",
       "0001_add_post_idempotency_keys",
     ]);
+    expect(local[0].createdTables).toEqual(["post_tags", "posts", "tags"]);
+    expect(local[1].createdTables).toEqual(["post_idempotency_keys"]);
     expect(local).toHaveLength(drizzleFiles.length);
 
     for (let i = 0; i < local.length; i += 1) {
@@ -325,7 +479,23 @@ describe("migrate-ws 本番適用時の明示確認・非自己申告ガード�
     ).toThrow(MigrationGuardError);
   });
 
-  it("--check（非破壊）では本番ホストに対しても --confirm-production なしで事前確認できる", () => {
+  it("適用モードでは Staging・Production ともに MIGRATION_PRODUCTION_DB_HOST 未設定・空文字を拒否する", () => {
+    for (const targetEnv of ["staging", "production"]) {
+      for (const productionHost of [undefined, "", "   "]) {
+        expect(() =>
+          validateProductionSafety({
+            check: false,
+            confirmProduction: targetEnv === "production",
+            targetEnv,
+            productionHost,
+            targetMeta: targetEnv === "production" ? prodMeta : stagingMeta,
+          }),
+        ).toThrow(MigrationGuardError);
+      }
+    }
+  });
+
+  it("--check（非破壊）では MIGRATION_PRODUCTION_DB_HOST 省略時・本番ホスト対象時でも事前確認できる", () => {
     expect(
       validateProductionSafety({
         check: true,
@@ -338,6 +508,20 @@ describe("migrate-ws 本番適用時の明示確認・非自己申告ガード�
       targetEnv: "unspecified",
       productionConfirmed: false,
       productionHostGuardActive: true,
+    });
+
+    expect(
+      validateProductionSafety({
+        check: true,
+        confirmProduction: false,
+        targetEnv: "staging",
+        productionHost: undefined,
+        targetMeta: stagingMeta,
+      }),
+    ).toEqual({
+      targetEnv: "staging",
+      productionConfirmed: false,
+      productionHostGuardActive: false,
     });
   });
 });
@@ -486,9 +670,22 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
         targetMeta,
       }),
     ).toThrow(MigrationGuardError);
+
+    // search_path に public を含んでいても、ロール同名スキーマが優先され currentSchema !== "public" なら DDL 前に拒否する
+    expect(() =>
+      evaluateMigrationState({
+        before: {
+          ...makeAppliedState(1),
+          searchPath: '"$user", public',
+          currentSchema: "neondb_owner",
+        },
+        localEntries,
+        targetMeta,
+      }),
+    ).toThrow(MigrationGuardError);
   });
 
-  it("適用後検証（verifyPostMigrationState）は履歴不足・ハッシュ不一致を検知する", () => {
+  it("適用後検証（verifyPostMigrationState）は履歴不足・currentSchema 不一致・public.post_idempotency_keys 欠落を検知する", () => {
     expect(
       verifyPostMigrationState({
         after: makeAppliedState(2),
@@ -500,6 +697,30 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
     expect(() =>
       verifyPostMigrationState({
         after: makeAppliedState(1),
+        localEntries,
+        targetMeta,
+      }),
+    ).toThrow(MigrationGuardError);
+
+    // 履歴だけ 0000・0001 一致していても public.post_idempotency_keys が存在しなければ失敗とする
+    expect(() =>
+      verifyPostMigrationState({
+        after: {
+          ...makeAppliedState(2),
+          publicTables: ["post_tags", "posts", "tags"],
+        },
+        localEntries,
+        targetMeta,
+      }),
+    ).toThrow(MigrationGuardError);
+
+    // currentSchema が public 以外になっていた場合も失敗とする
+    expect(() =>
+      verifyPostMigrationState({
+        after: {
+          ...makeAppliedState(2),
+          currentSchema: "neondb_owner",
+        },
         localEntries,
         targetMeta,
       }),
@@ -546,6 +767,8 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
       applied = true;
     });
 
+    const createConnectionSpy = vi.fn(() => ({ db: {}, close: closeSpy }));
+
     const result = await runWssMigration({
       check: false,
       env: {
@@ -555,7 +778,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
         MIGRATION_PRODUCTION_DB_HOST: PROD_HOST,
       },
       deps: {
-        createConnection: () => ({ db: {}, close: closeSpy }),
+        createConnection: createConnectionSpy,
         inspectDbState: inspectSpy,
         migrate: migrateSpy,
       },
@@ -569,6 +792,16 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
       "0000_sad_joystick",
       "0001_add_post_idempotency_keys",
     ]);
+    expect(createConnectionSpy).toHaveBeenCalledTimes(1);
+    expect(createConnectionSpy).toHaveBeenCalledWith({
+      host: VALID_HOST,
+      port: 5432,
+      database: "neondb",
+      user: "neondb_owner",
+      password: SECRET_PASS,
+      ssl: true,
+      connectionTimeoutMillis: 15_000,
+    });
     expect(migrateSpy).toHaveBeenCalledTimes(1);
     expect(inspectSpy).toHaveBeenCalledTimes(2);
     expect(closeSpy).toHaveBeenCalledTimes(1);
@@ -608,6 +841,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
           DATABASE_URL: VALID_URL,
           MIGRATION_EXPECTED_DB_HOST: VALID_HOST,
           MIGRATION_TARGET_ENV: "staging",
+          MIGRATION_PRODUCTION_DB_HOST: PROD_HOST,
         },
         deps: {
           createConnection: () => ({ db: {}, close: failCloseSpy }),
@@ -621,6 +855,166 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
 
     expect(failCloseSpy).toHaveBeenCalledTimes(1);
     errorSpy.mockRestore();
+  });
+
+  it("Staging・Production ともに本番ホスト名未指定または矛盾した接続オプション時は DB 接続を一切開始しない", async () => {
+    const connectSpy = vi.fn();
+
+    // Staging で MIGRATION_PRODUCTION_DB_HOST 未指定 / 空文字
+    for (const prodHost of [undefined, "", "   "]) {
+      await expect(
+        runWssMigration({
+          check: false,
+          env: {
+            DATABASE_URL: VALID_URL,
+            MIGRATION_EXPECTED_DB_HOST: VALID_HOST,
+            MIGRATION_TARGET_ENV: "staging",
+            ...(prodHost !== undefined ? { MIGRATION_PRODUCTION_DB_HOST: prodHost } : {}),
+          },
+          deps: {
+            createConnection: connectSpy,
+            inspectDbState: vi.fn(),
+            migrate: vi.fn(),
+          },
+        }),
+      ).rejects.toThrow(MigrationGuardError);
+    }
+
+    // Production で MIGRATION_PRODUCTION_DB_HOST 未指定 / 空文字（--confirm-production ありでも拒否）
+    for (const prodHost of [undefined, "", "   "]) {
+      await expect(
+        runWssMigration({
+          check: false,
+          confirmProduction: true,
+          env: {
+            DATABASE_URL: PROD_URL,
+            MIGRATION_EXPECTED_DB_HOST: PROD_HOST,
+            MIGRATION_TARGET_ENV: "production",
+            ...(prodHost !== undefined ? { MIGRATION_PRODUCTION_DB_HOST: prodHost } : {}),
+          },
+          deps: {
+            createConnection: connectSpy,
+            inspectDbState: vi.fn(),
+            migrate: vi.fn(),
+          },
+        }),
+      ).rejects.toThrow(MigrationGuardError);
+    }
+
+    // 接続先を変更し得るクエリパラメータを含む矛盾 URL
+    for (const badUrl of [
+      `${VALID_URL}&host=${PROD_HOST}`,
+      `${VALID_URL}&dbname=otherdb`,
+      `${VALID_URL}&options=endpoint%3Dep-prod-real-987654`,
+    ]) {
+      await expect(
+        runWssMigration({
+          check: true,
+          env: {
+            DATABASE_URL: badUrl,
+            MIGRATION_EXPECTED_DB_HOST: VALID_HOST,
+          },
+          deps: {
+            createConnection: connectSpy,
+            inspectDbState: vi.fn(),
+            migrate: vi.fn(),
+          },
+        }),
+      ).rejects.toThrow(MigrationGuardError);
+    }
+
+    expect(connectSpy).not.toHaveBeenCalled();
+
+    // 本番適用はホスト名一致と --confirm-production の両方がそろった場合のみ許可される
+    const prodCloseSpy = vi.fn(async () => {});
+    const prodConnectSpy = vi.fn(() => ({ db: {}, close: prodCloseSpy }));
+    let prodApplied = false;
+    const prodResult = await runWssMigration({
+      check: false,
+      confirmProduction: true,
+      env: {
+        DATABASE_URL: PROD_URL,
+        MIGRATION_EXPECTED_DB_HOST: PROD_HOST,
+        MIGRATION_TARGET_ENV: "production",
+        MIGRATION_PRODUCTION_DB_HOST: PROD_HOST,
+      },
+      deps: {
+        createConnection: prodConnectSpy,
+        inspectDbState: vi.fn(async () => (prodApplied ? makeAppliedState(2) : makeEmptyState())),
+        migrate: vi.fn(async () => {
+          prodApplied = true;
+        }),
+      },
+    });
+
+    expect(prodResult.mode).toBe("apply");
+    expect(prodResult.targetVerified.productionConfirmed).toBe(true);
+    expect(prodConnectSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        host: PROD_HOST,
+        database: "neondb",
+        port: 5432,
+      }),
+    );
+    expect(prodCloseSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("currentSchema が public 以外なら DDL 前に停止し、適用後も public.post_idempotency_keys 欠落時は失敗とする", async () => {
+    // 事前チェック: ロール同名スキーマが優先されている場合、migrate() を呼ばず中断する
+    const preCloseSpy = vi.fn(async () => {});
+    const preMigrateSpy = vi.fn();
+    await expect(
+      runWssMigration({
+        check: false,
+        env: {
+          DATABASE_URL: VALID_URL,
+          MIGRATION_EXPECTED_DB_HOST: VALID_HOST,
+          MIGRATION_TARGET_ENV: "staging",
+          MIGRATION_PRODUCTION_DB_HOST: PROD_HOST,
+        },
+        deps: {
+          createConnection: () => ({ db: {}, close: preCloseSpy }),
+          inspectDbState: vi.fn(async () => ({
+            ...makeAppliedState(1),
+            searchPath: '"$user", public',
+            currentSchema: "neondb_owner",
+          })),
+          migrate: preMigrateSpy,
+        },
+      }),
+    ).rejects.toThrow(MigrationGuardError);
+    expect(preMigrateSpy).not.toHaveBeenCalled();
+    expect(preCloseSpy).toHaveBeenCalledTimes(1);
+
+    // 事後チェック: 履歴は 0000・0001 一致しても public.post_idempotency_keys が作成されていなければ失敗する
+    const postCloseSpy = vi.fn(async () => {});
+    let callCount = 0;
+    await expect(
+      runWssMigration({
+        check: false,
+        env: {
+          DATABASE_URL: VALID_URL,
+          MIGRATION_EXPECTED_DB_HOST: VALID_HOST,
+          MIGRATION_TARGET_ENV: "staging",
+          MIGRATION_PRODUCTION_DB_HOST: PROD_HOST,
+        },
+        deps: {
+          createConnection: () => ({ db: {}, close: postCloseSpy }),
+          inspectDbState: vi.fn(async () => {
+            callCount += 1;
+            if (callCount === 1) {
+              return makeAppliedState(1);
+            }
+            return {
+              ...makeAppliedState(2),
+              publicTables: ["post_tags", "posts", "tags"],
+            };
+          }),
+          migrate: vi.fn(async () => {}),
+        },
+      }),
+    ).rejects.toThrow(MigrationGuardError);
+    expect(postCloseSpy).toHaveBeenCalledTimes(1);
   });
 
   it("formatSafeError は DB 生例外メッセージ内の接続文字列・パスワードを一切露出しない", () => {
