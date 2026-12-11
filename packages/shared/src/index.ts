@@ -1,4 +1,22 @@
 export {
+  POST_EVENTS_WS_PATH,
+  POST_EVENTS_WS_PING_MESSAGE,
+  POST_EVENTS_WS_PONG_MESSAGE,
+  POST_EVENT_TYPES,
+  postCreatedEventSchema,
+  postDeletedEventSchema,
+  postDiffEventSchema,
+  postStreamConnectedEventSchema,
+  postStreamServerMessageSchema,
+  postUpdatedEventSchema,
+  type PostCreatedEvent,
+  type PostDeletedEvent,
+  type PostDiffEvent,
+  type PostStreamConnectedEvent,
+  type PostStreamServerMessage,
+  type PostUpdatedEvent,
+} from "./event-schema";
+export {
   API_ERROR_CODES,
   apiErrorCodeSchema,
   apiErrorResponseSchema,

@@ -3,11 +3,17 @@ import {
   deletePostInputSchema,
   postIdSchema,
   updatePostInputSchema,
+  type PostDiffEvent,
 } from "@logeek/shared";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { runWithNodeDb, type DbRunner } from "../db/client";
 import { AppError } from "../errors/app-error";
 import { createInternalAuthMiddleware } from "../middleware/internal-auth";
+import {
+  buildPostDiffEvent,
+  notifyPostEventBestEffort,
+  type PostDiffEventInput,
+} from "../realtime/post-broadcast-hub";
 import {
   createPostWithIdempotency,
   deletePost,
@@ -27,15 +33,73 @@ import {
 import { parseJsonBody } from "../utils/parse-json-body";
 import { validateInput } from "../utils/validate-input";
 
+export type PostEventNotifier = (event: PostDiffEvent) => Promise<void> | void;
+
 export interface PostsWriteRouteDeps {
   createPost?: CreatePostFn;
   createPostWithIdempotency?: CreatePostWithIdempotencyFn;
   updatePost?: UpdatePostFn;
   deletePost?: DeletePostFn;
+  notifyPostEvent?: PostEventNotifier;
   internalApiSecret?: string;
   resolveDbRunner?: (env: BackendBindings | undefined) => DbRunner;
   envReader?: Pick<RuntimeEnvReader, "getInternalApiSecret">;
 }
+
+const resolveWaitUntil = (
+  c: Context<BackendAppEnv>,
+): ((promise: Promise<unknown>) => void) | undefined => {
+  try {
+    return c.executionCtx.waitUntil.bind(c.executionCtx);
+  } catch {
+    return undefined;
+  }
+};
+
+const dispatchPostEventBestEffort = (
+  c: Context<BackendAppEnv>,
+  deps: PostsWriteRouteDeps,
+  eventInput: PostDiffEventInput,
+): void => {
+  let event: PostDiffEvent;
+  try {
+    event = buildPostDiffEvent(eventInput);
+  } catch (error: unknown) {
+    console.error("Failed to build post broadcast event (DB commit already succeeded)", {
+      name: error instanceof Error ? error.name : "UnknownError",
+    });
+    return;
+  }
+
+  const waitUntil = resolveWaitUntil(c);
+
+  if (deps.notifyPostEvent) {
+    const customTask = Promise.resolve()
+      .then(() => deps.notifyPostEvent?.(event))
+      .catch((error: unknown) => {
+        console.error("Post event broadcast failed (DB commit already succeeded)", {
+          name: error instanceof Error ? error.name : "UnknownError",
+        });
+      });
+
+    if (waitUntil) {
+      try {
+        waitUntil(customTask);
+        return;
+      } catch {
+        // fallback to unawaited background promise
+      }
+    }
+    void customTask;
+    return;
+  }
+
+  notifyPostEventBestEffort({
+    hubNamespace: c.env?.POST_BROADCAST_HUB,
+    event,
+    waitUntil,
+  });
+};
 
 export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<BackendAppEnv> => {
   const routes = new Hono<BackendAppEnv>();
@@ -71,6 +135,9 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
 
     if (result.replayed) {
       c.header(IDEMPOTENCY_REPLAYED_HEADER, "true");
+    } else {
+      // Idempotency-Key 再送時は既存登録の重複配信を防ぐため通知しない（#47 / #16）
+      dispatchPostEventBestEffort(c, deps, { type: "post.created", post: result.post });
     }
     return c.json(result.post, 201);
   });
@@ -84,6 +151,7 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
       : await (deps.resolveDbRunner ? deps.resolveDbRunner(c.env) : runWithNodeDb)((db) =>
           updatePost(id, input, db),
         );
+    dispatchPostEventBestEffort(c, deps, { type: "post.updated", post: updated });
     return c.json(updated, 200);
   });
 
@@ -98,6 +166,7 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
         deletePost(id, input, db),
       );
     }
+    dispatchPostEventBestEffort(c, deps, { type: "post.deleted", postId: id });
     return c.body(null, 204);
   });
 

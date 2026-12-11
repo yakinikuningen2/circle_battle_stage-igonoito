@@ -18,6 +18,22 @@
       "id": "d72a1c79da134a8fa95e0b3c70a352ee",
     },
   ],
+  // リアルタイム差分配信用 Durable Objects（Workers Free プラン対応のため SQLite バックエンドを使用）
+  // ※ Wrangler の仕様上 durable_objects バインディングは env.staging にも明示する
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "POST_BROADCAST_HUB",
+        "class_name": "PostBroadcastHub",
+      },
+    ],
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["PostBroadcastHub"],
+    },
+  ],
   "env": {
     "staging": {
       "name": "logeek-backend-staging",
@@ -27,6 +43,14 @@
           "id": "99db99d2787b41c0a2676d416b4497e6",
         },
       ],
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "POST_BROADCAST_HUB",
+            "class_name": "PostBroadcastHub",
+          },
+        ],
+      },
     },
   },
 }
