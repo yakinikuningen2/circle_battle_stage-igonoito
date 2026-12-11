@@ -7,15 +7,14 @@ import {
 } from "@logeek/shared";
 import type { DurableObjectState, HibernatableWebSocket } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BackendBindings, PostBroadcastHubNamespace } from "../types/bindings";
+import type { BackendBindings } from "../types/bindings";
 import {
   MAX_UNSOLICITED_MESSAGE_BYTES,
   MAX_UNSOLICITED_MESSAGES,
   MAX_WEBSOCKET_CONNECTIONS,
   PostBroadcastHub,
-  buildPostDiffEvent,
-  notifyPostEventBestEffort,
 } from "./post-broadcast-hub";
+import { buildPostDiffEvent } from "./post-events";
 
 const SAMPLE_POST_ID = "550e8400-e29b-41d4-a716-446655440001";
 const SAMPLE_TIMESTAMP = "2026-12-11T05:00:00.000Z";
@@ -237,47 +236,5 @@ describe("PostBroadcastHub", () => {
     }
     expect(spamSocket.closeCalls).toEqual([{ code: 1008, reason: "Read-only WebSocket" }]);
     expect(spamSocket.sentMessages).toEqual([]);
-  });
-});
-
-describe("notifyPostEventBestEffort", () => {
-  it("POST_BROADCAST_HUB 未設定時は何もせず正常終了する", () => {
-    const event = buildPostDiffEvent({ type: "post.deleted", postId: SAMPLE_POST_ID });
-    expect(() =>
-      notifyPostEventBestEffort({
-        hubNamespace: undefined,
-        event,
-      }),
-    ).not.toThrow();
-  });
-
-  it("配信失敗時も例外を波及させず、機密や投稿内容を含まないログのみ残す", async () => {
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    const scheduledTasks: Array<Promise<unknown>> = [];
-    const hubNamespace: PostBroadcastHubNamespace = {
-      idFromName: vi.fn(() => ({ toString: () => "global-id" })),
-      get: vi.fn(() => ({
-        fetch: vi.fn(),
-        broadcastPostEvent: vi
-          .fn()
-          .mockRejectedValue(new Error("secret-token-should-not-appear-in-logs")),
-      })),
-    };
-    const event = buildPostDiffEvent({ type: "post.created", post: createSamplePost() });
-
-    notifyPostEventBestEffort({
-      hubNamespace,
-      event,
-      waitUntil: (promise) => {
-        scheduledTasks.push(promise);
-      },
-    });
-
-    await Promise.all(scheduledTasks);
-
-    expect(errorSpy).toHaveBeenCalledTimes(1);
-    const logged = JSON.stringify(errorSpy.mock.calls);
-    expect(logged).not.toContain("secret-token-should-not-appear-in-logs");
-    expect(logged).not.toContain("リアルタイム共有作品");
   });
 });

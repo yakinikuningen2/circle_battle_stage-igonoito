@@ -13,7 +13,7 @@ import {
   buildPostDiffEvent,
   notifyPostEventBestEffort,
   type PostDiffEventInput,
-} from "../realtime/post-broadcast-hub";
+} from "../realtime/post-events";
 import {
   createPostWithIdempotency,
   deletePost,

@@ -4,28 +4,17 @@ import {
   postDiffEventSchema,
   postStreamConnectedEventSchema,
   type PostDiffEvent,
-  type PostResponse,
 } from "@logeek/shared";
 import {
   DurableObject,
   type DurableObjectState,
   type HibernatableWebSocket,
 } from "cloudflare:workers";
-import type {
-  BackendBindings,
-  BroadcastDeliveryResult,
-  PostBroadcastHubNamespace,
-} from "../types/bindings";
+import type { BackendBindings, BroadcastDeliveryResult } from "../types/bindings";
 
-export const GLOBAL_BROADCAST_HUB_NAME = "global";
 export const MAX_WEBSOCKET_CONNECTIONS = 100;
 export const MAX_UNSOLICITED_MESSAGE_BYTES = 1024;
 export const MAX_UNSOLICITED_MESSAGES = 3;
-
-export type PostDiffEventInput =
-  | { type: "post.created"; post: PostResponse }
-  | { type: "post.updated"; post: PostResponse }
-  | { type: "post.deleted"; postId: string };
 
 interface SocketAttachment {
   connectionId: string;
@@ -60,31 +49,7 @@ const getMessageByteLength = (message: string | ArrayBuffer): number => {
 };
 
 /**
- * 差分イベントを構築し、postDiffEventSchema で検証して非公開フィールドの混入を構造上防ぐ。
- */
-export const buildPostDiffEvent = (input: PostDiffEventInput): PostDiffEvent => {
-  const base = {
-    eventId: crypto.randomUUID(),
-    occurredAt: new Date().toISOString(),
-  };
-
-  if (input.type === "post.deleted") {
-    return postDiffEventSchema.parse({
-      ...base,
-      type: "post.deleted",
-      postId: input.postId,
-    });
-  }
-
-  return postDiffEventSchema.parse({
-    ...base,
-    type: input.type,
-    post: input.post,
-  });
-};
-
-/**
- * Durable Objects WebSocket Hibernation 配信ハブ（完全読み取り専用）。
+ * Durable Objects WebSocket Hibernation 配信ハブ（完全読み取り専用・Workers 専用モジュール）。
  *
  * - 配信対象ソケットはインメモリ保持せず、常に `this.ctx.getWebSockets()` から取得する。
  * - `"ping"` -> `"pong"` はエッジの AutoResponse で処理し、Hibernation からの不要な復帰を防ぐ。
@@ -248,43 +213,3 @@ export class PostBroadcastHub extends DurableObject<BackendBindings> {
     }
   }
 }
-
-export interface NotifyPostEventParams {
-  hubNamespace: PostBroadcastHubNamespace | undefined;
-  event: PostDiffEvent;
-  waitUntil?: (promise: Promise<unknown>) => void;
-}
-
-/**
- * DB コミット完了後に呼び出すベストエフォート配信ヘルパ。
- * 配信処理で例外が発生しても HTTP 書き込み成功応答へは波及させない。
- */
-export const notifyPostEventBestEffort = (params: NotifyPostEventParams): void => {
-  const { hubNamespace, event, waitUntil } = params;
-  if (!hubNamespace) {
-    return;
-  }
-
-  const task = (async () => {
-    try {
-      const safeEvent = postDiffEventSchema.parse(event);
-      const stub = hubNamespace.get(hubNamespace.idFromName(GLOBAL_BROADCAST_HUB_NAME));
-      await stub.broadcastPostEvent(safeEvent);
-    } catch (error: unknown) {
-      // 機密情報や投稿内容を露出させないためエラー型名のみ出力する
-      console.error("Post event broadcast failed (DB commit already succeeded)", {
-        name: error instanceof Error ? error.name : "UnknownError",
-      });
-    }
-  })();
-
-  if (waitUntil) {
-    try {
-      waitUntil(task);
-      return;
-    } catch {
-      // executionCtx 未提供の環境ではバックグラウンド実行を継続
-    }
-  }
-  void task;
-};

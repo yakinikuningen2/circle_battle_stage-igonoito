@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { AppError } from "../errors/app-error";
 import { normalizeOrigin, parseAllowedOrigins } from "../middleware/cors";
-import { GLOBAL_BROADCAST_HUB_NAME } from "../realtime/post-broadcast-hub";
+import { GLOBAL_BROADCAST_HUB_NAME } from "../realtime/post-events";
 import { nodeRuntimeEnvReader, type BackendAppEnv, type RuntimeEnvReader } from "../types/bindings";
 
 export interface EventsRouteDeps {
