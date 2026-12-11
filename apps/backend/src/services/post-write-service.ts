@@ -1,15 +1,35 @@
-import type {
-  CreatePostInput,
-  DeletePostInput,
-  PostResponse,
-  UpdatePostInput,
+import {
+  postResponseSchema,
+  type CreatePostInput,
+  type DeletePostInput,
+  type PostResponse,
+  type UpdatePostInput,
 } from "@logeek/shared";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { getDb, type Database } from "../db/client";
-import { postTags, posts, tags } from "../db/schema";
+import { postIdempotencyKeys, postTags, posts, tags } from "../db/schema";
 import { AppError } from "../errors/app-error";
+import {
+  computeCreatePostRequestHash,
+  IDEMPOTENCY_KEY_TTL_MS,
+  validateIdempotencyKey,
+} from "../utils/idempotency";
+
+export interface CreatePostResult {
+  post: PostResponse;
+  replayed: boolean;
+}
+
+export interface CreatePostOptions {
+  idempotencyKey?: string;
+  now?: () => Date;
+}
 
 export type CreatePostFn = (input: CreatePostInput) => Promise<PostResponse>;
+export type CreatePostWithIdempotencyFn = (
+  input: CreatePostInput,
+  options?: CreatePostOptions,
+) => Promise<CreatePostResult>;
 export type UpdatePostFn = (id: string, input: UpdatePostInput) => Promise<PostResponse>;
 export type DeletePostFn = (id: string, input: DeletePostInput) => Promise<void>;
 
@@ -61,32 +81,147 @@ const toPostResponse = (post: typeof posts.$inferSelect, tagNames: string[]): Po
   updatedAt: post.updatedAt.toISOString(),
 });
 
+const insertPostAndTagsInTx = async (
+  tx: Transaction,
+  input: CreatePostInput,
+): Promise<PostResponse> => {
+  const uniqueTags = Array.from(new Set(input.tags));
+
+  const [createdPost] = await tx
+    .insert(posts)
+    .values({
+      title: input.title,
+      url: input.url,
+      comment: input.comment,
+      status: input.status,
+      authorDiscordId: input.authorDiscordId,
+    })
+    .returning();
+
+  if (!createdPost) {
+    throw new Error("Failed to insert post");
+  }
+
+  await attachTagsToPost(tx, createdPost.id, uniqueTags);
+
+  return postResponseSchema.parse(toPostResponse(createdPost, uniqueTags));
+};
+
 export const createPost = async (
   input: CreatePostInput,
   db: Database = getDb(),
 ): Promise<PostResponse> => {
-  const uniqueTags = Array.from(new Set(input.tags));
+  return db.transaction((tx) => insertPostAndTagsInTx(tx, input));
+};
 
-  return db.transaction(async (tx) => {
-    const [createdPost] = await tx
-      .insert(posts)
-      .values({
-        title: input.title,
-        url: input.url,
-        comment: input.comment,
-        status: input.status,
-        authorDiscordId: input.authorDiscordId,
-      })
-      .returning();
+/**
+ * 冪等性キー（Idempotency-Key）付きの作品登録を単一トランザクションで原子的に実行する。
+ *
+ * - キー未指定時は既存の createPost と同一経路で新規登録する（Node.js Bot 後方互換）。
+ * - 同一キーの競合制御は PostgreSQL の READ COMMITTED 分離レベルを前提とする：
+ *   先行トランザクションが COMMIT / ROLLBACK するまで INSERT ... ON CONFLICT DO NOTHING が待機し、
+ *   先行 COMMIT 後に 0 行返却となった直後の SELECT が最新スナップショットで確定済み行を参照できる。
+ * - 保持期限は 24 時間とするが定期パージは実装せず、手動／週次パージ（#49）後の重複排除は保証しない。
+ */
+export const createPostWithIdempotency = async (
+  input: CreatePostInput,
+  db: Database = getDb(),
+  options: CreatePostOptions = {},
+): Promise<CreatePostResult> => {
+  if (options.idempotencyKey === undefined) {
+    const post = await createPost(input, db);
+    return { post, replayed: false };
+  }
 
-    if (!createdPost) {
-      throw new Error("Failed to insert post");
-    }
+  const key = validateIdempotencyKey(options.idempotencyKey);
+  const requestHash = computeCreatePostRequestHash(input);
+  const now = options.now ? options.now() : new Date();
+  const expiresAt = new Date(now.getTime() + IDEMPOTENCY_KEY_TTL_MS);
 
-    await attachTagsToPost(tx, createdPost.id, uniqueTags);
+  return db.transaction(
+    async (tx) => {
+      const reserved = await tx
+        .insert(postIdempotencyKeys)
+        .values({
+          key,
+          requestHash,
+          postId: null,
+          responsePayload: null,
+          expiresAt,
+        })
+        .onConflictDoNothing({ target: postIdempotencyKeys.key })
+        .returning({ key: postIdempotencyKeys.key });
 
-    return toPostResponse(createdPost, uniqueTags);
-  });
+      if (reserved.length === 0) {
+        // READ COMMITTED 下で先行トランザクションの確定済み行を取得する
+        const [existing] = await tx
+          .select({
+            key: postIdempotencyKeys.key,
+            requestHash: postIdempotencyKeys.requestHash,
+            postId: postIdempotencyKeys.postId,
+            responsePayload: postIdempotencyKeys.responsePayload,
+          })
+          .from(postIdempotencyKeys)
+          .where(eq(postIdempotencyKeys.key, key));
+
+        if (!existing) {
+          // ON CONFLICT 後に既存行を取得できない異常時は安全に失敗させ、暗黙の新規登録を行わない
+          throw new Error("Failed to load existing idempotency key record");
+        }
+
+        if (existing.requestHash !== requestHash) {
+          throw new AppError({
+            statusCode: 409,
+            code: "CONFLICT",
+            message: "同一の冪等性キーで異なる内容のリクエストが送信されました",
+          });
+        }
+
+        const parsedResponse = postResponseSchema.safeParse(existing.responsePayload);
+        if (!parsedResponse.success) {
+          throw new Error("Stored idempotency response payload is invalid");
+        }
+
+        if (existing.postId === null) {
+          throw new AppError({
+            statusCode: 409,
+            code: "CONFLICT",
+            message: "この冪等性キーに対応する作品はすでに削除されています",
+          });
+        }
+
+        if (parsedResponse.data.id !== existing.postId) {
+          throw new Error("Stored idempotency response payload does not match post_id");
+        }
+
+        return { post: parsedResponse.data, replayed: true };
+      }
+
+      if (reserved.length !== 1) {
+        throw new Error("Unexpected idempotency key reservation count");
+      }
+
+      const post = await insertPostAndTagsInTx(tx, input);
+
+      // CHECK 制約（post_idempotency_keys_post_id_payload_check）と整合させるため、
+      // post_id と Zod 検証済み response_payload を同一 UPDATE で設定する
+      const finalized = await tx
+        .update(postIdempotencyKeys)
+        .set({
+          postId: post.id,
+          responsePayload: post,
+        })
+        .where(eq(postIdempotencyKeys.key, key))
+        .returning({ key: postIdempotencyKeys.key });
+
+      if (finalized.length !== 1) {
+        throw new Error("Failed to finalize idempotency key record");
+      }
+
+      return { post, replayed: false };
+    },
+    { isolationLevel: "read committed" },
+  );
 };
 
 export const updatePost = async (

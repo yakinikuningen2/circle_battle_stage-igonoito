@@ -40,7 +40,7 @@ importers:
         version: link:../../packages/shared
       drizzle-orm:
         specifier: ^0.39.3
-        version: 0.39.3(@cloudflare/workers-types@5.20261207.1)(@types/pg@8.23.1)(pg@8.23.1)
+        version: 0.39.3(@cloudflare/workers-types@5.20261207.1)(@neondatabase/serverless@1.2.2)(@types/pg@8.23.1)(pg@8.23.1)
       hono:
         specifier: ^4.7.1
         version: 4.13.23
@@ -51,6 +51,9 @@ importers:
         specifier: ^3.24.2
         version: 3.25.76
     devDependencies:
+      '@neondatabase/serverless':
+        specifier: ^1.2.2
+        version: 1.2.2
       '@types/node':
         specifier: ^22.13.0
         version: 22.20.7
@@ -1075,6 +1078,10 @@ packages:
 
   '@keyv/serialize@1.1.1':
     resolution: {integrity: sha512-dXn3FZhPv0US+7dtJsIi2R+c7qWYiReoEh5zUntWCf4oSpMNib8FDhSoed6m3QyZdx5hK7iLFkYk3rNxwt8vTA==}
+
+  '@neondatabase/serverless@1.2.2':
+    resolution: {integrity: sha512-Zkq+/V9o34IKntqe8c0JMjxQ+MLF/t695x4IXHMKchHk/rn8rqpC1oZ3qouh1UFMDr/nRlrCtSlcsaxTmeclJg==}
+    engines: {node: '>=19.0.0'}
 
   '@next/env@15.5.29':
     resolution: {integrity: sha512-9SrTiTsgORa+KfhlXXAGC1eSs847E+d2MQTPUX+n7R5XA8g/B6ZitfL6GoYHNMLwG3Hzs1wjDH0/ME5WrGMqBQ==}
@@ -3294,6 +3301,8 @@ snapshots:
 
   '@keyv/serialize@1.1.1': {}
 
+  '@neondatabase/serverless@1.2.2': {}
+
   '@next/env@15.5.29': {}
 
   '@next/eslint-plugin-next@16.5.0(eslint@10.16.0(jiti@2.7.0))':
@@ -3824,9 +3833,10 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  drizzle-orm@0.39.3(@cloudflare/workers-types@5.20261207.1)(@types/pg@8.23.1)(pg@8.23.1):
+  drizzle-orm@0.39.3(@cloudflare/workers-types@5.20261207.1)(@neondatabase/serverless@1.2.2)(@types/pg@8.23.1)(pg@8.23.1):
     optionalDependencies:
       '@cloudflare/workers-types': 5.20261207.1
+      '@neondatabase/serverless': 1.2.2
       '@types/pg': 8.23.1
       pg: 8.23.1
 

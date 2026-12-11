@@ -6,21 +6,30 @@ import {
 } from "@logeek/shared";
 import { Hono } from "hono";
 import { runWithNodeDb, type DbRunner } from "../db/client";
+import { AppError } from "../errors/app-error";
 import { createInternalAuthMiddleware } from "../middleware/internal-auth";
 import {
-  createPost,
+  createPostWithIdempotency,
   deletePost,
   updatePost,
   type CreatePostFn,
+  type CreatePostResult,
+  type CreatePostWithIdempotencyFn,
   type DeletePostFn,
   type UpdatePostFn,
 } from "../services/post-write-service";
 import type { BackendAppEnv, BackendBindings, RuntimeEnvReader } from "../types/bindings";
+import {
+  IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENCY_REPLAYED_HEADER,
+  parseIdempotencyKeyHeader,
+} from "../utils/idempotency";
 import { parseJsonBody } from "../utils/parse-json-body";
 import { validateInput } from "../utils/validate-input";
 
 export interface PostsWriteRouteDeps {
   createPost?: CreatePostFn;
+  createPostWithIdempotency?: CreatePostWithIdempotencyFn;
   updatePost?: UpdatePostFn;
   deletePost?: DeletePostFn;
   internalApiSecret?: string;
@@ -39,12 +48,31 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
   routes.post("/", internalAuth, async (c) => {
     const rawBody = await parseJsonBody(c);
     const input = validateInput(createPostInputSchema, rawBody);
-    const created = deps.createPost
-      ? await deps.createPost(input)
-      : await (deps.resolveDbRunner ? deps.resolveDbRunner(c.env) : runWithNodeDb)((db) =>
-          createPost(input, db),
-        );
-    return c.json(created, 201);
+    const idempotencyKey = parseIdempotencyKeyHeader(c.req.header(IDEMPOTENCY_KEY_HEADER));
+    let result: CreatePostResult;
+
+    if (deps.createPostWithIdempotency) {
+      result = await deps.createPostWithIdempotency(input, { idempotencyKey });
+    } else if (deps.createPost) {
+      if (idempotencyKey !== undefined) {
+        // 冪等性未対応の DI（deps.createPost のみ）で Idempotency-Key を黙って無視しない
+        throw new AppError({
+          statusCode: 500,
+          code: "INTERNAL_SERVER_ERROR",
+          message: "Idempotency-Key を処理できる登録ハンドラが構成されていません",
+        });
+      }
+      result = { post: await deps.createPost(input), replayed: false };
+    } else {
+      result = await (deps.resolveDbRunner ? deps.resolveDbRunner(c.env) : runWithNodeDb)((db) =>
+        createPostWithIdempotency(input, db, { idempotencyKey }),
+      );
+    }
+
+    if (result.replayed) {
+      c.header(IDEMPOTENCY_REPLAYED_HEADER, "true");
+    }
+    return c.json(result.post, 201);
   });
 
   routes.patch("/:id", internalAuth, async (c) => {
