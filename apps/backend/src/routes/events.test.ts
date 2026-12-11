@@ -150,25 +150,6 @@ describe("GET /api/events", () => {
     expect(res).toBe(mockUpgradeResponse);
   });
 
-  it("101 相当の WebSocket アップグレード応答を CORS ミドルウェアで再構築せずそのまま返す", async () => {
-    process.env.CORS_ORIGIN = "https://logeek.example.com";
-    const mockUpgradeResponse = { status: 101, headers: new Headers(), bodyUsed: false } as Response;
-    const testApp = createApp({
-      events: {
-        upgradeWebSocket: vi.fn().mockResolvedValue(mockUpgradeResponse),
-      },
-    });
-
-    const res = await testApp.request(POST_EVENTS_WS_PATH, {
-      headers: {
-        Origin: "https://logeek.example.com",
-        Upgrade: "websocket",
-      },
-    });
-
-    expect(res).toBe(mockUpgradeResponse);
-  });
-
   it("POST_BROADCAST_HUB 未設定時は 500 INTERNAL_SERVER_ERROR を返す", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     process.env.CORS_ORIGIN = "http://localhost:3000";
