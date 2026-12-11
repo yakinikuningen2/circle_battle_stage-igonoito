@@ -379,8 +379,13 @@ describe("migrate-ws ローカル定義・既存 TCP マイグレーションと
       "0000_sad_joystick",
       "0001_add_post_idempotency_keys",
     ]);
-    expect(local[0].createdTables).toEqual(["post_tags", "posts", "tags"]);
-    expect(local[1].createdTables).toEqual(["post_idempotency_keys"]);
+    expect(local[0].snapshotTables).toEqual(["post_tags", "posts", "tags"]);
+    expect(local[1].snapshotTables).toEqual([
+      "post_idempotency_keys",
+      "post_tags",
+      "posts",
+      "tags",
+    ]);
     expect(local).toHaveLength(drizzleFiles.length);
 
     for (let i = 0; i < local.length; i += 1) {
@@ -683,6 +688,15 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
         targetMeta,
       }),
     ).toThrow(MigrationGuardError);
+
+    // 0001 適用済みなのに public.post_idempotency_keys が欠けている場合は事前検証でも検知する
+    expect(() =>
+      evaluateMigrationState({
+        before: { ...makeAppliedState(2), publicTables: ["post_tags", "posts", "tags"] },
+        localEntries,
+        targetMeta,
+      }),
+    ).toThrow(/post_idempotency_keys/);
   });
 
   it("適用後検証（verifyPostMigrationState）は履歴不足・currentSchema 不一致・public.post_idempotency_keys 欠落を検知する", () => {
@@ -1040,4 +1054,240 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
       message: "ガード拒否",
     });
   });
+});
+
+describe("migrate-ws スナップショット基準のテーブル検証（テーブル改名対応）", () => {
+  const targetEnv = {
+    DATABASE_URL: VALID_URL,
+    MIGRATION_EXPECTED_DB_HOST: VALID_HOST,
+    MIGRATION_TARGET_ENV: "staging",
+    MIGRATION_PRODUCTION_DB_HOST: PROD_HOST,
+  };
+
+  /**
+   * 既存の 0000・0001（SQL・スナップショット無変更コピー）に、
+   * public.tags を public.review_labels へ改名する検証用 0002 を追加したフィクスチャを作成する。
+   */
+  const createRenameFixture = () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "logeek-mig-rename-"));
+    fs.mkdirSync(path.join(tmpDir, "meta"), { recursive: true });
+
+    for (const tag of ["0000_sad_joystick", "0001_add_post_idempotency_keys"]) {
+      fs.copyFileSync(
+        path.join(DEFAULT_MIGRATIONS_FOLDER, `${tag}.sql`),
+        path.join(tmpDir, `${tag}.sql`),
+      );
+    }
+    for (const snapshot of ["0000_snapshot.json", "0001_snapshot.json"]) {
+      fs.copyFileSync(
+        path.join(DEFAULT_MIGRATIONS_FOLDER, "meta", snapshot),
+        path.join(tmpDir, "meta", snapshot),
+      );
+    }
+
+    fs.writeFileSync(
+      path.join(tmpDir, "0002_rename_tags.sql"),
+      'ALTER TABLE "tags" RENAME TO "review_labels";',
+      "utf8",
+    );
+
+    const snapshot0001 = JSON.parse(
+      fs.readFileSync(path.join(DEFAULT_MIGRATIONS_FOLDER, "meta", "0001_snapshot.json"), "utf8"),
+    );
+    const { "public.tags": tagsDef, ...restTables } = snapshot0001.tables;
+    const snapshot0002 = {
+      ...snapshot0001,
+      id: "00000000-0000-4000-8000-000000000002",
+      prevId: snapshot0001.id,
+      tables: {
+        ...restTables,
+        "public.review_labels": { ...tagsDef, name: "review_labels" },
+      },
+    };
+    fs.writeFileSync(
+      path.join(tmpDir, "meta", "0002_snapshot.json"),
+      JSON.stringify(snapshot0002, null, 2),
+      "utf8",
+    );
+
+    const journal = JSON.parse(
+      fs.readFileSync(path.join(DEFAULT_MIGRATIONS_FOLDER, "meta", "_journal.json"), "utf8"),
+    );
+    const lastWhen = journal.entries[journal.entries.length - 1].when;
+    journal.entries.push({
+      idx: 2,
+      version: "7",
+      when: lastWhen + 1000,
+      tag: "0002_rename_tags",
+      breakpoints: true,
+    });
+    fs.writeFileSync(path.join(tmpDir, "meta", "_journal.json"), JSON.stringify(journal), "utf8");
+
+    return tmpDir;
+  };
+
+  const makeStateFor = (localEntries, appliedCount, publicTables) => ({
+    database: "neondb",
+    currentSchema: "public",
+    searchPath: '"$user", public',
+    publicTables,
+    publicEnums: ["post_status"],
+    migrationTableExists: true,
+    migrationRows: localEntries.slice(0, appliedCount).map((entry, idx) => ({
+      id: idx + 1,
+      hash: entry.hash,
+      created_at: String(entry.when),
+    })),
+    foreignKeys: [],
+    checkConstraints: [],
+    indexes: [],
+  });
+
+  const TABLES_V1 = ["post_idempotency_keys", "post_tags", "posts", "tags"];
+  const TABLES_V2 = ["post_idempotency_keys", "post_tags", "posts", "review_labels"];
+
+  it("テーブル改名マイグレーションの適用・--check・再実行が成功し、履歴件数が増えない", async () => {
+    const tmpDir = createRenameFixture();
+    try {
+      const localEntries = readLocalMigrations(tmpDir);
+      expect(localEntries.map((entry) => entry.snapshotTables)).toEqual([
+        ["post_tags", "posts", "tags"],
+        TABLES_V1,
+        TABLES_V2,
+      ]);
+
+      // 1. 0001 適用済み（旧名 tags）→ 0002 適用で review_labels へ改名、履歴 1 件追加
+      let applied = false;
+      const migrateSpy = vi.fn(async () => {
+        applied = true;
+      });
+      const applyResult = await runWssMigration({
+        check: false,
+        env: targetEnv,
+        migrationsFolder: tmpDir,
+        deps: {
+          createConnection: () => ({ db: {}, close: vi.fn(async () => {}) }),
+          inspectDbState: vi.fn(async () =>
+            applied
+              ? makeStateFor(localEntries, 3, TABLES_V2)
+              : makeStateFor(localEntries, 2, TABLES_V1),
+          ),
+          migrate: migrateSpy,
+        },
+      });
+
+      expect(migrateSpy).toHaveBeenCalledTimes(1);
+      expect(applyResult.appliedPreviously).toBe(2);
+      expect(applyResult.newlyAppliedTags).toEqual(["0002_rename_tags"]);
+      expect(applyResult.after.publicTables).toContain("review_labels");
+      expect(applyResult.after.publicTables).not.toContain("tags");
+      expect(applyResult.after.migrationRows).toHaveLength(3);
+
+      // 2. 続けて --check は未適用 0 件
+      const checkResult = await runWssMigration({
+        check: true,
+        env: targetEnv,
+        migrationsFolder: tmpDir,
+        deps: {
+          createConnection: () => ({ db: {}, close: vi.fn(async () => {}) }),
+          inspectDbState: vi.fn(async () => makeStateFor(localEntries, 3, TABLES_V2)),
+          migrate: vi.fn(),
+        },
+      });
+      expect(checkResult.plan.pendingCount).toBe(0);
+      expect(checkResult.plan.appliedCount).toBe(3);
+
+      // 3. 再実行も成功し、履歴件数は 3 件のまま
+      const rerunResult = await runWssMigration({
+        check: false,
+        env: targetEnv,
+        migrationsFolder: tmpDir,
+        deps: {
+          createConnection: () => ({ db: {}, close: vi.fn(async () => {}) }),
+          inspectDbState: vi.fn(async () => makeStateFor(localEntries, 3, TABLES_V2)),
+          migrate: vi.fn(async () => {}),
+        },
+      });
+      expect(rerunResult.newlyAppliedTags).toEqual([]);
+      expect(rerunResult.after.migrationRows).toHaveLength(3);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("改名後に新名テーブルが欠けている場合や、適用前に旧名テーブルが欠けている場合は検知する", () => {
+    const tmpDir = createRenameFixture();
+    try {
+      const localEntries = readLocalMigrations(tmpDir);
+      const targetMeta = { host: VALID_HOST, database: "neondb" };
+
+      // 適用後: 履歴 3 件一致でも review_labels が無ければ失敗
+      expect(() =>
+        verifyPostMigrationState({
+          after: makeStateFor(localEntries, 3, TABLES_V1),
+          localEntries,
+          targetMeta,
+        }),
+      ).toThrow(/review_labels/);
+
+      // 事前: 0001 適用済み（旧名基準）なのに tags が無ければ失敗
+      expect(() =>
+        evaluateMigrationState({
+          before: makeStateFor(localEntries, 2, ["post_idempotency_keys", "post_tags", "posts"]),
+          localEntries,
+          targetMeta,
+        }),
+      ).toThrow(/tags/);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ["スナップショット欠落", (dir) => fs.rmSync(path.join(dir, "meta", "0002_snapshot.json"))],
+    [
+      "JSON 不正",
+      (dir) => fs.writeFileSync(path.join(dir, "meta", "0002_snapshot.json"), "{ not json", "utf8"),
+    ],
+    [
+      "tables 欠落",
+      (dir) =>
+        fs.writeFileSync(
+          path.join(dir, "meta", "0002_snapshot.json"),
+          JSON.stringify({ dialect: "postgresql" }),
+          "utf8",
+        ),
+    ],
+    [
+      "テーブル名欠落",
+      (dir) =>
+        fs.writeFileSync(
+          path.join(dir, "meta", "0002_snapshot.json"),
+          JSON.stringify({ dialect: "postgresql", tables: { "public.x": { schema: "" } } }),
+          "utf8",
+        ),
+    ],
+  ])(
+    "スナップショットが不正（%s）な場合は検証を省略せず、DB 接続前にエラーとする",
+    async (_label, corrupt) => {
+      const tmpDir = createRenameFixture();
+      try {
+        corrupt(tmpDir);
+        expect(() => readLocalMigrations(tmpDir)).toThrow(MigrationGuardError);
+
+        const connectSpy = vi.fn();
+        await expect(
+          runWssMigration({
+            check: true,
+            env: targetEnv,
+            migrationsFolder: tmpDir,
+            deps: { createConnection: connectSpy, inspectDbState: vi.fn(), migrate: vi.fn() },
+          }),
+        ).rejects.toThrow(MigrationGuardError);
+        expect(connectSpy).not.toHaveBeenCalled();
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    },
+  );
 });

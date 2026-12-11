@@ -18,9 +18,6 @@ const ALLOWED_SSL_MODES = new Set(["require", "verify-ca", "verify-full"]);
 const ALLOWED_CHANNEL_BINDINGS = new Set(["require", "prefer", "disable"]);
 const ALLOWED_QUERY_PARAMS = new Set(["sslmode", "channel_binding"]);
 const SUPPORTED_CLI_OPTIONS = "--check, --confirm-production, --env-file <path>";
-const REQUIRED_PUBLIC_TABLES = ["posts", "tags", "post_tags", "post_idempotency_keys"];
-const CREATE_TABLE_PATTERN =
-  /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:"public"|public)\.)?"?([a-zA-Z_][a-zA-Z0-9_]*)"?/gi;
 const SQLSTATE_PATTERN = /^[0-9A-Z]{5}$/;
 const NEON_HOST_PATTERN =
   /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.neon\.tech$/;
@@ -414,6 +411,58 @@ export const buildVerifiedPoolConfig = ({ databaseUrl, targetMeta }) => {
   };
 };
 
+/**
+ * Drizzle の meta/<idx>_snapshot.json から、その版の時点で public スキーマに存在するはずのテーブル名を取得する。
+ * テーブル改名・削除を正しく反映するため、SQL の CREATE TABLE 累積ではなく版ごとの最終スキーマを参照する。
+ * スナップショットの欠落・不正時は検証を省略せずエラーとする。
+ */
+export const readSnapshotPublicTables = (migrationsFolder, entry) => {
+  const snapshotName = `${String(entry.idx).padStart(4, "0")}_snapshot.json`;
+  const snapshotPath = path.join(migrationsFolder, "meta", snapshotName);
+  if (!fs.existsSync(snapshotPath)) {
+    throw new MigrationGuardError(
+      `マイグレーションのスナップショットが見つかりません: meta/${snapshotName}（${entry.tag}）`,
+    );
+  }
+
+  let snapshot;
+  try {
+    snapshot = JSON.parse(fs.readFileSync(snapshotPath, "utf8"));
+  } catch {
+    throw new MigrationGuardError(
+      `スナップショット meta/${snapshotName} の JSON パースに失敗しました（${entry.tag}）`,
+    );
+  }
+
+  if (
+    !snapshot ||
+    typeof snapshot !== "object" ||
+    snapshot.dialect !== "postgresql" ||
+    !snapshot.tables ||
+    typeof snapshot.tables !== "object" ||
+    Array.isArray(snapshot.tables)
+  ) {
+    throw new MigrationGuardError(
+      `スナップショット meta/${snapshotName} の形式が不正です（${entry.tag}）`,
+    );
+  }
+
+  const tables = new Set();
+  for (const def of Object.values(snapshot.tables)) {
+    if (!def || typeof def !== "object" || typeof def.name !== "string" || def.name.length === 0) {
+      throw new MigrationGuardError(
+        `スナップショット meta/${snapshotName} のテーブル定義が不正です（${entry.tag}）`,
+      );
+    }
+    const schema = typeof def.schema === "string" && def.schema.length > 0 ? def.schema : "public";
+    if (schema === "public") {
+      tables.add(def.name);
+    }
+  }
+
+  return Array.from(tables).sort();
+};
+
 export const readLocalMigrations = (migrationsFolder = DEFAULT_MIGRATIONS_FOLDER) => {
   const journalPath = path.join(migrationsFolder, "meta", "_journal.json");
   if (!fs.existsSync(journalPath)) {
@@ -460,22 +509,25 @@ export const readLocalMigrations = (migrationsFolder = DEFAULT_MIGRATIONS_FOLDER
       );
     }
     const hash = crypto.createHash("sha256").update(sqlText).digest("hex");
-    const createdTables = [];
-    for (const match of sqlText.matchAll(CREATE_TABLE_PATTERN)) {
-      const tableName = match[1];
-      if (tableName && !createdTables.includes(tableName)) {
-        createdTables.push(tableName);
-      }
-    }
+    const snapshotTables = readSnapshotPublicTables(migrationsFolder, entry);
 
     return {
       idx: entry.idx,
       tag: entry.tag,
       when: entry.when,
       hash,
-      createdTables,
+      snapshotTables,
     };
   });
+};
+
+const getSnapshotTablesOrThrow = (entry) => {
+  if (!entry || !Array.isArray(entry.snapshotTables)) {
+    throw new MigrationGuardError(
+      `スナップショット由来のテーブル定義が取得できないため検証を中断しました（${entry?.tag ?? "unknown"}）`,
+    );
+  }
+  return entry.snapshotTables;
 };
 
 export const evaluateMigrationState = ({ before, localEntries, targetMeta }) => {
@@ -532,11 +584,8 @@ export const evaluateMigrationState = ({ before, localEntries, targetMeta }) => 
   }
 
   if (appliedRows.length > 0) {
-    const appliedExpectedTables = Array.from(
-      new Set(
-        localEntries.slice(0, appliedRows.length).flatMap((entry) => entry.createdTables ?? []),
-      ),
-    );
+    // DB に適用済みの最後の版のスナップショットを基準とする（改名・削除後の旧名を要求しない）
+    const appliedExpectedTables = getSnapshotTablesOrThrow(localEntries[appliedRows.length - 1]);
     const actualPublicTableSet = new Set(before.publicTables ?? []);
     const missingAppliedTables = appliedExpectedTables.filter(
       (tableName) => !actualPublicTableSet.has(tableName),
@@ -586,11 +635,8 @@ export const verifyPostMigrationState = ({ after, localEntries, targetMeta }) =>
     }
   }
 
-  const discoveredTables = Array.from(
-    new Set(localEntries.flatMap((entry) => entry.createdTables ?? [])),
-  );
-  const expectedPublicTables =
-    discoveredTables.length > 0 ? discoveredTables : REQUIRED_PUBLIC_TABLES;
+  // 今回適用した最後の版のスナップショットを基準とする
+  const expectedPublicTables = getSnapshotTablesOrThrow(localEntries[localEntries.length - 1]);
   const actualPublicTableSet = new Set(after.publicTables ?? []);
   const missingPublicTables = expectedPublicTables.filter(
     (tableName) => !actualPublicTableSet.has(tableName),
