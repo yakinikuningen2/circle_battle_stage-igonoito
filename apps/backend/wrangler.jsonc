@@ -11,12 +11,22 @@
   },
   // ※ 機密情報を含む localConnectionString は本ファイルに記載せず、
   //    ローカル実行時は環境変数 CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE を使用する
-  // ※ 本番 Hyperdrive リソース作成（#47）時に <YOUR_HYPERDRIVE_ID> を実 ID へ置換する
-  //    （wrangler deploy --dry-run / wrangler types はプレースホルダのまま実行可能）
+  // ※ トップレベルは本番（logeek-backend-prod-hd）、env.staging は検証（logeek-backend-staging-hd）を参照する
   "hyperdrive": [
     {
       "binding": "HYPERDRIVE",
-      "id": "<YOUR_HYPERDRIVE_ID>",
+      "id": "d72a1c79da134a8fa95e0b3c70a352ee",
     },
   ],
+  "env": {
+    "staging": {
+      "name": "logeek-backend-staging",
+      "hyperdrive": [
+        {
+          "binding": "HYPERDRIVE",
+          "id": "99db99d2787b41c0a2676d416b4497e6",
+        },
+      ],
+    },
+  },
 }
