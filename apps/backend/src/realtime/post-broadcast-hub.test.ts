@@ -237,4 +237,20 @@ describe("PostBroadcastHub", () => {
     expect(spamSocket.closeCalls).toEqual([{ code: 1008, reason: "Read-only WebSocket" }]);
     expect(spamSocket.sentMessages).toEqual([]);
   });
+
+  it("予約済みクローズコード (1004, 1005, 1006, 1015) では引数なしで ws.close() を呼び、通常コードは引き継ぐ", () => {
+    const { hub } = createHubWithSockets();
+
+    for (const reservedCode of [1004, 1005, 1006, 1015]) {
+      const socket = createMockSocket();
+      hub.webSocketClose(socket, reservedCode, "reserved", false);
+      expect(socket.close).toHaveBeenCalledWith();
+      expect(socket.closeCalls).toEqual([{ code: undefined, reason: undefined }]);
+    }
+
+    const normalSocket = createMockSocket();
+    hub.webSocketClose(normalSocket, 1000, "Normal closure", true);
+    expect(normalSocket.close).toHaveBeenCalledWith(1000, "Normal closure");
+    expect(normalSocket.closeCalls).toEqual([{ code: 1000, reason: "Normal closure" }]);
+  });
 });

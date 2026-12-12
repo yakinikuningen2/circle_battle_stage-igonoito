@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { CreatePostInput } from "@logeek/shared";
 import { AppError } from "../errors/app-error";
+import { MAX_POST_TAGS, mergePostTags } from "../services/metadata-extractor";
 
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
 export const IDEMPOTENCY_REPLAYED_HEADER = "Idempotency-Replayed";
@@ -59,11 +60,26 @@ export const normalizeCreatePostInputForHash = (
   url: input.url,
   comment: input.comment,
   status: input.status,
-  tags: Array.from(new Set(input.tags)),
+  tags: mergePostTags(input.tags, [], MAX_POST_TAGS),
   authorDiscordId: input.authorDiscordId,
 });
 
 export const computeCreatePostRequestHash = (input: CreatePostInput): string => {
   const normalized = normalizeCreatePostInputForHash(input);
   return createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
+};
+
+/**
+ * タグ重複判定を大文字・小文字非区別へ統一する前の既存（保持期間 24 時間内）キー互換用ハッシュを算出する。
+ */
+export const computeLegacyCreatePostRequestHash = (input: CreatePostInput): string => {
+  const legacyPayload: NormalizedCreatePostHashPayload = {
+    title: input.title,
+    url: input.url,
+    comment: input.comment,
+    status: input.status,
+    tags: Array.from(new Set(input.tags)),
+    authorDiscordId: input.authorDiscordId,
+  };
+  return createHash("sha256").update(JSON.stringify(legacyPayload)).digest("hex");
 };

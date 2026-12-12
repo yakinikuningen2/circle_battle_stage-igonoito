@@ -15,6 +15,7 @@ import type { BackendBindings, BroadcastDeliveryResult } from "../types/bindings
 export const MAX_WEBSOCKET_CONNECTIONS = 100;
 export const MAX_UNSOLICITED_MESSAGE_BYTES = 1024;
 export const MAX_UNSOLICITED_MESSAGES = 3;
+const RESERVED_WEBSOCKET_CLOSE_CODES = new Set([1004, 1005, 1006, 1015]);
 
 interface SocketAttachment {
   connectionId: string;
@@ -199,7 +200,12 @@ export class PostBroadcastHub extends DurableObject<BackendBindings> {
     _wasClean: boolean,
   ): void {
     try {
-      ws.close(code, reason);
+      // RFC 6455 の予約済みステータスコードは ws.close() に渡すと例外・1006異常終了になるため引数なしで閉じる
+      if (RESERVED_WEBSOCKET_CLOSE_CODES.has(code)) {
+        ws.close();
+      } else {
+        ws.close(code, reason);
+      }
     } catch {
       // already closed
     }

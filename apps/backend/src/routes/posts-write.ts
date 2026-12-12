@@ -4,20 +4,23 @@ import {
   postIdSchema,
   updatePostInputSchema,
   type PostDiffEvent,
+  type PostResponse,
 } from "@logeek/shared";
 import { Hono, type Context } from "hono";
 import { runWithNodeDb, type DbRunner } from "../db/client";
 import { AppError } from "../errors/app-error";
 import { createInternalAuthMiddleware } from "../middleware/internal-auth";
+import type { ExtractMetadataFn } from "../services/metadata-extractor";
 import {
   buildPostDiffEvent,
   notifyPostEventBestEffort,
   type PostDiffEventInput,
 } from "../realtime/post-events";
 import {
-  createPostWithIdempotency,
+  commitPostCreationPhase1,
+  commitPostUpdatePhase1,
   deletePost,
-  updatePost,
+  enrichPostMetadataBestEffort,
   type CreatePostFn,
   type CreatePostResult,
   type CreatePostWithIdempotencyFn,
@@ -41,6 +44,7 @@ export interface PostsWriteRouteDeps {
   updatePost?: UpdatePostFn;
   deletePost?: DeletePostFn;
   notifyPostEvent?: PostEventNotifier;
+  extractMetadata?: ExtractMetadataFn;
   internalApiSecret?: string;
   resolveDbRunner?: (env: BackendBindings | undefined) => DbRunner;
   envReader?: Pick<RuntimeEnvReader, "getInternalApiSecret">;
@@ -114,9 +118,11 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
     const input = validateInput(createPostInputSchema, rawBody);
     const idempotencyKey = parseIdempotencyKeyHeader(c.req.header(IDEMPOTENCY_KEY_HEADER));
     let result: CreatePostResult;
+    let eventPost: PostResponse | undefined;
 
     if (deps.createPostWithIdempotency) {
       result = await deps.createPostWithIdempotency(input, { idempotencyKey });
+      eventPost = result.post;
     } else if (deps.createPost) {
       if (idempotencyKey !== undefined) {
         // 冪等性未対応の DI（deps.createPost のみ）で Idempotency-Key を黙って無視しない
@@ -127,17 +133,34 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
         });
       }
       result = { post: await deps.createPost(input), replayed: false };
+      eventPost = result.post;
     } else {
-      result = await (deps.resolveDbRunner ? deps.resolveDbRunner(c.env) : runWithNodeDb)((db) =>
-        createPostWithIdempotency(input, db, { idempotencyKey }),
+      // 作品登録と外部メタデータ抽出を別 DbRunner に分離し、GitHub 応答待ち中に Hyperdrive 接続を占有しない
+      const runWithDb = deps.resolveDbRunner ? deps.resolveDbRunner(c.env) : runWithNodeDb;
+      const { result: committed, tagVersion } = await runWithDb((db) =>
+        commitPostCreationPhase1(input, db, { idempotencyKey }),
       );
+      if (committed.replayed) {
+        result = committed;
+      } else {
+        const enrichedPost = await enrichPostMetadataBestEffort(committed.post, runWithDb, {
+          extractMetadata: deps.extractMetadata,
+          expectedTagVersion: tagVersion,
+        });
+        // Idempotency-Key 指定時は #47 の応答同一性を保つため確定済みレスポンスをそのまま返す
+        result = idempotencyKey !== undefined ? committed : { post: enrichedPost, replayed: false };
+        eventPost = enrichedPost;
+      }
     }
 
     if (result.replayed) {
       c.header(IDEMPOTENCY_REPLAYED_HEADER, "true");
     } else {
-      // Idempotency-Key 再送時は既存登録の重複配信を防ぐため通知しない（#47 / #16）
-      dispatchPostEventBestEffort(c, deps, { type: "post.created", post: result.post });
+      // Idempotency-Key 再送時は既存登録の重複配信を防ぐため通知せず、初回登録時は自動タグ反映後を配信する（#47 / #16）
+      dispatchPostEventBestEffort(c, deps, {
+        type: "post.created",
+        post: eventPost ?? result.post,
+      });
     }
     return c.json(result.post, 201);
   });
@@ -146,11 +169,27 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
     const id = validateInput(postIdSchema, c.req.param("id")).toLowerCase();
     const rawBody = await parseJsonBody(c);
     const input = validateInput(updatePostInputSchema, rawBody);
-    const updated = deps.updatePost
-      ? await deps.updatePost(id, input)
-      : await (deps.resolveDbRunner ? deps.resolveDbRunner(c.env) : runWithNodeDb)((db) =>
-          updatePost(id, input, db),
-        );
+    let updated: PostResponse;
+
+    if (deps.updatePost) {
+      updated = await deps.updatePost(id, input);
+    } else {
+      const runWithDb = deps.resolveDbRunner ? deps.resolveDbRunner(c.env) : runWithNodeDb;
+      // 404 / 403 所有者検証と本文更新・旧自動タグ除去を先に確定してから外部取得を行う
+      const {
+        post: committed,
+        tagVersion,
+        urlChanged,
+      } = await runWithDb((db) => commitPostUpdatePhase1(id, input, db));
+      updated =
+        input.url !== undefined
+          ? await enrichPostMetadataBestEffort(committed, runWithDb, {
+              extractMetadata: deps.extractMetadata,
+              expectedTagVersion: tagVersion,
+              allowClearAutoTags: !urlChanged && committed.tags.length > 0,
+            })
+          : committed;
+    }
     dispatchPostEventBestEffort(c, deps, { type: "post.updated", post: updated });
     return c.json(updated, 200);
   });

@@ -378,9 +378,16 @@ describe("migrate-ws ローカル定義・既存 TCP マイグレーションと
     expect(local.map((entry) => entry.tag)).toEqual([
       "0000_sad_joystick",
       "0001_add_post_idempotency_keys",
+      "0002_add_post_tags_source",
     ]);
     expect(local[0].snapshotTables).toEqual(["post_tags", "posts", "tags"]);
     expect(local[1].snapshotTables).toEqual([
+      "post_idempotency_keys",
+      "post_tags",
+      "posts",
+      "tags",
+    ]);
+    expect(local[2].snapshotTables).toEqual([
       "post_idempotency_keys",
       "post_tags",
       "posts",
@@ -568,7 +575,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
     indexes: [],
   });
 
-  it("初回空 DB・部分適用（0000 のみ）・全適用済み（0000+0001）の pending 判定が正確である", () => {
+  it("初回空 DB・部分適用（0000 のみ）・全適用済み（0000+0001+0002）の pending 判定が正確である", () => {
     const emptyPlan = evaluateMigrationState({
       before: makeEmptyState(),
       localEntries,
@@ -576,9 +583,13 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
     });
     expect(emptyPlan).toEqual({
       appliedCount: 0,
-      totalLocalCount: 2,
-      pendingCount: 2,
-      pendingTags: ["0000_sad_joystick", "0001_add_post_idempotency_keys"],
+      totalLocalCount: 3,
+      pendingCount: 3,
+      pendingTags: [
+        "0000_sad_joystick",
+        "0001_add_post_idempotency_keys",
+        "0002_add_post_tags_source",
+      ],
       historyMatchesJournal: true,
     });
 
@@ -589,20 +600,20 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
     });
     expect(partialPlan).toEqual({
       appliedCount: 1,
-      totalLocalCount: 2,
-      pendingCount: 1,
-      pendingTags: ["0001_add_post_idempotency_keys"],
+      totalLocalCount: 3,
+      pendingCount: 2,
+      pendingTags: ["0001_add_post_idempotency_keys", "0002_add_post_tags_source"],
       historyMatchesJournal: true,
     });
 
     const fullPlan = evaluateMigrationState({
-      before: makeAppliedState(2),
+      before: makeAppliedState(3),
       localEntries,
       targetMeta,
     });
     expect(fullPlan).toEqual({
-      appliedCount: 2,
-      totalLocalCount: 2,
+      appliedCount: 3,
+      totalLocalCount: 3,
       pendingCount: 0,
       pendingTags: [],
       historyMatchesJournal: true,
@@ -621,10 +632,10 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
     expect(() =>
       evaluateMigrationState({
         before: {
-          ...makeAppliedState(2),
+          ...makeAppliedState(3),
           migrationRows: [
-            ...makeAppliedState(2).migrationRows,
-            { id: 3, hash: "0".repeat(64), created_at: "9999999999999" },
+            ...makeAppliedState(3).migrationRows,
+            { id: 4, hash: "0".repeat(64), created_at: "9999999999999" },
           ],
         },
         localEntries,
@@ -702,7 +713,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
   it("適用後検証（verifyPostMigrationState）は履歴不足・currentSchema 不一致・public.post_idempotency_keys 欠落を検知する", () => {
     expect(
       verifyPostMigrationState({
-        after: makeAppliedState(2),
+        after: makeAppliedState(3),
         localEntries,
         targetMeta,
       }),
@@ -710,17 +721,17 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
 
     expect(() =>
       verifyPostMigrationState({
-        after: makeAppliedState(1),
+        after: makeAppliedState(2),
         localEntries,
         targetMeta,
       }),
     ).toThrow(MigrationGuardError);
 
-    // 履歴だけ 0000・0001 一致していても public.post_idempotency_keys が存在しなければ失敗とする
+    // 履歴だけ全件一致していても public.post_idempotency_keys が存在しなければ失敗とする
     expect(() =>
       verifyPostMigrationState({
         after: {
-          ...makeAppliedState(2),
+          ...makeAppliedState(3),
           publicTables: ["post_tags", "posts", "tags"],
         },
         localEntries,
@@ -732,7 +743,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
     expect(() =>
       verifyPostMigrationState({
         after: {
-          ...makeAppliedState(2),
+          ...makeAppliedState(3),
           currentSchema: "neondb_owner",
         },
         localEntries,
@@ -763,7 +774,10 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
 
     expect(result.mode).toBe("check");
     expect(result.dryRunNonDestructive).toBe(true);
-    expect(result.plan.pendingTags).toEqual(["0001_add_post_idempotency_keys"]);
+    expect(result.plan.pendingTags).toEqual([
+      "0001_add_post_idempotency_keys",
+      "0002_add_post_tags_source",
+    ]);
     expect(migrateSpy).not.toHaveBeenCalled();
     expect(inspectSpy).toHaveBeenCalledTimes(1);
     expect(closeSpy).toHaveBeenCalledTimes(1);
@@ -776,7 +790,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
   it("適用モードは事前検査 → migrate() → 事後ハッシュ照合を実行し、異常時も必ず接続解放する", async () => {
     const closeSpy = vi.fn(async () => {});
     let applied = false;
-    const inspectSpy = vi.fn(async () => (applied ? makeAppliedState(2) : makeEmptyState()));
+    const inspectSpy = vi.fn(async () => (applied ? makeAppliedState(3) : makeEmptyState()));
     const migrateSpy = vi.fn(async () => {
       applied = true;
     });
@@ -805,6 +819,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
     expect(result.newlyAppliedTags).toEqual([
       "0000_sad_joystick",
       "0001_add_post_idempotency_keys",
+      "0002_add_post_tags_source",
     ]);
     expect(createConnectionSpy).toHaveBeenCalledTimes(1);
     expect(createConnectionSpy).toHaveBeenCalledWith({
@@ -954,7 +969,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
       },
       deps: {
         createConnection: prodConnectSpy,
-        inspectDbState: vi.fn(async () => (prodApplied ? makeAppliedState(2) : makeEmptyState())),
+        inspectDbState: vi.fn(async () => (prodApplied ? makeAppliedState(3) : makeEmptyState())),
         migrate: vi.fn(async () => {
           prodApplied = true;
         }),
@@ -1020,7 +1035,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
               return makeAppliedState(1);
             }
             return {
-              ...makeAppliedState(2),
+              ...makeAppliedState(3),
               publicTables: ["post_tags", "posts", "tags"],
             };
           }),
@@ -1110,9 +1125,13 @@ describe("migrate-ws スナップショット基準のテーブル検証（テ�
       "utf8",
     );
 
-    const journal = JSON.parse(
+    const baseJournal = JSON.parse(
       fs.readFileSync(path.join(DEFAULT_MIGRATIONS_FOLDER, "meta", "_journal.json"), "utf8"),
     );
+    const journal = {
+      ...baseJournal,
+      entries: baseJournal.entries.slice(0, 2),
+    };
     const lastWhen = journal.entries[journal.entries.length - 1].when;
     journal.entries.push({
       idx: 2,

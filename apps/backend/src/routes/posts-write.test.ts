@@ -1,9 +1,14 @@
-import { apiErrorResponseSchema, postResponseSchema, type CreatePostInput } from "@logeek/shared";
+import {
+  apiErrorResponseSchema,
+  postResponseSchema,
+  type CreatePostInput,
+  type PostDiffEvent,
+} from "@logeek/shared";
 import { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app";
 import type { Database } from "../db/client";
-import { postTags, posts, tags } from "../db/schema";
+import { postIdempotencyKeys, postTags, posts, tags } from "../db/schema";
 import { handleError, handleNotFound } from "../middleware/error-handler";
 import { createPost, deletePost, updatePost } from "../services/post-write-service";
 import { createPostsWriteRoutes, type PostsWriteRouteDeps } from "./posts-write";
@@ -29,6 +34,7 @@ interface FakePostRecord {
   status: "wip" | "published";
   ogpImageUrl: string | null;
   authorDiscordId: string;
+  tagVersion?: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -36,29 +42,40 @@ interface FakePostRecord {
 interface FakeDbOptions {
   existingPosts?: FakePostRecord[];
   existingTags?: Array<{ id: string; name: string }>;
-  existingPostTags?: Array<{ postId: string; tagId: string }>;
+  existingPostTags?: Array<{ postId: string; tagId: string; source?: "manual" | "auto" }>;
   failOnPostTagsInsert?: boolean;
 }
 
 const createFakeDb = (options: FakeDbOptions = {}) => {
   const insertedPosts: Array<Record<string, unknown>> = [];
   const insertedTagBatches: Array<Array<{ name: string }>> = [];
-  const insertedPostTagBatches: Array<Array<{ postId: string; tagId: string }>> = [];
+  const insertedPostTagBatches: Array<
+    Array<{ postId: string; tagId: string; source?: "manual" | "auto" }>
+  > = [];
   const postStore = new Map<string, FakePostRecord>(
     (options.existingPosts ?? []).map((post) => [post.id, { ...post }]),
   );
   const tagStore = new Map<string, string>(
     (options.existingTags ?? []).map((tag) => [tag.name, tag.id]),
   );
-  let postTagStore: Array<{ postId: string; tagId: string }> = [
-    ...(options.existingPostTags ?? []),
-  ];
+  let postTagStore: Array<{ postId: string; tagId: string; source?: "manual" | "auto" }> = (
+    options.existingPostTags ?? []
+  ).map((row) => ({ ...row }));
   const generatedTagIds = [SAMPLE_TAG_TS_ID, SAMPLE_TAG_HONO_ID].filter(
     (id) => !Array.from(tagStore.values()).includes(id),
   );
   let tagSeq = 0;
   let transactionCalled = false;
   let forUpdateCalled = false;
+  const idempotencyStore = new Map<
+    string,
+    {
+      key: string;
+      requestHash: string;
+      postId: string | null;
+      responsePayload: unknown;
+    }
+  >();
 
   const createdAt = new Date("2026-04-01T12:00:00.000Z");
   const updatedAt = new Date("2026-04-01T12:00:00.000Z");
@@ -103,6 +120,7 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
             status: row.status as "wip" | "published",
             ogpImageUrl: null,
             authorDiscordId: row.authorDiscordId as string,
+            tagVersion: 1,
             createdAt,
             updatedAt,
           };
@@ -151,10 +169,52 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
           };
         }
 
+        if (table === postIdempotencyKeys) {
+          const row = values as { key: string; requestHash: string };
+          const exists = idempotencyStore.has(row.key);
+          if (!exists) {
+            idempotencyStore.set(row.key, {
+              key: row.key,
+              requestHash: row.requestHash,
+              postId: null,
+              responsePayload: null,
+            });
+          }
+          return {
+            onConflictDoNothing: () => ({
+              returning: async () => (exists ? [] : [{ key: row.key }]),
+            }),
+          };
+        }
+
         throw new Error("Unexpected table");
       },
     }),
     update: (table: unknown) => {
+      if (table === postIdempotencyKeys) {
+        return {
+          set: (values: Record<string, unknown>) => ({
+            where: (condition: unknown) => ({
+              returning: async () => {
+                const [targetKey] = extractStringParams(condition);
+                const entry = targetKey
+                  ? idempotencyStore.get(targetKey)
+                  : Array.from(idempotencyStore.values())[0];
+                if (!entry) {
+                  return [];
+                }
+                if (values.postId !== undefined) {
+                  entry.postId = values.postId as string;
+                }
+                if (values.responsePayload !== undefined) {
+                  entry.responsePayload = values.responsePayload;
+                }
+                return [{ key: entry.key }];
+              },
+            }),
+          }),
+        };
+      }
       if (table !== posts) {
         throw new Error("Unexpected update table");
       }
@@ -209,7 +269,16 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
         if (table === postTags) {
           return (async () => {
             if (targetId) {
-              postTagStore = postTagStore.filter((row) => row.postId !== targetId);
+              const targetSource = expectedAuthorId;
+              postTagStore = postTagStore.filter((row) => {
+                if (row.postId !== targetId) {
+                  return true;
+                }
+                if (targetSource !== undefined) {
+                  return (row.source ?? "manual") !== targetSource;
+                }
+                return false;
+              });
             }
           })();
         }
@@ -225,6 +294,15 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
                 id,
                 name,
               })),
+          };
+        }
+        if (table === postIdempotencyKeys) {
+          return {
+            where: async (condition: unknown) => {
+              const [targetKey] = extractStringParams(condition);
+              const entry = targetKey ? idempotencyStore.get(targetKey) : undefined;
+              return entry ? [entry] : [];
+            },
           };
         }
         if (table === posts) {
@@ -260,7 +338,10 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
                   );
                   return postTagStore
                     .filter((row) => row.postId === targetId)
-                    .map((row) => ({ name: tagNameById.get(row.tagId) ?? "" }))
+                    .map((row) => ({
+                      name: tagNameById.get(row.tagId) ?? "",
+                      source: row.source ?? "manual",
+                    }))
                     .filter((row) => row.name.length > 0)
                     .sort((a, b) => a.name.localeCompare(b.name));
                 },
@@ -987,12 +1068,29 @@ describe("DELETE /api/posts/:id", () => {
 
   it("所有者が大文字 UUID で削除リクエストを送っても正規化して 204 で削除できる", async () => {
     process.env.INTERNAL_API_SECRET = TEST_SECRET;
-    const fake = createSeededFakeDb();
+    const hexPostId = "550e8400-e29b-41d4-a716-446655440001";
+    const fake = createFakeDb({
+      existingPosts: [
+        {
+          id: hexPostId,
+          title: "削除対象作品",
+          url: "https://example.com/delete-target",
+          comment: "",
+          status: "wip",
+          ogpImageUrl: null,
+          authorDiscordId: OWNER_ID,
+          createdAt: new Date("2026-04-01T12:00:00.000Z"),
+          updatedAt: new Date("2026-04-01T12:00:00.000Z"),
+        },
+      ],
+      existingTags: [{ id: SAMPLE_TAG_TS_ID, name: "TypeScript" }],
+      existingPostTags: [{ postId: hexPostId, tagId: SAMPLE_TAG_TS_ID }],
+    });
     const testApp = createTestApp({
       deletePost: (id, input) => deletePost(id, input, fake.db),
     });
 
-    const res = await testApp.request(`/api/posts/${SAMPLE_POST_ID.toUpperCase()}`, {
+    const res = await testApp.request(`/api/posts/${hexPostId.toUpperCase()}`, {
       method: "DELETE",
       headers: {
         "Content-Type": "application/json",
@@ -1002,7 +1100,7 @@ describe("DELETE /api/posts/:id", () => {
     });
 
     expect(res.status).toBe(204);
-    expect(fake.postStore.has(SAMPLE_POST_ID)).toBe(false);
+    expect(fake.postStore.has(hexPostId)).toBe(false);
     expect(fake.postTagStore).toEqual([]);
   });
 
@@ -1096,5 +1194,280 @@ describe("DELETE /api/posts/:id", () => {
       body: JSON.stringify({ authorDiscordId: OWNER_ID }),
     });
     expect(badAuthRes.status).toBe(403);
+  });
+});
+
+describe("メタデータ抽出の接続分離・冪等性スキップ・403/404 スキップ", () => {
+  const originalSecret = process.env.INTERNAL_API_SECRET;
+  const OWNER_ID = "123456789012345678";
+  const OTHER_USER_ID = "999999999999999999";
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (originalSecret === undefined) {
+      delete process.env.INTERNAL_API_SECRET;
+    } else {
+      process.env.INTERNAL_API_SECRET = originalSecret;
+    }
+  });
+
+  it("POST / で DB 接続を閉じた後に GitHub 抽出を実行し、抽出失敗時も 201 で作品が残る", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const fake = createFakeDb();
+    let activeDbConnections = 0;
+    const connectionEvents: string[] = [];
+
+    const testApp = createTestApp({
+      internalApiSecret: TEST_SECRET,
+      resolveDbRunner: () => async (operation) => {
+        activeDbConnections += 1;
+        connectionEvents.push("db:open");
+        try {
+          return await operation(fake.db);
+        } finally {
+          activeDbConnections -= 1;
+          connectionEvents.push("db:close");
+        }
+      },
+      extractMetadata: vi.fn(async () => {
+        expect(activeDbConnections).toBe(0);
+        connectionEvents.push("extract");
+        throw new Error("unexpected worker error during GitHub fetch");
+      }),
+    });
+
+    const res = await testApp.request("/api/posts", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        title: "接続分離作品",
+        url: "https://github.com/logeek/gallery",
+        comment: "DB 接続閉鎖テスト",
+        status: "published",
+        tags: ["Manual"],
+        authorDiscordId: OWNER_ID,
+      }),
+    });
+
+    expect(res.status).toBe(201);
+    const body = postResponseSchema.parse(await res.json());
+    expect(body.tags).toEqual(["Manual"]);
+    expect(fake.postStore.has(SAMPLE_POST_ID)).toBe(true);
+    expect(connectionEvents).toEqual(["db:open", "db:close", "extract"]);
+  });
+
+  it("POST / で外部抽出完了前に PATCH で URL 変更された場合、遅延した抽出結果で上書きしない", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const fake = createFakeDb();
+    let resolveDelayed!: (value: { tags: string[]; ogpImageUrl: null }) => void;
+    let markExtractionStarted!: () => void;
+    const extractionStarted = new Promise<void>((resolve) => {
+      markExtractionStarted = resolve;
+    });
+    const extractMetadata = vi.fn((url: string) => {
+      if (url === "https://github.com/logeek/old-repo") {
+        markExtractionStarted();
+        return new Promise<{ tags: string[]; ogpImageUrl: null }>((resolve) => {
+          resolveDelayed = resolve;
+        });
+      }
+      return Promise.resolve({ tags: [], ogpImageUrl: null });
+    });
+
+    const testApp = createTestApp({
+      internalApiSecret: TEST_SECRET,
+      resolveDbRunner: () => async (operation) => operation(fake.db),
+      extractMetadata,
+    });
+
+    const postPromise = testApp.request("/api/posts", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        title: "遅延抽出レース作品",
+        url: "https://github.com/logeek/old-repo",
+        comment: "",
+        status: "published",
+        tags: ["Manual"],
+        authorDiscordId: OWNER_ID,
+      }),
+    });
+
+    // POST の Phase 1 コミット完了・外部抽出開始後に PATCH で URL を別 URL へ変更する
+    await extractionStarted;
+    const patchRes = await testApp.request(`/api/posts/${SAMPLE_POST_ID}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        url: "https://example.com/non-github",
+        authorDiscordId: OWNER_ID,
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+
+    resolveDelayed({ tags: ["StaleLang"], ogpImageUrl: null });
+    await postPromise;
+
+    expect(fake.postStore.get(SAMPLE_POST_ID)?.url).toBe("https://example.com/non-github");
+    expect(fake.postTagStore).toEqual([{ postId: SAMPLE_POST_ID, tagId: SAMPLE_TAG_TS_ID }]);
+  });
+
+  it("PATCH / で 404 / 403 の場合は外部メタデータ抽出を実行せず、URL 変更時のみ旧自動タグを入れ替える", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const rustTagId = "55555555-5555-4555-8555-555555555555";
+    const fake = createFakeDb({
+      existingPosts: [
+        {
+          id: SAMPLE_POST_ID,
+          title: "Rust Tool",
+          url: "https://github.com/logeek/rust-tool",
+          comment: "",
+          status: "published",
+          ogpImageUrl: null,
+          authorDiscordId: OWNER_ID,
+          createdAt: new Date("2026-04-01T12:00:00.000Z"),
+          updatedAt: new Date("2026-04-01T12:00:00.000Z"),
+        },
+      ],
+      existingTags: [
+        { id: SAMPLE_TAG_TS_ID, name: "Manual" },
+        { id: rustTagId, name: "Rust" },
+      ],
+      existingPostTags: [
+        { postId: SAMPLE_POST_ID, tagId: SAMPLE_TAG_TS_ID, source: "manual" },
+        { postId: SAMPLE_POST_ID, tagId: rustTagId, source: "auto" },
+      ],
+    });
+    const extractMetadata = vi.fn().mockResolvedValue({ tags: ["Go"], ogpImageUrl: null });
+
+    const testApp = createTestApp({
+      internalApiSecret: TEST_SECRET,
+      resolveDbRunner: () => async (operation) => operation(fake.db),
+      extractMetadata,
+    });
+
+    const notFoundRes = await testApp.request("/api/posts/99999999-9999-4999-8999-999999999999", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        url: "https://github.com/logeek/go-tool",
+        authorDiscordId: OWNER_ID,
+      }),
+    });
+    expect(notFoundRes.status).toBe(404);
+    expect(extractMetadata).not.toHaveBeenCalled();
+
+    const forbiddenRes = await testApp.request(`/api/posts/${SAMPLE_POST_ID}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        url: "https://github.com/logeek/go-tool",
+        authorDiscordId: OTHER_USER_ID,
+      }),
+    });
+    expect(forbiddenRes.status).toBe(403);
+    expect(extractMetadata).not.toHaveBeenCalled();
+
+    const okRes = await testApp.request(`/api/posts/${SAMPLE_POST_ID}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        url: "https://github.com/logeek/go-tool",
+        authorDiscordId: OWNER_ID,
+      }),
+    });
+    expect(okRes.status).toBe(200);
+    const updated = postResponseSchema.parse(await okRes.json());
+    expect(updated.tags).toEqual(["Manual", "Go"]);
+    expect(extractMetadata).toHaveBeenCalledTimes(1);
+    expect(fake.postTagStore.some((row) => row.tagId === rustTagId)).toBe(false);
+    expect(fake.postTagStore).toEqual([
+      { postId: SAMPLE_POST_ID, tagId: SAMPLE_TAG_TS_ID, source: "manual" },
+      expect.objectContaining({ postId: SAMPLE_POST_ID, source: "auto" }),
+    ]);
+  });
+
+  it("Idempotency-Key 付き POST / でも WebSocket には自動タグ反映後の post.created を配信し、再送時は重複配信しない", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const fake = createFakeDb();
+    const emittedEvents: PostDiffEvent[] = [];
+    const extractMetadata = vi.fn().mockResolvedValue({
+      tags: ["TypeScript", "Go"],
+      ogpImageUrl: null,
+    });
+
+    const testApp = createTestApp({
+      internalApiSecret: TEST_SECRET,
+      resolveDbRunner: () => async (operation) => operation(fake.db),
+      extractMetadata,
+      notifyPostEvent: (event) => {
+        emittedEvents.push(event);
+      },
+    });
+
+    const payload = {
+      title: "冪等性と自動タグ配信",
+      url: "https://github.com/logeek/realtime-tags",
+      comment: "初回は自動タグ反映後を配信",
+      status: "published",
+      tags: ["Manual"],
+      authorDiscordId: OWNER_ID,
+    };
+
+    const firstRes = await testApp.request("/api/posts", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+        "Idempotency-Key": "idem-ws-enrich-1",
+      },
+      body: JSON.stringify(payload),
+    });
+
+    expect(firstRes.status).toBe(201);
+    const firstBody = postResponseSchema.parse(await firstRes.json());
+    expect(firstBody.tags).toEqual(["Manual"]);
+    expect(emittedEvents).toHaveLength(1);
+    expect(emittedEvents[0]).toMatchObject({
+      type: "post.created",
+      post: {
+        id: SAMPLE_POST_ID,
+        tags: ["Manual", "TypeScript", "Go"],
+      },
+    });
+
+    const replayRes = await testApp.request("/api/posts", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+        "Idempotency-Key": "idem-ws-enrich-1",
+      },
+      body: JSON.stringify(payload),
+    });
+
+    expect(replayRes.status).toBe(201);
+    expect(replayRes.headers.get("Idempotency-Replayed")).toBe("true");
+    expect(postResponseSchema.parse(await replayRes.json())).toEqual(firstBody);
+    expect(emittedEvents).toHaveLength(1);
+    expect(extractMetadata).toHaveBeenCalledTimes(1);
   });
 });
