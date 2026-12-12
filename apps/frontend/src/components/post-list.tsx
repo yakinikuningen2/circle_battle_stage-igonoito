@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { PostResponse } from "@logeek/shared";
 import { PostCard } from "@/components/post-card";
+import { PostDetailModal } from "@/components/post-detail-modal";
 import { HomeIntro } from "@/components/home-intro";
 import { TagFilter } from "@/components/tag-filter";
 import { fetchPosts } from "@/lib/api-client";
@@ -36,12 +37,23 @@ export function getPostTags(posts: PostResponse[]): string[] {
 }
 
 export function PostGrid({ posts }: { posts: PostResponse[] }) {
+  const [selectedPost, setSelectedPost] = useState<PostResponse | null>(null);
   return (
-    <div className="work-grid">
-      {posts.map((post) => (
-        <PostCard key={post.id} post={post} showDetail={false} />
-      ))}
-    </div>
+    <>
+      <div className="work-grid">
+        {posts.map((post) => (
+          <PostCard
+            key={post.id}
+            post={post}
+            showDetail={false}
+            onOpen={() => setSelectedPost(post)}
+          />
+        ))}
+      </div>
+      {selectedPost && (
+        <PostDetailModal post={selectedPost} onClose={() => setSelectedPost(null)} />
+      )}
+    </>
   );
 }
 

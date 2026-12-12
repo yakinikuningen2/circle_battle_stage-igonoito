@@ -668,3 +668,71 @@ aside h2 {
   padding: 4px 7px;
   overflow-wrap: anywhere;
 }
+.post-detail-dialog {
+  width: min(620px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  margin: auto;
+  padding: 24px;
+  color: var(--text);
+  background: var(--card);
+  border: 1px solid #45454b;
+  border-radius: 6px;
+}
+.post-detail-dialog::backdrop {
+  background: rgb(0 0 0 / 70%);
+}
+.post-detail-dialog .dialog-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.post-detail-dialog .dialog-heading h2 {
+  font-size: 18px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.post-detail-dialog .dialog-heading button {
+  padding: 4px 8px;
+  font-size: 24px;
+  line-height: 1;
+}
+.post-detail-dialog .detail-status {
+  display: inline-block;
+  padding: 4px 8px;
+  border-radius: 3px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.post-detail-dialog .status-wip {
+  background: #47371b;
+  color: #ffda8b;
+}
+.post-detail-dialog .status-published {
+  background: #1c4036;
+  color: #a1ebc9;
+}
+.post-detail-dialog .description,
+.post-detail-dialog .tags {
+  margin-top: 20px;
+}
+.post-modal-image {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+  margin-top: 20px;
+}
+.post-modal-link {
+  display: inline-block;
+  margin-top: 24px;
+  text-decoration: underline;
+}
+.post-modal-trigger {
+  padding: 0;
+  text-align: left;
+  color: inherit;
+}
+.post-modal-trigger:hover {
+  text-decoration: underline;
+}

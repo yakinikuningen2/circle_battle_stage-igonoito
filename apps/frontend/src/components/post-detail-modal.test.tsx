@@ -1,0 +1,43 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import type { PostResponse } from "@logeek/shared";
+import { PostDetailModal } from "./post-detail-modal";
+
+const post: PostResponse = {
+  id: "00000000-0000-4000-8000-000000000001",
+  title: "<作品>",
+  comment: "作品の説明\n全文",
+  url: "https://example.com/project",
+  status: "wip",
+  tags: ["React", "TypeScript", "Node", "CSS"],
+  ogpImageUrl: "https://example.com/image.png",
+  createdAt: "2026-01-01T00:00:00Z",
+  updatedAt: "2026-01-01T00:00:00Z",
+};
+
+describe("PostDetailModal", () => {
+  it("shows the full description, all tags, status, image and safe external link", () => {
+    const html = renderToStaticMarkup(<PostDetailModal post={post} onClose={() => {}} />);
+    expect(html).toContain("&lt;作品&gt;");
+    expect(html).toContain("作品の説明\n全文");
+    expect(html).toContain("#CSS");
+    expect(html).toContain("開発中");
+    expect(html).toContain('src="https://example.com/image.png"');
+    expect(html).not.toContain("画像なし");
+    expect(html).toContain('href="https://example.com/project"');
+    expect(html).toContain('rel="noopener noreferrer"');
+    expect(html).toContain('aria-label="閉じる"');
+  });
+
+  it("does not create image or external link elements for unsafe or missing URLs", () => {
+    const html = renderToStaticMarkup(
+      <PostDetailModal
+        post={{ ...post, url: "javascript:alert(1)", ogpImageUrl: null }}
+        onClose={() => {}}
+      />,
+    );
+    expect(html).not.toContain("<img");
+    expect(html).toContain("画像なし");
+    expect(html).not.toContain("<a ");
+  });
+});
