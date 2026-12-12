@@ -11,6 +11,7 @@ import { postIdempotencyKeys, postTags, posts, tags, type PostTagSource } from "
 import { AppError } from "../errors/app-error";
 import {
   computeCreatePostRequestHash,
+  computeLegacyCreatePostRequestHash,
   IDEMPOTENCY_KEY_TTL_MS,
   validateIdempotencyKey,
 } from "../utils/idempotency";
@@ -41,7 +42,7 @@ export interface UpdatePostOptions {
 export interface ApplyExtractedMetadataOptions {
   preferredTagOrder?: readonly string[];
   expectedUrl?: string;
-  expectedUpdatedAt?: string;
+  expectedTagNames?: readonly string[];
 }
 
 export interface EnrichPostMetadataOptions {
@@ -108,6 +109,15 @@ const resolveMonotonicUpdatedAt = (previousUpdatedAt: Date): Date => {
   return now.getTime() <= previousUpdatedAt.getTime()
     ? new Date(previousUpdatedAt.getTime() + 1)
     : now;
+};
+
+const haveSameTagSet = (actual: readonly string[], expected: readonly string[]): boolean => {
+  if (actual.length !== expected.length) {
+    return false;
+  }
+  const actualSorted = [...actual].sort((a, b) => a.localeCompare(b));
+  const expectedSorted = [...expected].sort((a, b) => a.localeCompare(b));
+  return actualSorted.every((name, idx) => name === expectedSorted[idx]);
 };
 
 const orderExistingTags = (
@@ -214,7 +224,8 @@ export const commitPostCreation = async (
           throw new Error("Failed to load existing idempotency key record");
         }
 
-        if (existing.requestHash !== requestHash) {
+        const legacyRequestHash = computeLegacyCreatePostRequestHash(input);
+        if (existing.requestHash !== requestHash && existing.requestHash !== legacyRequestHash) {
           throw new AppError({
             statusCode: 409,
             code: "CONFLICT",
@@ -361,8 +372,9 @@ export const commitPostUpdate = async (
 /**
  * 確定済み作品へ外部抽出済みメタデータ（auto タグ等）を後から反映する（Phase 3）。
  *
- * - 反映前に作品が削除されていた場合、または抽出中に URL 変更・後続の編集（updatedAt 変化）が
- *   確定していた場合は null を返し、後続の変更を優先して上書きしない。
+ * - 反映前に作品が削除されていた場合、または抽出中に URL 変更・手動タグ編集が確定していた場合は
+ *   null を返し、後続の編集を優先して上書きしない。
+ * - URL が同一でタイトルやコメント等のみが編集された場合は、その編集内容を保ったまま自動タグを安全に統合する。
  * - #47 の冪等性レスポンス同一性を維持するため、post_idempotency_keys.responsePayload は更新しない。
  */
 export const applyExtractedMetadataToPost = async (
@@ -385,13 +397,6 @@ export const applyExtractedMetadataToPost = async (
       return null;
     }
 
-    if (
-      options.expectedUpdatedAt !== undefined &&
-      targetPost.updatedAt.toISOString() !== options.expectedUpdatedAt
-    ) {
-      return null;
-    }
-
     const existingTagRows = await tx
       .select({ name: tags.name })
       .from(postTags)
@@ -399,10 +404,15 @@ export const applyExtractedMetadataToPost = async (
       .where(eq(postTags.postId, postId))
       .orderBy(asc(tags.name));
 
-    const existingNames = orderExistingTags(
-      existingTagRows.map((row) => row.name),
-      options.preferredTagOrder,
-    );
+    const existingDbNames = existingTagRows.map((row) => row.name);
+    if (
+      options.expectedTagNames !== undefined &&
+      !haveSameTagSet(existingDbNames, options.expectedTagNames)
+    ) {
+      return null;
+    }
+
+    const existingNames = orderExistingTags(existingDbNames, options.preferredTagOrder);
     const mergedTags = mergePostTags(existingNames, extracted.tags, MAX_POST_TAGS);
     const existingLower = new Set(existingNames.map((name) => name.toLowerCase()));
     const newAutoTags = mergedTags.filter((name) => !existingLower.has(name.toLowerCase()));
@@ -467,7 +477,7 @@ export const enrichPostMetadataBestEffort = async (
       applyExtractedMetadataToPost(post.id, extracted, db, {
         preferredTagOrder: post.tags,
         expectedUrl: post.url,
-        expectedUpdatedAt: post.updatedAt,
+        expectedTagNames: post.tags,
       }),
     );
     return enriched ?? post;

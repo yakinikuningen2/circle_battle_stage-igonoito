@@ -604,6 +604,52 @@ describe("post-write-service とメタデータ抽出連携", () => {
     await thirdPatchPromise;
 
     expect(fake.getAttachedTagsWithSource()).toEqual([{ name: "OnlyEdited", source: "manual" }]);
+
+    // 5. 抽出中にタイトル・コメントのみ（URL・タグ非変更）が PATCH された場合は編集内容と自動タグの両方を保持する
+    let resolveDelayedTitleRace!: (value: { tags: string[]; ogpImageUrl: null }) => void;
+    let markTitleRaceStarted!: () => void;
+    const titleRaceStarted = new Promise<void>((resolve) => {
+      markTitleRaceStarted = resolve;
+    });
+    const fourthPatchPromise = updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://github.com/logeek/repo-d",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: vi.fn(() => {
+          markTitleRaceStarted();
+          return new Promise<{ tags: string[]; ogpImageUrl: null }>((resolve) => {
+            resolveDelayedTitleRace = resolve;
+          });
+        }),
+      },
+    );
+
+    await titleRaceStarted;
+    await updatePost(
+      SAMPLE_POST_ID,
+      {
+        title: "抽出中のタイトル更新",
+        comment: "コメントも同時更新",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+    );
+
+    resolveDelayedTitleRace({ tags: ["Rust"], ogpImageUrl: null });
+    await fourthPatchPromise;
+
+    const latestPost = fake.postStore.get(SAMPLE_POST_ID);
+    expect(latestPost?.title).toBe("抽出中のタイトル更新");
+    expect(latestPost?.comment).toBe("コメントも同時更新");
+    expect(latestPost?.url).toBe("https://github.com/logeek/repo-d");
+    expect(fake.getAttachedTagsWithSource()).toEqual([
+      { name: "OnlyEdited", source: "manual" },
+      { name: "Rust", source: "auto" },
+    ]);
   });
 
   it("createPost で本体・手動タグを先に確定するため、外部抽出で例外が起きても作品は保存される", async () => {
