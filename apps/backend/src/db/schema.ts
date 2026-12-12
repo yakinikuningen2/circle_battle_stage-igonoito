@@ -3,6 +3,7 @@ import { relations, sql } from "drizzle-orm";
 import {
   check,
   index,
+  integer,
   jsonb,
   pgEnum,
   pgTable,
@@ -25,6 +26,7 @@ export const posts = pgTable(
     status: postStatusEnum("status").notNull().default("wip"),
     ogpImageUrl: text("ogp_image_url"),
     authorDiscordId: varchar("author_discord_id", { length: 64 }).notNull(),
+    tagVersion: integer("tag_version").notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

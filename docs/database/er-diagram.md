@@ -24,6 +24,7 @@ erDiagram
     post_status status "NOT NULL, DEFAULT 'wip' (ENUM: wip | published)"
     text ogp_image_url "NULL"
     varchar(64) author_discord_id "NOT NULL (非公開・API非露出)"
+    integer tag_version "NOT NULL, DEFAULT 1 (タグ編集競合検出用・非露出)"
     timestamptz created_at "NOT NULL, DEFAULT now()"
     timestamptz updated_at "NOT NULL, DEFAULT now()"
   }
@@ -85,6 +86,7 @@ erDiagram
 | `status` | `post_status` | NOT NULL | `'wip'` | — | 公開ステータス（`'wip'` / `'published'`） |
 | `ogp_image_url` | `text` | NULL | なし | — | OGP 画像 URL（任意） |
 | `author_discord_id` | `varchar(64)` | NOT NULL | なし | — | 投稿者の Discord ID（所有者検証用・**外部 API レスポンス非露出**） |
+| `tag_version` | `integer` | NOT NULL | `1` | — | タグ編集・URL変更の競合検出用バージョン（**外部 API レスポンス非露出**） |
 | `created_at` | `timestamp with time zone` | NOT NULL | `now()` | — | 作成日時（UTC） |
 | `updated_at` | `timestamp with time zone` | NOT NULL | `now()` | — | 更新日時（UTC） |
 

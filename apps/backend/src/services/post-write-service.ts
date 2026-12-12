@@ -39,14 +39,25 @@ export interface UpdatePostOptions {
   extractMetadata?: ExtractMetadataFn;
 }
 
+export interface CommittedPostCreationPhase1 {
+  result: CreatePostResult;
+  tagVersion: number;
+}
+
+export interface CommittedPostUpdatePhase1 {
+  post: PostResponse;
+  tagVersion: number;
+}
+
 export interface ApplyExtractedMetadataOptions {
   preferredTagOrder?: readonly string[];
   expectedUrl?: string;
-  expectedTagNames?: readonly string[];
+  expectedTagVersion?: number;
 }
 
 export interface EnrichPostMetadataOptions {
   extractMetadata?: ExtractMetadataFn;
+  expectedTagVersion?: number;
 }
 
 export type CreatePostFn = (input: CreatePostInput) => Promise<PostResponse>;
@@ -111,15 +122,6 @@ const resolveMonotonicUpdatedAt = (previousUpdatedAt: Date): Date => {
     : now;
 };
 
-const haveSameTagSet = (actual: readonly string[], expected: readonly string[]): boolean => {
-  if (actual.length !== expected.length) {
-    return false;
-  }
-  const actualSorted = [...actual].sort((a, b) => a.localeCompare(b));
-  const expectedSorted = [...expected].sort((a, b) => a.localeCompare(b));
-  return actualSorted.every((name, idx) => name === expectedSorted[idx]);
-};
-
 const orderExistingTags = (
   dbTagNames: readonly string[],
   preferredOrder?: readonly string[],
@@ -148,7 +150,7 @@ const orderExistingTags = (
 const insertPostAndManualTagsInTx = async (
   tx: Transaction,
   input: CreatePostInput,
-): Promise<PostResponse> => {
+): Promise<CommittedPostUpdatePhase1> => {
   // 手動タグの重複判定（大文字小文字非区別）と上限件数を自動タグ統合時と統一する
   const uniqueManualTags = mergePostTags(input.tags, [], MAX_POST_TAGS);
 
@@ -170,21 +172,24 @@ const insertPostAndManualTagsInTx = async (
 
   await attachTagsToPost(tx, createdPost.id, uniqueManualTags, "manual");
 
-  return postResponseSchema.parse(toPostResponse(createdPost, uniqueManualTags));
+  return {
+    post: postResponseSchema.parse(toPostResponse(createdPost, uniqueManualTags)),
+    tagVersion: createdPost.tagVersion ?? 1,
+  };
 };
 
 /**
- * 作品本体・手動タグ・冪等性キーを単一トランザクションで先に確定させる（Phase 1）。
+ * 作品本体・手動タグ・冪等性キーを単一トランザクションで先に確定させ、確定時 tagVersion も返す（Phase 1）。
  * 外部 URL 解析や Hyperdrive 接続の長期間占有を防ぐため、外部通信はこの処理の完了後に分離して行う。
  */
-export const commitPostCreation = async (
+export const commitPostCreationPhase1 = async (
   input: CreatePostInput,
   db: Database = getDb(),
   options: Pick<CreatePostOptions, "idempotencyKey" | "now"> = {},
-): Promise<CreatePostResult> => {
+): Promise<CommittedPostCreationPhase1> => {
   if (options.idempotencyKey === undefined) {
-    const post = await db.transaction((tx) => insertPostAndManualTagsInTx(tx, input));
-    return { post, replayed: false };
+    const committed = await db.transaction((tx) => insertPostAndManualTagsInTx(tx, input));
+    return { result: { post: committed.post, replayed: false }, tagVersion: committed.tagVersion };
   }
 
   const key = validateIdempotencyKey(options.idempotencyKey);
@@ -250,14 +255,17 @@ export const commitPostCreation = async (
           throw new Error("Stored idempotency response payload does not match post_id");
         }
 
-        return { post: parsedResponse.data, replayed: true };
+        return {
+          result: { post: parsedResponse.data, replayed: true },
+          tagVersion: 1,
+        };
       }
 
       if (reserved.length !== 1) {
         throw new Error("Unexpected idempotency key reservation count");
       }
 
-      const post = await insertPostAndManualTagsInTx(tx, input);
+      const { post, tagVersion } = await insertPostAndManualTagsInTx(tx, input);
 
       // CHECK 制約（post_idempotency_keys_post_id_payload_check）と整合させるため、
       // post_id と Zod 検証済み response_payload を同一 UPDATE で設定する
@@ -274,20 +282,30 @@ export const commitPostCreation = async (
         throw new Error("Failed to finalize idempotency key record");
       }
 
-      return { post, replayed: false };
+      return { result: { post, replayed: false }, tagVersion };
     },
     { isolationLevel: "read committed" },
   );
 };
 
+export const commitPostCreation = async (
+  input: CreatePostInput,
+  db: Database = getDb(),
+  options: Pick<CreatePostOptions, "idempotencyKey" | "now"> = {},
+): Promise<CreatePostResult> => {
+  const { result } = await commitPostCreationPhase1(input, db, options);
+  return result;
+};
+
 /**
- * 作品更新（404 / 403 所有者検証・本文更新・URL 変更時の旧自動タグ除去）をトランザクションで確定させる（Phase 1）。
+ * 作品更新（404 / 403 所有者検証・本文更新・URL 変更時の旧自動タグ除去・tagVersion 更新）を
+ * トランザクションで確定させる（Phase 1）。
  */
-export const commitPostUpdate = async (
+export const commitPostUpdatePhase1 = async (
   id: string,
   input: UpdatePostInput,
   db: Database = getDb(),
-): Promise<PostResponse> => {
+): Promise<CommittedPostUpdatePhase1> => {
   return db.transaction(async (tx) => {
     // 同一作品への同時 PATCH / DELETE を直列化し、所有者確認後の競合を防ぐ
     const [existingPost] = await tx.select().from(posts).where(eq(posts.id, id)).for("update");
@@ -309,10 +327,16 @@ export const commitPostUpdate = async (
     }
 
     const urlChanged = input.url !== undefined && input.url !== existingPost.url;
+    const tagsEdited = input.tags !== undefined;
+    const currentTagVersion = existingPost.tagVersion ?? 1;
+    const nextTagVersion = tagsEdited || urlChanged ? currentTagVersion + 1 : currentTagVersion;
 
     const updateValues: Partial<typeof posts.$inferInsert> = {
       updatedAt: resolveMonotonicUpdatedAt(existingPost.updatedAt),
     };
+    if (nextTagVersion !== currentTagVersion) {
+      updateValues.tagVersion = nextTagVersion;
+    }
     if (input.title !== undefined) {
       updateValues.title = input.title;
     }
@@ -365,16 +389,28 @@ export const commitPostUpdate = async (
       responseTags = existingTags.map((row) => row.name);
     }
 
-    return postResponseSchema.parse(toPostResponse(updatedPost, responseTags));
+    return {
+      post: postResponseSchema.parse(toPostResponse(updatedPost, responseTags)),
+      tagVersion: updatedPost.tagVersion ?? nextTagVersion,
+    };
   });
+};
+
+export const commitPostUpdate = async (
+  id: string,
+  input: UpdatePostInput,
+  db: Database = getDb(),
+): Promise<PostResponse> => {
+  const { post } = await commitPostUpdatePhase1(id, input, db);
+  return post;
 };
 
 /**
  * 確定済み作品へ外部抽出済みメタデータ（auto タグ等）を後から反映する（Phase 3）。
  *
- * - 反映前に作品が削除されていた場合、または抽出中に URL 変更・手動タグ編集が確定していた場合は
- *   null を返し、後続の編集を優先して上書きしない。
- * - URL が同一でタイトルやコメント等のみが編集された場合は、その編集内容を保ったまま自動タグを安全に統合する。
+ * - 反映前に作品が削除されていた場合、または抽出中に URL 変更・手動タグ編集（tagVersion 変化）が
+ *   確定していた場合は null を返し、同一タグ集合の再設定や source 変更を含め後続編集を優先する。
+ * - URL・tagVersion が同一でタイトルやコメント等のみ編集された場合は、その編集内容を保ったまま自動タグを統合する。
  * - #47 の冪等性レスポンス同一性を維持するため、post_idempotency_keys.responsePayload は更新しない。
  */
 export const applyExtractedMetadataToPost = async (
@@ -397,6 +433,14 @@ export const applyExtractedMetadataToPost = async (
       return null;
     }
 
+    const currentTagVersion = targetPost.tagVersion ?? 1;
+    if (
+      options.expectedTagVersion !== undefined &&
+      currentTagVersion !== options.expectedTagVersion
+    ) {
+      return null;
+    }
+
     const existingTagRows = await tx
       .select({ name: tags.name })
       .from(postTags)
@@ -404,15 +448,10 @@ export const applyExtractedMetadataToPost = async (
       .where(eq(postTags.postId, postId))
       .orderBy(asc(tags.name));
 
-    const existingDbNames = existingTagRows.map((row) => row.name);
-    if (
-      options.expectedTagNames !== undefined &&
-      !haveSameTagSet(existingDbNames, options.expectedTagNames)
-    ) {
-      return null;
-    }
-
-    const existingNames = orderExistingTags(existingDbNames, options.preferredTagOrder);
+    const existingNames = orderExistingTags(
+      existingTagRows.map((row) => row.name),
+      options.preferredTagOrder,
+    );
     const mergedTags = mergePostTags(existingNames, extracted.tags, MAX_POST_TAGS);
     const existingLower = new Set(existingNames.map((name) => name.toLowerCase()));
     const newAutoTags = mergedTags.filter((name) => !existingLower.has(name.toLowerCase()));
@@ -430,6 +469,9 @@ export const applyExtractedMetadataToPost = async (
     const postUpdates: Partial<typeof posts.$inferInsert> = {
       updatedAt: resolveMonotonicUpdatedAt(targetPost.updatedAt),
     };
+    if (newAutoTags.length > 0) {
+      postUpdates.tagVersion = currentTagVersion + 1;
+    }
     if (ogpChanged && extracted.ogpImageUrl !== null) {
       postUpdates.ogpImageUrl = extracted.ogpImageUrl;
     }
@@ -477,7 +519,7 @@ export const enrichPostMetadataBestEffort = async (
       applyExtractedMetadataToPost(post.id, extracted, db, {
         preferredTagOrder: post.tags,
         expectedUrl: post.url,
-        expectedTagNames: post.tags,
+        expectedTagVersion: options.expectedTagVersion,
       }),
     );
     return enriched ?? post;
@@ -494,9 +536,10 @@ export const createPost = async (
   db: Database = getDb(),
   options: { extractMetadata?: ExtractMetadataFn } = {},
 ): Promise<PostResponse> => {
-  const committed = await commitPostCreation(input, db);
-  return enrichPostMetadataBestEffort(committed.post, (fn) => fn(db), {
+  const { result, tagVersion } = await commitPostCreationPhase1(input, db);
+  return enrichPostMetadataBestEffort(result.post, (fn) => fn(db), {
     extractMetadata: options.extractMetadata,
+    expectedTagVersion: tagVersion,
   });
 };
 
@@ -517,13 +560,14 @@ export const createPostWithIdempotency = async (
   db: Database = getDb(),
   options: CreatePostOptions = {},
 ): Promise<CreatePostResult> => {
-  const committed = await commitPostCreation(input, db, options);
+  const { result: committed, tagVersion } = await commitPostCreationPhase1(input, db, options);
   if (committed.replayed) {
     return committed;
   }
 
   const enriched = await enrichPostMetadataBestEffort(committed.post, (fn) => fn(db), {
     extractMetadata: options.extractMetadata,
+    expectedTagVersion: tagVersion,
   });
 
   if (options.idempotencyKey !== undefined) {
@@ -539,13 +583,14 @@ export const updatePost = async (
   db: Database = getDb(),
   options: UpdatePostOptions = {},
 ): Promise<PostResponse> => {
-  const committed = await commitPostUpdate(id, input, db);
+  const { post: committed, tagVersion } = await commitPostUpdatePhase1(id, input, db);
   if (input.url === undefined) {
     return committed;
   }
 
   return enrichPostMetadataBestEffort(committed, (fn) => fn(db), {
     extractMetadata: options.extractMetadata,
+    expectedTagVersion: tagVersion,
   });
 };
 

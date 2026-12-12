@@ -29,6 +29,7 @@ interface FakePostRecord {
   status: "wip" | "published";
   ogpImageUrl: string | null;
   authorDiscordId: string;
+  tagVersion?: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -105,6 +106,7 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
             status: row.status as "wip" | "published",
             ogpImageUrl: null,
             authorDiscordId: row.authorDiscordId as string,
+            tagVersion: 1,
             createdAt,
             updatedAt,
           };

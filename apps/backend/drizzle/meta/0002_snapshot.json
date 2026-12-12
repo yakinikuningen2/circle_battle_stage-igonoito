@@ -1,5 +1,5 @@
 {
-  "id": "19a1ec3e-eba0-451b-a367-2533d6feaa3f",
+  "id": "755a916c-09c7-4259-9b60-6dee2d10593c",
   "prevId": "cdcf2826-ff52-4729-bdcb-ccfd78fd81a1",
   "version": "7",
   "dialect": "postgresql",
@@ -234,6 +234,13 @@
           "type": "varchar(64)",
           "primaryKey": false,
           "notNull": true
+        },
+        "tag_version": {
+          "name": "tag_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
         },
         "created_at": {
           "name": "created_at",

@@ -178,6 +178,7 @@ const createMinimalWriteFakeDb = (initial?: {
       status: "wip" | "published";
       ogpImageUrl: string | null;
       authorDiscordId: string;
+      tagVersion: number;
       createdAt: Date;
       updatedAt: Date;
     }
@@ -191,6 +192,7 @@ const createMinimalWriteFakeDb = (initial?: {
       status: "wip",
       ogpImageUrl: null,
       authorDiscordId: SAMPLE_OWNER_ID,
+      tagVersion: 1,
       createdAt: FIXED_NOW,
       updatedAt: FIXED_NOW,
     });
@@ -241,6 +243,7 @@ const createMinimalWriteFakeDb = (initial?: {
                   status: (v.status as "wip" | "published") ?? "wip",
                   ogpImageUrl: (v.ogpImageUrl as string | null) ?? null,
                   authorDiscordId: v.authorDiscordId as string,
+                  tagVersion: 1,
                   createdAt: FIXED_NOW,
                   updatedAt: FIXED_NOW,
                 };
@@ -650,6 +653,94 @@ describe("post-write-service とメタデータ抽出連携", () => {
       { name: "OnlyEdited", source: "manual" },
       { name: "Rust", source: "auto" },
     ]);
+  });
+
+  it("同じタグ集合の再設定（tags: [] や auto→manual 同名置換）が抽出中に確定しても tagVersion で検出し上書きしない", async () => {
+    // ケース1: 空タグ作品で抽出中に tags: [] を明示設定した場合（名前集合は [] のまま）
+    const emptyFake = createMinimalWriteFakeDb();
+    let resolveEmptyExtract!: (value: { tags: string[]; ogpImageUrl: null }) => void;
+    let markEmptyExtractStarted!: () => void;
+    const emptyExtractStarted = new Promise<void>((resolve) => {
+      markEmptyExtractStarted = resolve;
+    });
+
+    const createPromise = createPost(
+      {
+        title: "空タグ競合作品",
+        url: "https://github.com/logeek/empty-race",
+        comment: "",
+        status: "published",
+        tags: [],
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      emptyFake.db,
+      {
+        extractMetadata: vi.fn(() => {
+          markEmptyExtractStarted();
+          return new Promise<{ tags: string[]; ogpImageUrl: null }>((resolve) => {
+            resolveEmptyExtract = resolve;
+          });
+        }),
+      },
+    );
+
+    await emptyExtractStarted;
+    await updatePost(
+      SAMPLE_POST_ID,
+      {
+        tags: [],
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      emptyFake.db,
+    );
+
+    resolveEmptyExtract({ tags: ["TypeScript"], ogpImageUrl: null });
+    await createPromise;
+
+    expect(emptyFake.getAttachedTagsWithSource()).toEqual([]);
+
+    // ケース2: 既存 auto タグ ["Rust"] を抽出中に手動タグ ["Rust"] へ置換した場合（名前集合も source 違い）
+    const sameNameFake = createMinimalWriteFakeDb({
+      url: "https://github.com/logeek/rust-tool",
+      tags: [{ name: "Rust", source: "auto" }],
+    });
+    let resolveSameNameExtract!: (value: { tags: string[]; ogpImageUrl: null }) => void;
+    let markSameNameExtractStarted!: () => void;
+    const sameNameExtractStarted = new Promise<void>((resolve) => {
+      markSameNameExtractStarted = resolve;
+    });
+
+    const patchPromise = updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://github.com/logeek/rust-tool",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      sameNameFake.db,
+      {
+        extractMetadata: vi.fn(() => {
+          markSameNameExtractStarted();
+          return new Promise<{ tags: string[]; ogpImageUrl: null }>((resolve) => {
+            resolveSameNameExtract = resolve;
+          });
+        }),
+      },
+    );
+
+    await sameNameExtractStarted;
+    await updatePost(
+      SAMPLE_POST_ID,
+      {
+        tags: ["Rust"],
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      sameNameFake.db,
+    );
+
+    resolveSameNameExtract({ tags: ["Rust", "Go"], ogpImageUrl: null });
+    await patchPromise;
+
+    expect(sameNameFake.getAttachedTagsWithSource()).toEqual([{ name: "Rust", source: "manual" }]);
   });
 
   it("createPost で本体・手動タグを先に確定するため、外部抽出で例外が起きても作品は保存される", async () => {

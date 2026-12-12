@@ -11,8 +11,8 @@ import { AppError } from "../errors/app-error";
 import { createInternalAuthMiddleware } from "../middleware/internal-auth";
 import type { ExtractMetadataFn } from "../services/metadata-extractor";
 import {
-  commitPostCreation,
-  commitPostUpdate,
+  commitPostCreationPhase1,
+  commitPostUpdatePhase1,
   deletePost,
   enrichPostMetadataBestEffort,
   type CreatePostFn,
@@ -70,12 +70,15 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
     } else {
       // 作品登録と外部メタデータ抽出を別 DbRunner に分離し、GitHub 応答待ち中に Hyperdrive 接続を占有しない
       const runWithDb = deps.resolveDbRunner ? deps.resolveDbRunner(c.env) : runWithNodeDb;
-      const committed = await runWithDb((db) => commitPostCreation(input, db, { idempotencyKey }));
+      const { result: committed, tagVersion } = await runWithDb((db) =>
+        commitPostCreationPhase1(input, db, { idempotencyKey }),
+      );
       if (committed.replayed) {
         result = committed;
       } else {
         const enrichedPost = await enrichPostMetadataBestEffort(committed.post, runWithDb, {
           extractMetadata: deps.extractMetadata,
+          expectedTagVersion: tagVersion,
         });
         // Idempotency-Key 指定時は #47 の応答同一性を保つため確定済みレスポンスをそのまま返す
         result = idempotencyKey !== undefined ? committed : { post: enrichedPost, replayed: false };
@@ -99,11 +102,14 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
     } else {
       const runWithDb = deps.resolveDbRunner ? deps.resolveDbRunner(c.env) : runWithNodeDb;
       // 404 / 403 所有者検証と本文更新・旧自動タグ除去を先に確定してから外部取得を行う
-      const committed = await runWithDb((db) => commitPostUpdate(id, input, db));
+      const { post: committed, tagVersion } = await runWithDb((db) =>
+        commitPostUpdatePhase1(id, input, db),
+      );
       updated =
         input.url !== undefined
           ? await enrichPostMetadataBestEffort(committed, runWithDb, {
               extractMetadata: deps.extractMetadata,
+              expectedTagVersion: tagVersion,
             })
           : committed;
     }
