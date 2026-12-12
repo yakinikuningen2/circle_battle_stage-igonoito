@@ -39,14 +39,10 @@ export function PostCard({
       }
     >
       <Card className="work-card">
-        {showDetail && (
-          <Link
-            href={`/posts/${post.id}`}
-            className="media-placeholder"
-            aria-label={`${post.title}の詳細を見る`}
-          >
-            <span>画像なし</span>
-          </Link>
+        {post.ogpImageUrl && (
+          // The API supplies arbitrary external image hosts, so Next's host allowlist cannot be predetermined.
+          // eslint-disable-next-line @next/next/no-img-element
+          <img className="work-image" src={post.ogpImageUrl} alt="" loading="lazy" />
         )}
         <div className="work-body">
           <h2 id={`post-${post.id}`}>

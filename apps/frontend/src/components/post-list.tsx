@@ -1,9 +1,9 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { PostResponse } from "@logeek/shared";
 import { PostCard } from "@/components/post-card";
 import { PostDetailModal } from "@/components/post-detail-modal";
-import { HomeIntro } from "@/components/home-intro";
 import { TagFilter } from "@/components/tag-filter";
 import { fetchPosts } from "@/lib/api-client";
 
@@ -14,7 +14,7 @@ export function filterPosts(
   posts: PostResponse[],
   query: string,
   status: string,
-  tag: string,
+  tag = "",
 ): PostResponse[] {
   const term = query.trim().toLocaleLowerCase();
   return posts.filter(
@@ -42,12 +42,7 @@ export function PostGrid({ posts }: { posts: PostResponse[] }) {
     <>
       <div className="work-grid">
         {posts.map((post) => (
-          <PostCard
-            key={post.id}
-            post={post}
-            showDetail={false}
-            onOpen={() => setSelectedPost(post)}
-          />
+          <PostCard key={post.id} post={post} showDetail onOpen={() => setSelectedPost(post)} />
         ))}
       </div>
       {selectedPost && (
@@ -63,6 +58,7 @@ export function PostList() {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [tag, setTag] = useState("");
+  const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 10000);
@@ -95,46 +91,65 @@ export function PostList() {
     setStatus("all");
   };
   return (
-    <main id="main-content" className="shell page">
-      <HomeIntro posts={state.status === "success" ? state.posts : undefined} />
-      <section id="works" aria-labelledby="works-title">
-        <div className="results-heading">
-          <h2 id="works-title">作品一覧</h2>
-          {state.status === "success" && <span aria-live="polite">{filtered.length}件</span>}
+    <main id="main-content" className="shell page gallery-page">
+      <div className="gallery-heading">
+        <h1>作品一覧</h1>
+        {state.status === "success" && <span aria-live="polite">{filtered.length}件</span>}
+        <button
+          type="button"
+          className="register-button"
+          onClick={() => dialog.current?.showModal()}
+        >
+          ＋ 作品を登録
+        </button>
+      </div>
+      <div className="gallery-controls">
+        <label className="sr-only" htmlFor="gallery-search">
+          作品名・技術タグで検索
+        </label>
+        <input
+          id="gallery-search"
+          type="search"
+          placeholder="作品名・技術タグで検索"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <label className="sr-only" htmlFor="gallery-sort">
+          並べ替え
+        </label>
+        <select id="gallery-sort" defaultValue="new">
+          <option value="new">並べ替え：新着順</option>
+          <option disabled>人気順（準備中）</option>
+          <option disabled>コメント数順（準備中）</option>
+        </select>
+        <label className="sr-only" htmlFor="gallery-status">
+          公開状態
+        </label>
+        <select
+          id="gallery-status"
+          value={status}
+          onChange={(event) => setStatus(event.target.value)}
+        >
+          <option value="all">ステータス：すべて</option>
+          <option value="published">公開中</option>
+          <option value="wip">開発中</option>
+        </select>
+      </div>
+      {state.status === "success" && (
+        <div className="gallery-filter-actions">
+          <TagFilter tags={tags} selectedTag={tag} onChange={setTag} />
+          {hasFilters && (
+            <button type="button" onClick={resetFilters}>
+              条件をリセット
+            </button>
+          )}
         </div>
-        <p className="works-description">サークルメンバーの作品を新着順に紹介します。</p>
-        {state.status === "success" && (
-          <div className="filters" aria-label="作品の絞り込み">
-            <div className="filter-row">
-              <label htmlFor="post-search">検索</label>
-              <input
-                id="post-search"
-                type="search"
-                placeholder="作品名・技術タグで検索"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-              />
-              <label htmlFor="post-status">公開状態</label>
-              <select
-                id="post-status"
-                value={status}
-                onChange={(event) => setStatus(event.target.value)}
-              >
-                <option value="all">すべて</option>
-                <option value="wip">開発中</option>
-                <option value="published">公開中</option>
-              </select>
-            </div>
-            <div className="active-filters">
-              <TagFilter tags={tags} selectedTag={tag} onChange={setTag} />
-              {hasFilters && (
-                <button type="button" onClick={resetFilters}>
-                  条件をリセット
-                </button>
-              )}
-            </div>
-          </div>
-        )}
+      )}
+      <div className="gallery-categories" aria-label="カテゴリ">
+        <span className="category-active">すべて</span>
+        <span>カテゴリ絞り込み・開発形態は準備中</span>
+      </div>
+      <section id="works" aria-label="作品一覧">
         {state.status === "loading" && (
           <p role="status" className="muted">
             作品を読み込んでいます...
@@ -163,6 +178,23 @@ export function PostList() {
             </div>
           ))}
       </section>
+      <dialog ref={dialog} className="register-dialog" aria-labelledby="register-title">
+        <div className="dialog-heading">
+          <h2 id="register-title">作品の登録方法</h2>
+          <form method="dialog">
+            <button aria-label="閉じる">×</button>
+          </form>
+        </div>
+        <p>サークルメンバーは、Discordの登録が許可されたチャンネルから作品を登録できます。</p>
+        <ol>
+          <li>
+            登録用チャンネルで <code>/register</code> を実行します。
+          </li>
+          <li>フォームにタイトルと作品URLを入力します。コメントとタグは任意です。</li>
+          <li>公開ステータスを選んで送信します。未選択の場合は「開発中」になります。</li>
+        </ol>
+        <p>登録後、このページを再読み込みすると作品一覧に表示されます。</p>
+      </dialog>
     </main>
   );
 }
