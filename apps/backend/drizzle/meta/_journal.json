@@ -15,6 +15,13 @@
       "when": 1796915882865,
       "tag": "0001_add_post_idempotency_keys",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797087124735,
+      "tag": "0002_add_post_tags_source",
+      "breakpoints": true
     }
   ]
 }

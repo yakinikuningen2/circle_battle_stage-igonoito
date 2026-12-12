@@ -3,15 +3,18 @@ import {
   deletePostInputSchema,
   postIdSchema,
   updatePostInputSchema,
+  type PostResponse,
 } from "@logeek/shared";
 import { Hono } from "hono";
 import { runWithNodeDb, type DbRunner } from "../db/client";
 import { AppError } from "../errors/app-error";
 import { createInternalAuthMiddleware } from "../middleware/internal-auth";
+import type { ExtractMetadataFn } from "../services/metadata-extractor";
 import {
-  createPostWithIdempotency,
+  commitPostCreationPhase1,
+  commitPostUpdatePhase1,
   deletePost,
-  updatePost,
+  enrichPostMetadataBestEffort,
   type CreatePostFn,
   type CreatePostResult,
   type CreatePostWithIdempotencyFn,
@@ -32,6 +35,7 @@ export interface PostsWriteRouteDeps {
   createPostWithIdempotency?: CreatePostWithIdempotencyFn;
   updatePost?: UpdatePostFn;
   deletePost?: DeletePostFn;
+  extractMetadata?: ExtractMetadataFn;
   internalApiSecret?: string;
   resolveDbRunner?: (env: BackendBindings | undefined) => DbRunner;
   envReader?: Pick<RuntimeEnvReader, "getInternalApiSecret">;
@@ -64,9 +68,21 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
       }
       result = { post: await deps.createPost(input), replayed: false };
     } else {
-      result = await (deps.resolveDbRunner ? deps.resolveDbRunner(c.env) : runWithNodeDb)((db) =>
-        createPostWithIdempotency(input, db, { idempotencyKey }),
+      // 作品登録と外部メタデータ抽出を別 DbRunner に分離し、GitHub 応答待ち中に Hyperdrive 接続を占有しない
+      const runWithDb = deps.resolveDbRunner ? deps.resolveDbRunner(c.env) : runWithNodeDb;
+      const { result: committed, tagVersion } = await runWithDb((db) =>
+        commitPostCreationPhase1(input, db, { idempotencyKey }),
       );
+      if (committed.replayed) {
+        result = committed;
+      } else {
+        const enrichedPost = await enrichPostMetadataBestEffort(committed.post, runWithDb, {
+          extractMetadata: deps.extractMetadata,
+          expectedTagVersion: tagVersion,
+        });
+        // Idempotency-Key 指定時は #47 の応答同一性を保つため確定済みレスポンスをそのまま返す
+        result = idempotencyKey !== undefined ? committed : { post: enrichedPost, replayed: false };
+      }
     }
 
     if (result.replayed) {
@@ -79,11 +95,27 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
     const id = validateInput(postIdSchema, c.req.param("id"));
     const rawBody = await parseJsonBody(c);
     const input = validateInput(updatePostInputSchema, rawBody);
-    const updated = deps.updatePost
-      ? await deps.updatePost(id, input)
-      : await (deps.resolveDbRunner ? deps.resolveDbRunner(c.env) : runWithNodeDb)((db) =>
-          updatePost(id, input, db),
-        );
+    let updated: PostResponse;
+
+    if (deps.updatePost) {
+      updated = await deps.updatePost(id, input);
+    } else {
+      const runWithDb = deps.resolveDbRunner ? deps.resolveDbRunner(c.env) : runWithNodeDb;
+      // 404 / 403 所有者検証と本文更新・旧自動タグ除去を先に確定してから外部取得を行う
+      const {
+        post: committed,
+        tagVersion,
+        urlChanged,
+      } = await runWithDb((db) => commitPostUpdatePhase1(id, input, db));
+      updated =
+        input.url !== undefined
+          ? await enrichPostMetadataBestEffort(committed, runWithDb, {
+              extractMetadata: deps.extractMetadata,
+              expectedTagVersion: tagVersion,
+              allowClearAutoTags: !urlChanged && committed.tags.length > 0,
+            })
+          : committed;
+    }
     return c.json(updated, 200);
   });
 
