@@ -16,7 +16,7 @@ import {
   validateIdempotencyKey,
 } from "../utils/idempotency";
 import {
-  extractMetadataSafely,
+  extractMetadataFromUrl,
   MAX_POST_TAGS,
   mergePostTags,
   parseGitHubRepositoryUrl,
@@ -47,17 +47,20 @@ export interface CommittedPostCreationPhase1 {
 export interface CommittedPostUpdatePhase1 {
   post: PostResponse;
   tagVersion: number;
+  urlChanged: boolean;
 }
 
 export interface ApplyExtractedMetadataOptions {
   preferredTagOrder?: readonly string[];
   expectedUrl?: string;
   expectedTagVersion?: number;
+  allowClearAutoTags?: boolean;
 }
 
 export interface EnrichPostMetadataOptions {
   extractMetadata?: ExtractMetadataFn;
   expectedTagVersion?: number;
+  allowClearAutoTags?: boolean;
 }
 
 export type CreatePostFn = (input: CreatePostInput) => Promise<PostResponse>;
@@ -122,6 +125,15 @@ const resolveMonotonicUpdatedAt = (previousUpdatedAt: Date): Date => {
     : now;
 };
 
+const haveSameTagSet = (actual: readonly string[], expected: readonly string[]): boolean => {
+  if (actual.length !== expected.length) {
+    return false;
+  }
+  const actualSorted = [...actual].sort((a, b) => a.localeCompare(b));
+  const expectedSorted = [...expected].sort((a, b) => a.localeCompare(b));
+  return actualSorted.every((name, idx) => name === expectedSorted[idx]);
+};
+
 const orderExistingTags = (
   dbTagNames: readonly string[],
   preferredOrder?: readonly string[],
@@ -150,7 +162,7 @@ const orderExistingTags = (
 const insertPostAndManualTagsInTx = async (
   tx: Transaction,
   input: CreatePostInput,
-): Promise<CommittedPostUpdatePhase1> => {
+): Promise<{ post: PostResponse; tagVersion: number }> => {
   // 手動タグの重複判定（大文字小文字非区別）と上限件数を自動タグ統合時と統一する
   const uniqueManualTags = mergePostTags(input.tags, [], MAX_POST_TAGS);
 
@@ -392,6 +404,7 @@ export const commitPostUpdatePhase1 = async (
     return {
       post: postResponseSchema.parse(toPostResponse(updatedPost, responseTags)),
       tagVersion: updatedPost.tagVersion ?? nextTagVersion,
+      urlChanged,
     };
   });
 };
@@ -419,7 +432,11 @@ export const applyExtractedMetadataToPost = async (
   db: Database = getDb(),
   options: ApplyExtractedMetadataOptions = {},
 ): Promise<PostResponse | null> => {
-  if (extracted.tags.length === 0 && extracted.ogpImageUrl === null) {
+  if (
+    extracted.tags.length === 0 &&
+    extracted.ogpImageUrl === null &&
+    !options.allowClearAutoTags
+  ) {
     return null;
   }
 
@@ -442,34 +459,52 @@ export const applyExtractedMetadataToPost = async (
     }
 
     const existingTagRows = await tx
-      .select({ name: tags.name })
+      .select({ name: tags.name, source: postTags.source })
       .from(postTags)
       .innerJoin(tags, eq(postTags.tagId, tags.id))
       .where(eq(postTags.postId, postId))
       .orderBy(asc(tags.name));
 
-    const existingNames = orderExistingTags(
-      existingTagRows.map((row) => row.name),
+    const existingManualNames = orderExistingTags(
+      existingTagRows.filter((row) => row.source !== "auto").map((row) => row.name),
       options.preferredTagOrder,
     );
-    const mergedTags = mergePostTags(existingNames, extracted.tags, MAX_POST_TAGS);
-    const existingLower = new Set(existingNames.map((name) => name.toLowerCase()));
-    const newAutoTags = mergedTags.filter((name) => !existingLower.has(name.toLowerCase()));
+    const existingAutoNames = existingTagRows
+      .filter((row) => row.source === "auto")
+      .map((row) => row.name);
+
+    const remainingDbSlotCount = Math.max(0, MAX_POST_TAGS - existingManualNames.length);
+    const mergedTags = mergePostTags(existingManualNames, extracted.tags, MAX_POST_TAGS);
+    const existingManualLower = new Set(existingManualNames.map((name) => name.toLowerCase()));
+    // 既存作品に大文字小文字違いの手動タグが複数行ある場合でも、DB 上の post_tags 行数が 10 件を超えないよう制限する
+    const desiredAutoTags = mergedTags
+      .filter((name) => !existingManualLower.has(name.toLowerCase()))
+      .slice(0, remainingDbSlotCount);
+    const autoTagsChanged = !haveSameTagSet(existingAutoNames, desiredAutoTags);
+    const responseTags = [...existingManualNames, ...desiredAutoTags];
     const ogpChanged =
       extracted.ogpImageUrl !== null && extracted.ogpImageUrl !== targetPost.ogpImageUrl;
 
-    if (newAutoTags.length === 0 && !ogpChanged) {
+    if (!autoTagsChanged && !ogpChanged) {
       return null;
     }
 
-    if (newAutoTags.length > 0) {
-      await attachTagsToPost(tx, postId, newAutoTags, "auto");
+    if (autoTagsChanged) {
+      // 同一 GitHub URL の再取得時も含め、旧自動タグ（source='auto'）は最新抽出結果へ差し替える
+      if (existingAutoNames.length > 0) {
+        await tx
+          .delete(postTags)
+          .where(and(eq(postTags.postId, postId), eq(postTags.source, "auto")));
+      }
+      if (desiredAutoTags.length > 0) {
+        await attachTagsToPost(tx, postId, desiredAutoTags, "auto");
+      }
     }
 
     const postUpdates: Partial<typeof posts.$inferInsert> = {
       updatedAt: resolveMonotonicUpdatedAt(targetPost.updatedAt),
     };
-    if (newAutoTags.length > 0) {
+    if (autoTagsChanged) {
       postUpdates.tagVersion = currentTagVersion + 1;
     }
     if (ogpChanged && extracted.ogpImageUrl !== null) {
@@ -483,7 +518,7 @@ export const applyExtractedMetadataToPost = async (
       .returning();
 
     const latestPost = updatedPost ?? { ...targetPost, ...postUpdates };
-    return postResponseSchema.parse(toPostResponse(latestPost, mergedTags));
+    return postResponseSchema.parse(toPostResponse(latestPost, responseTags));
   });
 };
 
@@ -502,7 +537,8 @@ export const enrichPostMetadataBestEffort = async (
 
   let extracted: ExtractedMetadata;
   try {
-    extracted = await (options.extractMetadata ?? extractMetadataSafely)(post.url);
+    // 正常な0件取得（空オブジェクト返却）と取得失敗（例外）を区別するため extractMetadataFromUrl を使用する
+    extracted = await (options.extractMetadata ?? extractMetadataFromUrl)(post.url);
   } catch (error: unknown) {
     console.warn("Metadata extraction failed after post commit", {
       name: error instanceof Error ? error.name : "UnknownError",
@@ -510,7 +546,11 @@ export const enrichPostMetadataBestEffort = async (
     return post;
   }
 
-  if (extracted.tags.length === 0 && extracted.ogpImageUrl === null) {
+  if (
+    extracted.tags.length === 0 &&
+    extracted.ogpImageUrl === null &&
+    !options.allowClearAutoTags
+  ) {
     return post;
   }
 
@@ -520,6 +560,7 @@ export const enrichPostMetadataBestEffort = async (
         preferredTagOrder: post.tags,
         expectedUrl: post.url,
         expectedTagVersion: options.expectedTagVersion,
+        allowClearAutoTags: options.allowClearAutoTags,
       }),
     );
     return enriched ?? post;
@@ -583,7 +624,7 @@ export const updatePost = async (
   db: Database = getDb(),
   options: UpdatePostOptions = {},
 ): Promise<PostResponse> => {
-  const { post: committed, tagVersion } = await commitPostUpdatePhase1(id, input, db);
+  const { post: committed, tagVersion, urlChanged } = await commitPostUpdatePhase1(id, input, db);
   if (input.url === undefined) {
     return committed;
   }
@@ -591,6 +632,7 @@ export const updatePost = async (
   return enrichPostMetadataBestEffort(committed, (fn) => fn(db), {
     extractMetadata: options.extractMetadata,
     expectedTagVersion: tagVersion,
+    allowClearAutoTags: !urlChanged && committed.tags.length > 0,
   });
 };
 

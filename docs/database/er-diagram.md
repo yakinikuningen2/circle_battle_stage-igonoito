@@ -157,13 +157,14 @@ erDiagram
 
 - **対象**: Discord HTTP Interaction 等のリトライによる同一操作の二重登録防止（利用者が新たに `/register` を再送した別 `interaction.id` とは区別する）。
 - **処理順序**: `internalAuth`（認証）→ JSON パース → `createPostInputSchema`（Zod 検証）→ `Idempotency-Key` 形式検証（1〜128 文字、半角印字可能 ASCII）→ DB 処理。認証・入力検証をバイパスするリプレイ経路は作らない。
-- **ハッシュ正規化**: Zod 検証後（`trim()`・デフォルト値補完済み）の 6 項目を固定順 `["title", "url", "comment", "status", "tags", "authorDiscordId"]` でシリアライズし SHA-256（小文字 64 桁 hex）化。`tags` は既存 `createPost` と同じく先出順の重複除去（`Array.from(new Set(input.tags))`）を適用し、順序違いは別内容（`409`）として扱う。
+- **ハッシュ正規化**: Zod 検証後（`trim()`・デフォルト値補完済み）の 6 項目を固定順 `["title", "url", "comment", "status", "tags", "authorDiscordId"]` でシリアライズし SHA-256（小文字 64 桁 hex）化。`tags` は自動抽出マージと基準を統一し、大文字・小文字を区別しない先出順重複除去＋最大 10 件（`mergePostTags(..., [], 10)`）を適用し、順序違いは別内容（`409`）として扱う。なお、変更前（24 時間保持期限内）に保存された既存キーの互換性維持のため、照合時は旧方式（大文字・小文字区別の `Array.from(new Set(input.tags))`）のハッシュとも一致判定を行う。
 - **単一トランザクション（`READ COMMITTED` 明示）**:
   1. 先頭で `INSERT INTO post_idempotency_keys (...) ON CONFLICT (key) DO NOTHING RETURNING key` によりキーを予約。
-  2. 予約成功（1 行）時は、作品登録・タグ登録・コミット前 `postResponseSchema.parse()` 検証・**同一 `UPDATE`** での `post_id` + `response_payload` 保存（1 行更新確認）を単一トランザクションで完結。途中失敗時は全体ロールバック。
+  2. 予約成功（1 行）時は、作品登録・手動タグ登録・コミット前 `postResponseSchema.parse()` 検証・**同一 `UPDATE`** での `post_id` + `response_payload` 保存（1 行更新確認）を単一トランザクションで完結。途中失敗時は全体ロールバック。
+     - ※ GitHub 言語タグ等の外部自動抽出は Phase 1 コミット後（トランザクション・Hyperdrive 接続外）に best-effort で `post_tags`（`source = 'auto'`）および `posts.updated_at` / `posts.tag_version` へ反映するが、**初回成功応答とリプレイ応答の同一性を維持するため、確定済みの `response_payload` および `Idempotency-Key` 付き初回 201 レスポンスは上書きしない。**
   3. 予約競合（0 行）時は `READ COMMITTED` の最新スナップショットで既存行を `SELECT` し、以下を判定する：
      - 取得不能: 汎用 `500`（暗黙の新規登録へ移行しない）
-     - `request_hash` 不一致: `409 CONFLICT`
+     - `request_hash` 不一致（現行ハッシュ・移行互換用旧ハッシュのいずれとも不一致）: `409 CONFLICT`
      - 保存済み `response_payload` の `postResponseSchema.safeParse()` 失敗または `id !== post_id`: 汎用 `500`（新規登録禁止）
      - `post_id IS NULL`（削除済み作品）: `409 CONFLICT`（作品復活禁止）
      - 一致・有効: `201 Created`＋初回同一 `PostResponse`＋`Idempotency-Replayed: true`（既存 `apps/bot/src/services/backend-client.ts` の `status === 201` 契約と互換）

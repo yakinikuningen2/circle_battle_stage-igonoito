@@ -372,7 +372,10 @@ const createMinimalWriteFakeDb = (initial?: {
                         );
                         return postTagRows
                           .filter((row) => row.postId === targetPostId)
-                          .map((row) => ({ name: nameById.get(row.tagId) ?? "" }))
+                          .map((row) => ({
+                            name: nameById.get(row.tagId) ?? "",
+                            source: row.source,
+                          }))
                           .filter((row) => row.name.length > 0)
                           .sort((a, b) => a.name.localeCompare(b.name));
                       },
@@ -741,6 +744,170 @@ describe("post-write-service とメタデータ抽出連携", () => {
     await patchPromise;
 
     expect(sameNameFake.getAttachedTagsWithSource()).toEqual([{ name: "Rust", source: "manual" }]);
+  });
+
+  it("既存作品に大文字・小文字違いの重複タグがあっても、DB上の post_tags 行数は10件を超えない", async () => {
+    // ケース1: 既存 DB に大文字・小文字違いを含む 10 行が既にある場合は自動タグを 0 件に抑える
+    const tenRowsFake = createMinimalWriteFakeDb({
+      url: "https://github.com/logeek/old-ten-tags",
+      tags: [
+        { name: "React", source: "manual" },
+        { name: "react", source: "manual" },
+        { name: "Tag3", source: "manual" },
+        { name: "Tag4", source: "manual" },
+        { name: "Tag5", source: "manual" },
+        { name: "Tag6", source: "manual" },
+        { name: "Tag7", source: "manual" },
+        { name: "Tag8", source: "manual" },
+        { name: "Tag9", source: "manual" },
+        { name: "Tag10", source: "manual" },
+      ],
+    });
+
+    await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://github.com/logeek/new-ten-tags",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      tenRowsFake.db,
+      {
+        extractMetadata: vi.fn().mockResolvedValue({
+          tags: ["TypeScript", "Go"],
+          ogpImageUrl: null,
+        }),
+      },
+    );
+    expect(tenRowsFake.getAttachedTagsWithSource()).toHaveLength(10);
+
+    // ケース2: 既存 DB に大文字・小文字違いを含む 9 行がある場合は自動タグを最大 1 件だけ追加して 10 行に収める
+    const nineRowsFake = createMinimalWriteFakeDb({
+      url: "https://github.com/logeek/old-nine-tags",
+      tags: [
+        { name: "React", source: "manual" },
+        { name: "react", source: "manual" },
+        { name: "Tag3", source: "manual" },
+        { name: "Tag4", source: "manual" },
+        { name: "Tag5", source: "manual" },
+        { name: "Tag6", source: "manual" },
+        { name: "Tag7", source: "manual" },
+        { name: "Tag8", source: "manual" },
+        { name: "Tag9", source: "manual" },
+      ],
+    });
+
+    await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://github.com/logeek/new-nine-tags",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      nineRowsFake.db,
+      {
+        extractMetadata: vi.fn().mockResolvedValue({
+          tags: ["TypeScript", "Go"],
+          ogpImageUrl: null,
+        }),
+      },
+    );
+    const attached = nineRowsFake.getAttachedTagsWithSource();
+    expect(attached).toHaveLength(10);
+    expect(attached.filter((item) => item.source === "auto")).toEqual([
+      { name: "TypeScript", source: "auto" },
+    ]);
+  });
+
+  it("同じ GitHub URL を PATCH で再設定して言語構成が変わった場合、旧自動タグを差し替えて5件以内を保つ", async () => {
+    const fake = createMinimalWriteFakeDb({
+      url: "https://github.com/logeek/polyglot-repo",
+      tags: [{ name: "Rust", source: "auto" }],
+    });
+
+    const updated = await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://github.com/logeek/polyglot-repo",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: vi.fn().mockResolvedValue({
+          tags: ["Go", "Python", "Nim", "Ruby", "C"],
+          ogpImageUrl: null,
+        }),
+      },
+    );
+
+    expect(updated.tags).toEqual(["Go", "Python", "Nim", "Ruby", "C"]);
+    expect(fake.getAttachedTagsWithSource()).toEqual([
+      { name: "Go", source: "auto" },
+      { name: "Python", source: "auto" },
+      { name: "Nim", source: "auto" },
+      { name: "Ruby", source: "auto" },
+      { name: "C", source: "auto" },
+    ]);
+  });
+
+  it("同じ GitHub URL を PATCH で再設定し正常に言語0件を取得した場合は旧自動タグを削除し、通信失敗時は維持する", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    // ケース1: 正常取得で言語0件（例: GitHub API 200 OK で {} 返却）の場合は手動タグのみ残し旧自動タグを削除する
+    const emptySuccessFake = createMinimalWriteFakeDb({
+      url: "https://github.com/logeek/now-empty-repo",
+      tags: [
+        { name: "Manual", source: "manual" },
+        { name: "Rust", source: "auto" },
+      ],
+    });
+    const fetchEmptyOk = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response("{}", {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    const cleared = await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://github.com/logeek/now-empty-repo",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      emptySuccessFake.db,
+      {
+        extractMetadata: (url) => extractMetadataFromUrl(url, { fetchFn: fetchEmptyOk }),
+      },
+    );
+    expect(cleared.tags).toEqual(["Manual"]);
+    expect(emptySuccessFake.getAttachedTagsWithSource()).toEqual([
+      { name: "Manual", source: "manual" },
+    ]);
+
+    // ケース2: GitHub API 通信失敗時は既存の自動タグを維持する
+    const failureFake = createMinimalWriteFakeDb({
+      url: "https://github.com/logeek/failing-repo",
+      tags: [
+        { name: "Manual", source: "manual" },
+        { name: "Rust", source: "auto" },
+      ],
+    });
+    const fetchFailed = vi.fn<typeof fetch>().mockRejectedValue(new Error("network error"));
+
+    const preserved = await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://github.com/logeek/failing-repo",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      failureFake.db,
+      {
+        extractMetadata: (url) => extractMetadataFromUrl(url, { fetchFn: fetchFailed }),
+      },
+    );
+    expect(preserved.tags).toEqual(["Manual", "Rust"]);
+    expect(failureFake.getAttachedTagsWithSource()).toEqual([
+      { name: "Manual", source: "manual" },
+      { name: "Rust", source: "auto" },
+    ]);
   });
 
   it("createPost で本体・手動タグを先に確定するため、外部抽出で例外が起きても作品は保存される", async () => {

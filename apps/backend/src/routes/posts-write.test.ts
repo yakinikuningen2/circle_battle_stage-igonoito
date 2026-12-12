@@ -273,7 +273,10 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
                   );
                   return postTagStore
                     .filter((row) => row.postId === targetId)
-                    .map((row) => ({ name: tagNameById.get(row.tagId) ?? "" }))
+                    .map((row) => ({
+                      name: tagNameById.get(row.tagId) ?? "",
+                      source: row.source ?? "manual",
+                    }))
                     .filter((row) => row.name.length > 0)
                     .sort((a, b) => a.name.localeCompare(b.name));
                 },

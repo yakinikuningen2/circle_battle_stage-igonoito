@@ -102,14 +102,17 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
     } else {
       const runWithDb = deps.resolveDbRunner ? deps.resolveDbRunner(c.env) : runWithNodeDb;
       // 404 / 403 所有者検証と本文更新・旧自動タグ除去を先に確定してから外部取得を行う
-      const { post: committed, tagVersion } = await runWithDb((db) =>
-        commitPostUpdatePhase1(id, input, db),
-      );
+      const {
+        post: committed,
+        tagVersion,
+        urlChanged,
+      } = await runWithDb((db) => commitPostUpdatePhase1(id, input, db));
       updated =
         input.url !== undefined
           ? await enrichPostMetadataBestEffort(committed, runWithDb, {
               extractMetadata: deps.extractMetadata,
               expectedTagVersion: tagVersion,
+              allowClearAutoTags: !urlChanged && committed.tags.length > 0,
             })
           : committed;
     }
