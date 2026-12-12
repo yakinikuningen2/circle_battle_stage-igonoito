@@ -23,3 +23,12 @@ export {
   type PostsListResponse,
   type UpdatePostInput,
 } from "./post-schema";
+export {
+  GRAPH_LATEST_POST_LIMIT,
+  GRAPH_RANDOM_POST_LIMIT,
+  GRAPH_TOTAL_POST_LIMIT,
+  graphPostSchema,
+  graphResponseSchema,
+  type GraphPost,
+  type GraphResponse,
+} from "./graph-schema";

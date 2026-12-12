@@ -4,7 +4,10 @@ import { workerRuntimeEnvReader } from "./types/bindings";
 
 export interface WorkerAppOptions {
   hyperdrive?: HyperdriveDbOptions;
-  deps?: Pick<AppDependencies, "postReadService" | "postsWrite" | "resolveDbRunner">;
+  deps?: Pick<
+    AppDependencies,
+    "postReadService" | "graphService" | "postsWrite" | "resolveDbRunner"
+  >;
 }
 
 /**

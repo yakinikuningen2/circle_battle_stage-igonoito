@@ -3,8 +3,10 @@ import type { DbRunner } from "./db/client";
 import { createCorsMiddleware } from "./middleware/cors";
 import { handleError, handleNotFound } from "./middleware/error-handler";
 import { healthRoutes } from "./routes/health";
+import { createGraphRoutes } from "./routes/graph";
 import { createPostsReadRoutes } from "./routes/posts-read";
 import { createPostsWriteRoutes, type PostsWriteRouteDeps } from "./routes/posts-write";
+import type { GraphService } from "./services/graph-service";
 import type { PostReadService } from "./services/post-read-service";
 import {
   nodeRuntimeEnvReader,
@@ -15,6 +17,7 @@ import {
 
 export interface AppDependencies {
   postReadService?: PostReadService;
+  graphService?: GraphService;
   postsWrite?: PostsWriteRouteDeps;
   resolveDbRunner?: (env: BackendBindings | undefined) => DbRunner;
   envReader?: RuntimeEnvReader;
@@ -43,6 +46,13 @@ export const createApp = (deps?: AppDependencies): Hono<BackendAppEnv> => {
       ...deps?.postsWrite,
       resolveDbRunner: deps?.postsWrite?.resolveDbRunner ?? deps?.resolveDbRunner,
       envReader: deps?.postsWrite?.envReader ?? envReader,
+    }),
+  );
+  app.route(
+    "/api/graph",
+    createGraphRoutes({
+      graphService: deps?.graphService,
+      resolveDbRunner: deps?.resolveDbRunner,
     }),
   );
 
