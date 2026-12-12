@@ -6,6 +6,7 @@
 - マイグレーション SQL:
   - [`apps/backend/drizzle/0000_sad_joystick.sql`](../../apps/backend/drizzle/0000_sad_joystick.sql)
   - [`apps/backend/drizzle/0001_add_post_idempotency_keys.sql`](../../apps/backend/drizzle/0001_add_post_idempotency_keys.sql)
+  - [`apps/backend/drizzle/0002_add_post_tags_source.sql`](../../apps/backend/drizzle/0002_add_post_tags_source.sql)
 
 ---
 
@@ -36,6 +37,7 @@ erDiagram
   post_tags {
     uuid post_id PK,FK "NOT NULL, FK -> posts.id (ON DELETE CASCADE)"
     uuid tag_id PK,FK "NOT NULL, FK -> tags.id (ON DELETE CASCADE)"
+    varchar(16) source "NOT NULL, DEFAULT 'manual' (CHECK: 'manual' | 'auto')"
   }
 
   post_idempotency_keys {
@@ -100,6 +102,7 @@ erDiagram
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `post_id` | `uuid` | NOT NULL | なし | 複合 `PRIMARY KEY`, `FK -> posts(id) ON DELETE CASCADE` | 作品 ID |
 | `tag_id` | `uuid` | NOT NULL | なし | 複合 `PRIMARY KEY`, `FK -> tags(id) ON DELETE CASCADE` | タグ ID |
+| `source` | `varchar(16)` | NOT NULL | `'manual'` | `CHECK (source IN ('manual', 'auto'))` | タグ付与元区分（`'manual'` 手動 / `'auto'` URL自動抽出） |
 
 ### 3.4 `public.post_idempotency_keys`（登録 API 冪等性管理）
 
@@ -129,6 +132,7 @@ erDiagram
 | 制約名 | 対象テーブル | 条件式 | 意図 |
 | :--- | :--- | :--- | :--- |
 | `post_idempotency_keys_post_id_payload_check` | `post_idempotency_keys` | `"post_id" IS NULL OR ("response_payload" IS NOT NULL AND jsonb_typeof("response_payload") = 'object')` | `post_id` 存在時に SQL `NULL`・JSONB `'null'::jsonb`・非オブジェクト（配列／スカラー）の保存を物理拒否しつつ、予約時（`NULL`/`NULL`）・完了時（UUID/JSON オブジェクト）・削除後（`NULL`/JSON オブジェクト）の 3 状態を許可 |
+| `post_tags_source_check` | `post_tags` | `"source" IN ('manual', 'auto')` | タグ付与元区分が `'manual'` または `'auto'` であることを保証し、URL 変更時に旧自動抽出タグのみを安全に差し替える |
 
 ### 4.3 主キー・一意制約・インデックス
 

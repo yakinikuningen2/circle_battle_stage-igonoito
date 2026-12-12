@@ -6,14 +6,22 @@ import {
   type UpdatePostInput,
 } from "@logeek/shared";
 import { and, asc, eq, inArray } from "drizzle-orm";
-import { getDb, type Database } from "../db/client";
-import { postIdempotencyKeys, postTags, posts, tags } from "../db/schema";
+import { getDb, type Database, type DbRunner } from "../db/client";
+import { postIdempotencyKeys, postTags, posts, tags, type PostTagSource } from "../db/schema";
 import { AppError } from "../errors/app-error";
 import {
   computeCreatePostRequestHash,
   IDEMPOTENCY_KEY_TTL_MS,
   validateIdempotencyKey,
 } from "../utils/idempotency";
+import {
+  extractMetadataSafely,
+  MAX_POST_TAGS,
+  mergePostTags,
+  parseGitHubRepositoryUrl,
+  type ExtractedMetadata,
+  type ExtractMetadataFn,
+} from "./metadata-extractor";
 
 export interface CreatePostResult {
   post: PostResponse;
@@ -23,6 +31,21 @@ export interface CreatePostResult {
 export interface CreatePostOptions {
   idempotencyKey?: string;
   now?: () => Date;
+  extractMetadata?: ExtractMetadataFn;
+}
+
+export interface UpdatePostOptions {
+  extractMetadata?: ExtractMetadataFn;
+}
+
+export interface ApplyExtractedMetadataOptions {
+  idempotencyKey?: string;
+  preferredTagOrder?: readonly string[];
+}
+
+export interface EnrichPostMetadataOptions {
+  extractMetadata?: ExtractMetadataFn;
+  idempotencyKey?: string;
 }
 
 export type CreatePostFn = (input: CreatePostInput) => Promise<PostResponse>;
@@ -39,6 +62,7 @@ const attachTagsToPost = async (
   tx: Transaction,
   postId: string,
   uniqueTags: string[],
+  source: PostTagSource = "manual",
 ): Promise<void> => {
   if (uniqueTags.length === 0) {
     return;
@@ -60,10 +84,8 @@ const attachTagsToPost = async (
     if (!tagId) {
       throw new Error("Failed to resolve inserted tag");
     }
-    return {
-      postId,
-      tagId,
-    };
+    // manual 時は DB デフォルト（'manual'）を使用し、auto 時のみ明示指定する
+    return source === "manual" ? { postId, tagId } : { postId, tagId, source };
   });
 
   await tx.insert(postTags).values(postTagValues).onConflictDoNothing();
@@ -81,11 +103,36 @@ const toPostResponse = (post: typeof posts.$inferSelect, tagNames: string[]): Po
   updatedAt: post.updatedAt.toISOString(),
 });
 
-const insertPostAndTagsInTx = async (
+const orderExistingTags = (
+  dbTagNames: readonly string[],
+  preferredOrder?: readonly string[],
+): string[] => {
+  if (!preferredOrder || preferredOrder.length === 0) {
+    return [...dbTagNames];
+  }
+
+  const remaining = new Set(dbTagNames);
+  const ordered: string[] = [];
+  for (const name of preferredOrder) {
+    if (remaining.has(name)) {
+      ordered.push(name);
+      remaining.delete(name);
+    }
+  }
+  for (const name of dbTagNames) {
+    if (remaining.has(name)) {
+      ordered.push(name);
+      remaining.delete(name);
+    }
+  }
+  return ordered;
+};
+
+const insertPostAndManualTagsInTx = async (
   tx: Transaction,
   input: CreatePostInput,
 ): Promise<PostResponse> => {
-  const uniqueTags = Array.from(new Set(input.tags));
+  const uniqueManualTags = Array.from(new Set(input.tags));
 
   const [createdPost] = await tx
     .insert(posts)
@@ -94,6 +141,7 @@ const insertPostAndTagsInTx = async (
       url: input.url,
       comment: input.comment,
       status: input.status,
+      ogpImageUrl: null,
       authorDiscordId: input.authorDiscordId,
     })
     .returning();
@@ -102,38 +150,27 @@ const insertPostAndTagsInTx = async (
     throw new Error("Failed to insert post");
   }
 
-  await attachTagsToPost(tx, createdPost.id, uniqueTags);
+  await attachTagsToPost(tx, createdPost.id, uniqueManualTags, "manual");
 
-  return postResponseSchema.parse(toPostResponse(createdPost, uniqueTags));
-};
-
-export const createPost = async (
-  input: CreatePostInput,
-  db: Database = getDb(),
-): Promise<PostResponse> => {
-  return db.transaction((tx) => insertPostAndTagsInTx(tx, input));
+  return postResponseSchema.parse(toPostResponse(createdPost, uniqueManualTags));
 };
 
 /**
- * 冪等性キー（Idempotency-Key）付きの作品登録を単一トランザクションで原子的に実行する。
- *
- * - キー未指定時は既存の createPost と同一経路で新規登録する（Node.js Bot 後方互換）。
- * - 同一キーの競合制御は PostgreSQL の READ COMMITTED 分離レベルを前提とする：
- *   先行トランザクションが COMMIT / ROLLBACK するまで INSERT ... ON CONFLICT DO NOTHING が待機し、
- *   先行 COMMIT 後に 0 行返却となった直後の SELECT が最新スナップショットで確定済み行を参照できる。
- * - 保持期限は 24 時間とするが定期パージは実装せず、手動／週次パージ（#49）後の重複排除は保証しない。
+ * 作品本体・手動タグ・冪等性キーを単一トランザクションで先に確定させる（Phase 1）。
+ * 外部 URL 解析や Hyperdrive 接続の長期間占有を防ぐため、外部通信はこの処理の完了後に分離して行う。
  */
-export const createPostWithIdempotency = async (
+export const commitPostCreation = async (
   input: CreatePostInput,
   db: Database = getDb(),
-  options: CreatePostOptions = {},
+  options: Pick<CreatePostOptions, "idempotencyKey" | "now"> = {},
 ): Promise<CreatePostResult> => {
   if (options.idempotencyKey === undefined) {
-    const post = await createPost(input, db);
+    const post = await db.transaction((tx) => insertPostAndManualTagsInTx(tx, input));
     return { post, replayed: false };
   }
 
   const key = validateIdempotencyKey(options.idempotencyKey);
+  // requestHash は自動抽出タグの影響を受けないよう元の入力から算出する
   const requestHash = computeCreatePostRequestHash(input);
   const now = options.now ? options.now() : new Date();
   const expiresAt = new Date(now.getTime() + IDEMPOTENCY_KEY_TTL_MS);
@@ -201,7 +238,7 @@ export const createPostWithIdempotency = async (
         throw new Error("Unexpected idempotency key reservation count");
       }
 
-      const post = await insertPostAndTagsInTx(tx, input);
+      const post = await insertPostAndManualTagsInTx(tx, input);
 
       // CHECK 制約（post_idempotency_keys_post_id_payload_check）と整合させるため、
       // post_id と Zod 検証済み response_payload を同一 UPDATE で設定する
@@ -224,7 +261,10 @@ export const createPostWithIdempotency = async (
   );
 };
 
-export const updatePost = async (
+/**
+ * 作品更新（404 / 403 所有者検証・本文更新・URL 変更時の旧自動タグ除去）をトランザクションで確定させる（Phase 1）。
+ */
+export const commitPostUpdate = async (
   id: string,
   input: UpdatePostInput,
   db: Database = getDb(),
@@ -249,6 +289,8 @@ export const updatePost = async (
       });
     }
 
+    const urlChanged = input.url !== undefined && input.url !== existingPost.url;
+
     const updateValues: Partial<typeof posts.$inferInsert> = {
       updatedAt: new Date(),
     };
@@ -257,6 +299,9 @@ export const updatePost = async (
     }
     if (input.url !== undefined) {
       updateValues.url = input.url;
+      if (urlChanged) {
+        updateValues.ogpImageUrl = null;
+      }
     }
     if (input.comment !== undefined) {
       updateValues.comment = input.comment;
@@ -281,11 +326,15 @@ export const updatePost = async (
 
     let responseTags: string[];
     if (input.tags !== undefined) {
-      const uniqueTags = Array.from(new Set(input.tags)).sort((a, b) => a.localeCompare(b));
+      const uniqueManualTags = Array.from(new Set(input.tags)).sort((a, b) => a.localeCompare(b));
       await tx.delete(postTags).where(eq(postTags.postId, id));
-      await attachTagsToPost(tx, id, uniqueTags);
-      responseTags = uniqueTags;
+      await attachTagsToPost(tx, id, uniqueManualTags, "manual");
+      responseTags = uniqueManualTags;
     } else {
+      if (urlChanged) {
+        // URL 変更時は手動タグを残し、旧 URL 由来の自動抽出タグ（source='auto'）のみ先に削除する
+        await tx.delete(postTags).where(and(eq(postTags.postId, id), eq(postTags.source, "auto")));
+      }
       const existingTags = await tx
         .select({ name: tags.name })
         .from(postTags)
@@ -295,7 +344,173 @@ export const updatePost = async (
       responseTags = existingTags.map((row) => row.name);
     }
 
-    return toPostResponse(updatedPost, responseTags);
+    return postResponseSchema.parse(toPostResponse(updatedPost, responseTags));
+  });
+};
+
+/**
+ * 確定済み作品へ外部抽出済みメタデータ（auto タグ等）を後から反映する（Phase 3）。
+ * 反映前に作品が削除されていた場合は null を返して安全にスキップする。
+ */
+export const applyExtractedMetadataToPost = async (
+  postId: string,
+  extracted: ExtractedMetadata,
+  db: Database = getDb(),
+  options: ApplyExtractedMetadataOptions = {},
+): Promise<PostResponse | null> => {
+  if (extracted.tags.length === 0 && extracted.ogpImageUrl === null) {
+    return null;
+  }
+
+  return db.transaction(async (tx) => {
+    const [targetPost] = await tx.select().from(posts).where(eq(posts.id, postId)).for("update");
+    if (!targetPost) {
+      return null;
+    }
+
+    const existingTagRows = await tx
+      .select({ name: tags.name })
+      .from(postTags)
+      .innerJoin(tags, eq(postTags.tagId, tags.id))
+      .where(eq(postTags.postId, postId))
+      .orderBy(asc(tags.name));
+
+    const existingNames = orderExistingTags(
+      existingTagRows.map((row) => row.name),
+      options.preferredTagOrder,
+    );
+    const mergedTags = mergePostTags(existingNames, extracted.tags, MAX_POST_TAGS);
+    const existingLower = new Set(existingNames.map((name) => name.toLowerCase()));
+    const newAutoTags = mergedTags.filter((name) => !existingLower.has(name.toLowerCase()));
+
+    if (newAutoTags.length > 0) {
+      await attachTagsToPost(tx, postId, newAutoTags, "auto");
+    }
+
+    let latestPost = targetPost;
+    if (extracted.ogpImageUrl !== null && extracted.ogpImageUrl !== targetPost.ogpImageUrl) {
+      const [updated] = await tx
+        .update(posts)
+        .set({ ogpImageUrl: extracted.ogpImageUrl })
+        .where(eq(posts.id, postId))
+        .returning();
+      if (updated) {
+        latestPost = updated;
+      }
+    }
+
+    const enriched = postResponseSchema.parse(toPostResponse(latestPost, mergedTags));
+
+    if (
+      options.idempotencyKey !== undefined &&
+      (newAutoTags.length > 0 || extracted.ogpImageUrl !== null)
+    ) {
+      const key = validateIdempotencyKey(options.idempotencyKey);
+      await tx
+        .update(postIdempotencyKeys)
+        .set({ responsePayload: enriched })
+        .where(and(eq(postIdempotencyKeys.key, key), eq(postIdempotencyKeys.postId, postId)))
+        .returning({ key: postIdempotencyKeys.key });
+    }
+
+    return enriched;
+  });
+};
+
+/**
+ * 確定済み作品に対し、DB 接続・トランザクションを閉じた状態で外部メタデータを取得し、
+ * best-effort で短い再接続トランザクションへ反映する（Phase 2 + Phase 3）。
+ */
+export const enrichPostMetadataBestEffort = async (
+  post: PostResponse,
+  runWithDb: DbRunner,
+  options: EnrichPostMetadataOptions = {},
+): Promise<PostResponse> => {
+  if (options.extractMetadata === undefined && parseGitHubRepositoryUrl(post.url) === null) {
+    return post;
+  }
+
+  let extracted: ExtractedMetadata;
+  try {
+    extracted = await (options.extractMetadata ?? extractMetadataSafely)(post.url);
+  } catch (error: unknown) {
+    console.warn("Metadata extraction failed after post commit", {
+      name: error instanceof Error ? error.name : "UnknownError",
+    });
+    return post;
+  }
+
+  if (extracted.tags.length === 0 && extracted.ogpImageUrl === null) {
+    return post;
+  }
+
+  try {
+    const enriched = await runWithDb((db) =>
+      applyExtractedMetadataToPost(post.id, extracted, db, {
+        idempotencyKey: options.idempotencyKey,
+        preferredTagOrder: post.tags,
+      }),
+    );
+    return enriched ?? post;
+  } catch (error: unknown) {
+    console.warn("Failed to persist extracted metadata after post commit", {
+      name: error instanceof Error ? error.name : "UnknownError",
+    });
+    return post;
+  }
+};
+
+export const createPost = async (
+  input: CreatePostInput,
+  db: Database = getDb(),
+  options: { extractMetadata?: ExtractMetadataFn } = {},
+): Promise<PostResponse> => {
+  const committed = await commitPostCreation(input, db);
+  return enrichPostMetadataBestEffort(committed.post, (fn) => fn(db), {
+    extractMetadata: options.extractMetadata,
+  });
+};
+
+/**
+ * 冪等性キー（Idempotency-Key）付きの作品登録を単一トランザクションで原子的に実行する。
+ *
+ * - キー未指定時は既存の createPost と同一経路で新規登録する（Node.js Bot 後方互換）。
+ * - 同一キーの競合制御は PostgreSQL の READ COMMITTED 分離レベルを前提とする：
+ *   先行トランザクションが COMMIT / ROLLBACK するまで INSERT ... ON CONFLICT DO NOTHING が待機し、
+ *   先行 COMMIT 後に 0 行返却となった直後の SELECT が最新スナップショットで確定済み行を参照できる。
+ * - リプレイ時は外部メタデータ取得を実行せず保存済み応答をそのまま返す。
+ * - 保持期限は 24 時間とするが定期パージは実装せず、手動／週次パージ（#49）後の重複排除は保証しない。
+ */
+export const createPostWithIdempotency = async (
+  input: CreatePostInput,
+  db: Database = getDb(),
+  options: CreatePostOptions = {},
+): Promise<CreatePostResult> => {
+  const committed = await commitPostCreation(input, db, options);
+  if (committed.replayed) {
+    return committed;
+  }
+
+  const post = await enrichPostMetadataBestEffort(committed.post, (fn) => fn(db), {
+    extractMetadata: options.extractMetadata,
+    idempotencyKey: options.idempotencyKey,
+  });
+  return { post, replayed: false };
+};
+
+export const updatePost = async (
+  id: string,
+  input: UpdatePostInput,
+  db: Database = getDb(),
+  options: UpdatePostOptions = {},
+): Promise<PostResponse> => {
+  const committed = await commitPostUpdate(id, input, db);
+  if (input.url === undefined) {
+    return committed;
+  }
+
+  return enrichPostMetadataBestEffort(committed, (fn) => fn(db), {
+    extractMetadata: options.extractMetadata,
   });
 };
 

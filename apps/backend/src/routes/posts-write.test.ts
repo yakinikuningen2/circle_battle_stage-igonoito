@@ -36,23 +36,25 @@ interface FakePostRecord {
 interface FakeDbOptions {
   existingPosts?: FakePostRecord[];
   existingTags?: Array<{ id: string; name: string }>;
-  existingPostTags?: Array<{ postId: string; tagId: string }>;
+  existingPostTags?: Array<{ postId: string; tagId: string; source?: "manual" | "auto" }>;
   failOnPostTagsInsert?: boolean;
 }
 
 const createFakeDb = (options: FakeDbOptions = {}) => {
   const insertedPosts: Array<Record<string, unknown>> = [];
   const insertedTagBatches: Array<Array<{ name: string }>> = [];
-  const insertedPostTagBatches: Array<Array<{ postId: string; tagId: string }>> = [];
+  const insertedPostTagBatches: Array<
+    Array<{ postId: string; tagId: string; source?: "manual" | "auto" }>
+  > = [];
   const postStore = new Map<string, FakePostRecord>(
     (options.existingPosts ?? []).map((post) => [post.id, { ...post }]),
   );
   const tagStore = new Map<string, string>(
     (options.existingTags ?? []).map((tag) => [tag.name, tag.id]),
   );
-  let postTagStore: Array<{ postId: string; tagId: string }> = [
-    ...(options.existingPostTags ?? []),
-  ];
+  let postTagStore: Array<{ postId: string; tagId: string; source?: "manual" | "auto" }> = (
+    options.existingPostTags ?? []
+  ).map((row) => ({ ...row }));
   const generatedTagIds = [SAMPLE_TAG_TS_ID, SAMPLE_TAG_HONO_ID].filter(
     (id) => !Array.from(tagStore.values()).includes(id),
   );
@@ -209,7 +211,16 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
         if (table === postTags) {
           return (async () => {
             if (targetId) {
-              postTagStore = postTagStore.filter((row) => row.postId !== targetId);
+              const targetSource = expectedAuthorId;
+              postTagStore = postTagStore.filter((row) => {
+                if (row.postId !== targetId) {
+                  return true;
+                }
+                if (targetSource !== undefined) {
+                  return (row.source ?? "manual") !== targetSource;
+                }
+                return false;
+              });
             }
           })();
         }
@@ -1048,5 +1059,152 @@ describe("DELETE /api/posts/:id", () => {
       body: JSON.stringify({ authorDiscordId: OWNER_ID }),
     });
     expect(badAuthRes.status).toBe(403);
+  });
+});
+
+describe("メタデータ抽出の接続分離・冪等性スキップ・403/404 スキップ", () => {
+  const originalSecret = process.env.INTERNAL_API_SECRET;
+  const OWNER_ID = "123456789012345678";
+  const OTHER_USER_ID = "999999999999999999";
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (originalSecret === undefined) {
+      delete process.env.INTERNAL_API_SECRET;
+    } else {
+      process.env.INTERNAL_API_SECRET = originalSecret;
+    }
+  });
+
+  it("POST / で DB 接続を閉じた後に GitHub 抽出を実行し、抽出失敗時も 201 で作品が残る", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const fake = createFakeDb();
+    let activeDbConnections = 0;
+    const connectionEvents: string[] = [];
+
+    const testApp = createTestApp({
+      internalApiSecret: TEST_SECRET,
+      resolveDbRunner: () => async (operation) => {
+        activeDbConnections += 1;
+        connectionEvents.push("db:open");
+        try {
+          return await operation(fake.db);
+        } finally {
+          activeDbConnections -= 1;
+          connectionEvents.push("db:close");
+        }
+      },
+      extractMetadata: vi.fn(async () => {
+        expect(activeDbConnections).toBe(0);
+        connectionEvents.push("extract");
+        throw new Error("unexpected worker error during GitHub fetch");
+      }),
+    });
+
+    const res = await testApp.request("/api/posts", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        title: "接続分離作品",
+        url: "https://github.com/logeek/gallery",
+        comment: "DB 接続閉鎖テスト",
+        status: "published",
+        tags: ["Manual"],
+        authorDiscordId: OWNER_ID,
+      }),
+    });
+
+    expect(res.status).toBe(201);
+    const body = postResponseSchema.parse(await res.json());
+    expect(body.tags).toEqual(["Manual"]);
+    expect(fake.postStore.has(SAMPLE_POST_ID)).toBe(true);
+    expect(connectionEvents).toEqual(["db:open", "db:close", "extract"]);
+  });
+
+  it("PATCH / で 404 / 403 の場合は外部メタデータ抽出を実行せず、URL 変更時のみ旧自動タグを入れ替える", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const rustTagId = "55555555-5555-4555-8555-555555555555";
+    const fake = createFakeDb({
+      existingPosts: [
+        {
+          id: SAMPLE_POST_ID,
+          title: "Rust Tool",
+          url: "https://github.com/logeek/rust-tool",
+          comment: "",
+          status: "published",
+          ogpImageUrl: null,
+          authorDiscordId: OWNER_ID,
+          createdAt: new Date("2026-04-01T12:00:00.000Z"),
+          updatedAt: new Date("2026-04-01T12:00:00.000Z"),
+        },
+      ],
+      existingTags: [
+        { id: SAMPLE_TAG_TS_ID, name: "Manual" },
+        { id: rustTagId, name: "Rust" },
+      ],
+      existingPostTags: [
+        { postId: SAMPLE_POST_ID, tagId: SAMPLE_TAG_TS_ID, source: "manual" },
+        { postId: SAMPLE_POST_ID, tagId: rustTagId, source: "auto" },
+      ],
+    });
+    const extractMetadata = vi.fn().mockResolvedValue({ tags: ["Go"], ogpImageUrl: null });
+
+    const testApp = createTestApp({
+      internalApiSecret: TEST_SECRET,
+      resolveDbRunner: () => async (operation) => operation(fake.db),
+      extractMetadata,
+    });
+
+    const notFoundRes = await testApp.request("/api/posts/99999999-9999-4999-8999-999999999999", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        url: "https://github.com/logeek/go-tool",
+        authorDiscordId: OWNER_ID,
+      }),
+    });
+    expect(notFoundRes.status).toBe(404);
+    expect(extractMetadata).not.toHaveBeenCalled();
+
+    const forbiddenRes = await testApp.request(`/api/posts/${SAMPLE_POST_ID}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        url: "https://github.com/logeek/go-tool",
+        authorDiscordId: OTHER_USER_ID,
+      }),
+    });
+    expect(forbiddenRes.status).toBe(403);
+    expect(extractMetadata).not.toHaveBeenCalled();
+
+    const okRes = await testApp.request(`/api/posts/${SAMPLE_POST_ID}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        url: "https://github.com/logeek/go-tool",
+        authorDiscordId: OWNER_ID,
+      }),
+    });
+    expect(okRes.status).toBe(200);
+    const updated = postResponseSchema.parse(await okRes.json());
+    expect(updated.tags).toEqual(["Manual", "Go"]);
+    expect(extractMetadata).toHaveBeenCalledTimes(1);
+    expect(fake.postTagStore.some((row) => row.tagId === rustTagId)).toBe(false);
+    expect(fake.postTagStore).toEqual([
+      { postId: SAMPLE_POST_ID, tagId: SAMPLE_TAG_TS_ID, source: "manual" },
+      expect.objectContaining({ postId: SAMPLE_POST_ID, source: "auto" }),
+    ]);
   });
 });

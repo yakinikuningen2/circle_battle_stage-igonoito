@@ -40,6 +40,9 @@ export const tags = pgTable("tags", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const POST_TAG_SOURCES = ["manual", "auto"] as const;
+export type PostTagSource = (typeof POST_TAG_SOURCES)[number];
+
 export const postTags = pgTable(
   "post_tags",
   {
@@ -49,10 +52,12 @@ export const postTags = pgTable(
     tagId: uuid("tag_id")
       .notNull()
       .references(() => tags.id, { onDelete: "cascade" }),
+    source: varchar("source", { length: 16 }).$type<PostTagSource>().notNull().default("manual"),
   },
   (table) => [
     primaryKey({ columns: [table.postId, table.tagId] }),
     index("post_tags_tag_id_idx").on(table.tagId),
+    check("post_tags_source_check", sql`${table.source} IN ('manual', 'auto')`),
   ],
 );
 
