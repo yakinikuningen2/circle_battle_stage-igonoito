@@ -1,9 +1,14 @@
-import { apiErrorResponseSchema, postResponseSchema, type CreatePostInput } from "@logeek/shared";
+import {
+  apiErrorResponseSchema,
+  postResponseSchema,
+  type CreatePostInput,
+  type PostDiffEvent,
+} from "@logeek/shared";
 import { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app";
 import type { Database } from "../db/client";
-import { postTags, posts, tags } from "../db/schema";
+import { postIdempotencyKeys, postTags, posts, tags } from "../db/schema";
 import { handleError, handleNotFound } from "../middleware/error-handler";
 import { createPost, deletePost, updatePost } from "../services/post-write-service";
 import { createPostsWriteRoutes, type PostsWriteRouteDeps } from "./posts-write";
@@ -62,6 +67,15 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
   let tagSeq = 0;
   let transactionCalled = false;
   let forUpdateCalled = false;
+  const idempotencyStore = new Map<
+    string,
+    {
+      key: string;
+      requestHash: string;
+      postId: string | null;
+      responsePayload: unknown;
+    }
+  >();
 
   const createdAt = new Date("2026-04-01T12:00:00.000Z");
   const updatedAt = new Date("2026-04-01T12:00:00.000Z");
@@ -155,10 +169,52 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
           };
         }
 
+        if (table === postIdempotencyKeys) {
+          const row = values as { key: string; requestHash: string };
+          const exists = idempotencyStore.has(row.key);
+          if (!exists) {
+            idempotencyStore.set(row.key, {
+              key: row.key,
+              requestHash: row.requestHash,
+              postId: null,
+              responsePayload: null,
+            });
+          }
+          return {
+            onConflictDoNothing: () => ({
+              returning: async () => (exists ? [] : [{ key: row.key }]),
+            }),
+          };
+        }
+
         throw new Error("Unexpected table");
       },
     }),
     update: (table: unknown) => {
+      if (table === postIdempotencyKeys) {
+        return {
+          set: (values: Record<string, unknown>) => ({
+            where: (condition: unknown) => ({
+              returning: async () => {
+                const [targetKey] = extractStringParams(condition);
+                const entry = targetKey
+                  ? idempotencyStore.get(targetKey)
+                  : Array.from(idempotencyStore.values())[0];
+                if (!entry) {
+                  return [];
+                }
+                if (values.postId !== undefined) {
+                  entry.postId = values.postId as string;
+                }
+                if (values.responsePayload !== undefined) {
+                  entry.responsePayload = values.responsePayload;
+                }
+                return [{ key: entry.key }];
+              },
+            }),
+          }),
+        };
+      }
       if (table !== posts) {
         throw new Error("Unexpected update table");
       }
@@ -240,6 +296,15 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
               })),
           };
         }
+        if (table === postIdempotencyKeys) {
+          return {
+            where: async (condition: unknown) => {
+              const [targetKey] = extractStringParams(condition);
+              const entry = targetKey ? idempotencyStore.get(targetKey) : undefined;
+              return entry ? [entry] : [];
+            },
+          };
+        }
         if (table === posts) {
           return {
             where: (condition: unknown) => {
@@ -318,6 +383,7 @@ describe("POST /api/posts", () => {
   const originalSecret = process.env.INTERNAL_API_SECRET;
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     if (originalSecret === undefined) {
       delete process.env.INTERNAL_API_SECRET;
@@ -678,6 +744,7 @@ describe("PATCH /api/posts/:id", () => {
     });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     if (originalSecret === undefined) {
       delete process.env.INTERNAL_API_SECRET;
@@ -723,6 +790,30 @@ describe("PATCH /api/posts/:id", () => {
     });
     expect(body.updatedAt).not.toBe("2026-04-01T12:00:00.000Z");
     expect(fake.forUpdateCalled).toBe(true);
+  });
+
+  it("同一ミリ秒内の連続 PATCH でも updatedAt が一意かつ単調増加する", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-04-01T12:00:00.000Z"));
+
+    const fake = createSeededFakeDb();
+    const first = await updatePost(
+      SAMPLE_POST_ID,
+      { title: "1回目の更新", authorDiscordId: OWNER_ID },
+      fake.db,
+    );
+    const second = await updatePost(
+      SAMPLE_POST_ID,
+      { title: "2回目の更新", authorDiscordId: OWNER_ID },
+      fake.db,
+    );
+
+    expect(new Date(first.updatedAt).getTime()).toBeGreaterThan(
+      new Date("2026-04-01T12:00:00.000Z").getTime(),
+    );
+    expect(new Date(second.updatedAt).getTime()).toBeGreaterThan(
+      new Date(first.updatedAt).getTime(),
+    );
   });
 
   it("タグ配列を指定した場合は既存タグを差し替え（重複除去含む）、空配列で全解除できる", async () => {
@@ -943,6 +1034,7 @@ describe("DELETE /api/posts/:id", () => {
     });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     if (originalSecret === undefined) {
       delete process.env.INTERNAL_API_SECRET;
@@ -971,6 +1063,44 @@ describe("DELETE /api/posts/:id", () => {
     expect(await res.text()).toBe("");
     expect(fake.forUpdateCalled).toBe(true);
     expect(fake.postStore.has(SAMPLE_POST_ID)).toBe(false);
+    expect(fake.postTagStore).toEqual([]);
+  });
+
+  it("所有者が大文字 UUID で削除リクエストを送っても正規化して 204 で削除できる", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const hexPostId = "550e8400-e29b-41d4-a716-446655440001";
+    const fake = createFakeDb({
+      existingPosts: [
+        {
+          id: hexPostId,
+          title: "削除対象作品",
+          url: "https://example.com/delete-target",
+          comment: "",
+          status: "wip",
+          ogpImageUrl: null,
+          authorDiscordId: OWNER_ID,
+          createdAt: new Date("2026-04-01T12:00:00.000Z"),
+          updatedAt: new Date("2026-04-01T12:00:00.000Z"),
+        },
+      ],
+      existingTags: [{ id: SAMPLE_TAG_TS_ID, name: "TypeScript" }],
+      existingPostTags: [{ postId: hexPostId, tagId: SAMPLE_TAG_TS_ID }],
+    });
+    const testApp = createTestApp({
+      deletePost: (id, input) => deletePost(id, input, fake.db),
+    });
+
+    const res = await testApp.request(`/api/posts/${hexPostId.toUpperCase()}`, {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({ authorDiscordId: OWNER_ID }),
+    });
+
+    expect(res.status).toBe(204);
+    expect(fake.postStore.has(hexPostId)).toBe(false);
     expect(fake.postTagStore).toEqual([]);
   });
 
@@ -1273,5 +1403,71 @@ describe("メタデータ抽出の接続分離・冪等性スキップ・403/404
       { postId: SAMPLE_POST_ID, tagId: SAMPLE_TAG_TS_ID, source: "manual" },
       expect.objectContaining({ postId: SAMPLE_POST_ID, source: "auto" }),
     ]);
+  });
+
+  it("Idempotency-Key 付き POST / でも WebSocket には自動タグ反映後の post.created を配信し、再送時は重複配信しない", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const fake = createFakeDb();
+    const emittedEvents: PostDiffEvent[] = [];
+    const extractMetadata = vi.fn().mockResolvedValue({
+      tags: ["TypeScript", "Go"],
+      ogpImageUrl: null,
+    });
+
+    const testApp = createTestApp({
+      internalApiSecret: TEST_SECRET,
+      resolveDbRunner: () => async (operation) => operation(fake.db),
+      extractMetadata,
+      notifyPostEvent: (event) => {
+        emittedEvents.push(event);
+      },
+    });
+
+    const payload = {
+      title: "冪等性と自動タグ配信",
+      url: "https://github.com/logeek/realtime-tags",
+      comment: "初回は自動タグ反映後を配信",
+      status: "published",
+      tags: ["Manual"],
+      authorDiscordId: OWNER_ID,
+    };
+
+    const firstRes = await testApp.request("/api/posts", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+        "Idempotency-Key": "idem-ws-enrich-1",
+      },
+      body: JSON.stringify(payload),
+    });
+
+    expect(firstRes.status).toBe(201);
+    const firstBody = postResponseSchema.parse(await firstRes.json());
+    expect(firstBody.tags).toEqual(["Manual"]);
+    expect(emittedEvents).toHaveLength(1);
+    expect(emittedEvents[0]).toMatchObject({
+      type: "post.created",
+      post: {
+        id: SAMPLE_POST_ID,
+        tags: ["Manual", "TypeScript", "Go"],
+      },
+    });
+
+    const replayRes = await testApp.request("/api/posts", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+        "Idempotency-Key": "idem-ws-enrich-1",
+      },
+      body: JSON.stringify(payload),
+    });
+
+    expect(replayRes.status).toBe(201);
+    expect(replayRes.headers.get("Idempotency-Replayed")).toBe("true");
+    expect(postResponseSchema.parse(await replayRes.json())).toEqual(firstBody);
+    expect(emittedEvents).toHaveLength(1);
+    expect(extractMetadata).toHaveBeenCalledTimes(1);
   });
 });

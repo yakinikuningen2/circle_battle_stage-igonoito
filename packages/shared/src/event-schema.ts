@@ -1,0 +1,55 @@
+import { z } from "zod";
+import { postIdSchema, postResponseSchema } from "./post-schema";
+
+export const POST_EVENTS_WS_PATH = "/api/events";
+export const POST_EVENTS_WS_PING_MESSAGE = "ping";
+export const POST_EVENTS_WS_PONG_MESSAGE = "pong";
+
+export const POST_EVENT_TYPES = ["post.created", "post.updated", "post.deleted"] as const;
+
+export const postCreatedEventSchema = z.object({
+  type: z.literal("post.created"),
+  eventId: z.string().uuid(),
+  occurredAt: z.string().datetime(),
+  post: postResponseSchema,
+});
+
+export const postUpdatedEventSchema = z.object({
+  type: z.literal("post.updated"),
+  eventId: z.string().uuid(),
+  occurredAt: z.string().datetime(),
+  post: postResponseSchema,
+});
+
+export const postDeletedEventSchema = z.object({
+  type: z.literal("post.deleted"),
+  eventId: z.string().uuid(),
+  occurredAt: z.string().datetime(),
+  postId: postIdSchema,
+});
+
+export const postDiffEventSchema = z.discriminatedUnion("type", [
+  postCreatedEventSchema,
+  postUpdatedEventSchema,
+  postDeletedEventSchema,
+]);
+
+export const postStreamConnectedEventSchema = z.object({
+  type: z.literal("connected"),
+  eventId: z.string().uuid(),
+  occurredAt: z.string().datetime(),
+});
+
+export const postStreamServerMessageSchema = z.discriminatedUnion("type", [
+  postStreamConnectedEventSchema,
+  postCreatedEventSchema,
+  postUpdatedEventSchema,
+  postDeletedEventSchema,
+]);
+
+export type PostCreatedEvent = z.infer<typeof postCreatedEventSchema>;
+export type PostUpdatedEvent = z.infer<typeof postUpdatedEventSchema>;
+export type PostDeletedEvent = z.infer<typeof postDeletedEventSchema>;
+export type PostDiffEvent = z.infer<typeof postDiffEventSchema>;
+export type PostStreamConnectedEvent = z.infer<typeof postStreamConnectedEventSchema>;
+export type PostStreamServerMessage = z.infer<typeof postStreamServerMessageSchema>;
