@@ -867,6 +867,10 @@ aside h2 {
   flex-wrap: wrap;
   gap: 14px;
 }
+.detail-title h1 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .detail-status {
   padding: 4px 8px;
   border-radius: 3px;

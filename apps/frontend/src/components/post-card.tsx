@@ -51,7 +51,9 @@ export function PostCard({
                 {post.title}
               </button>
             ) : showDetail ? (
-              <Link href={`/posts/${post.id}`}>{post.title}</Link>
+              <Link href={`/posts/${post.id}`} prefetch={false}>
+                {post.title}
+              </Link>
             ) : (
               post.title
             )}
@@ -86,7 +88,11 @@ export function PostCard({
                 作品を見る ↗<span className="sr-only">（外部サイト・新しいタブで開く）</span>
               </a>
             )}
-            {showDetail && <Link href={`/posts/${post.id}`}>詳細を見る →</Link>}
+            {showDetail && (
+              <Link href={`/posts/${post.id}`} prefetch={false}>
+                詳細を見る →
+              </Link>
+            )}
           </div>
         </div>
       </Card>
