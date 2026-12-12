@@ -1,0 +1,132 @@
+import { z } from "zod";
+
+export const INTERACTION_TYPE = {
+  PING: 1,
+  APPLICATION_COMMAND: 2,
+  MODAL_SUBMIT: 5,
+} as const;
+
+export const APPLICATION_COMMAND_TYPE = { CHAT_INPUT: 1 } as const;
+
+export const INTERACTION_RESPONSE_TYPE = {
+  PONG: 1,
+  CHANNEL_MESSAGE_WITH_SOURCE: 4,
+  DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE: 5,
+  MODAL: 9,
+} as const;
+
+export const DISCORD_COMPONENT_TYPE = {
+  ACTION_ROW: 1,
+  STRING_SELECT: 3,
+  TEXT_INPUT: 4,
+  LABEL: 18,
+} as const;
+
+export const TEXT_INPUT_STYLE = {
+  SHORT: 1,
+  PARAGRAPH: 2,
+} as const;
+
+export const EPHEMERAL_FLAG = 64;
+
+const discordUserSchema = z.object({
+  id: z.string().min(1),
+});
+
+const discordMemberSchema = z.object({
+  user: discordUserSchema.optional(),
+  roles: z.array(z.string()).default([]),
+});
+
+const textInputSubmittedSchema = z.object({
+  type: z.literal(DISCORD_COMPONENT_TYPE.TEXT_INPUT),
+  custom_id: z.string(),
+  value: z.string().optional(),
+});
+
+const stringSelectSubmittedSchema = z.object({
+  type: z.literal(DISCORD_COMPONENT_TYPE.STRING_SELECT),
+  custom_id: z.string(),
+  values: z.array(z.string()).optional(),
+});
+
+const unknownInnerComponentSchema = z.object({
+  type: z.number(),
+  custom_id: z.string().optional(),
+});
+
+const innerModalComponentSchema = z.union([
+  textInputSubmittedSchema,
+  stringSelectSubmittedSchema,
+  unknownInnerComponentSchema,
+]);
+
+const labelSubmittedSchema = z.object({
+  type: z.literal(DISCORD_COMPONENT_TYPE.LABEL),
+  component: innerModalComponentSchema,
+});
+
+const actionRowSubmittedSchema = z.object({
+  type: z.literal(DISCORD_COMPONENT_TYPE.ACTION_ROW),
+  components: z.array(innerModalComponentSchema),
+});
+
+const unknownTopComponentSchema = z.object({
+  type: z.number(),
+});
+
+export const modalSubmittedComponentSchema = z.union([
+  labelSubmittedSchema,
+  actionRowSubmittedSchema,
+  unknownTopComponentSchema,
+]);
+
+export type ModalSubmittedComponent = z.infer<typeof modalSubmittedComponentSchema>;
+
+const baseInteractionSchema = z.object({
+  id: z.string().min(1),
+  application_id: z.string().min(1),
+  token: z.string().min(1),
+  guild_id: z.string().nullable().optional(),
+  channel_id: z.string().nullable().optional(),
+  member: discordMemberSchema.nullable().optional(),
+  user: discordUserSchema.nullable().optional(),
+});
+
+const pingInteractionSchema = z.object({
+  id: z.string().optional(),
+  type: z.literal(INTERACTION_TYPE.PING),
+});
+
+const applicationCommandInteractionSchema = baseInteractionSchema.extend({
+  type: z.literal(INTERACTION_TYPE.APPLICATION_COMMAND),
+  data: z.object({
+    type: z.number(),
+    name: z.string().min(1),
+  }),
+});
+
+const modalSubmitInteractionSchema = baseInteractionSchema.extend({
+  type: z.literal(INTERACTION_TYPE.MODAL_SUBMIT),
+  data: z.object({
+    custom_id: z.string().min(1),
+    components: z.array(modalSubmittedComponentSchema).default([]),
+  }),
+});
+
+const otherInteractionSchema = baseInteractionSchema.extend({
+  type: z.number(),
+});
+
+export const discordInteractionSchema = z.union([
+  pingInteractionSchema,
+  applicationCommandInteractionSchema,
+  modalSubmitInteractionSchema,
+  otherInteractionSchema,
+]);
+
+export type DiscordInteraction = z.infer<typeof discordInteractionSchema>;
+export type ApplicationCommandInteractionPayload = z.infer<
+  typeof applicationCommandInteractionSchema
+>;
+export type ModalSubmitInteractionPayload = z.infer<typeof modalSubmitInteractionSchema>;

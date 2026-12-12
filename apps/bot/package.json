@@ -8,15 +8,21 @@
     "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "dev:worker": "wrangler dev",
+    "build:worker": "wrangler deploy --dry-run",
+    "register:commands": "node scripts/register-commands.mjs"
   },
   "dependencies": {
     "@logeek/shared": "workspace:*",
-    "discord.js": "^14.18.0"
+    "discord.js": "^14.18.0",
+    "hono": "^4.7.1",
+    "zod": "^3.24.2"
   },
   "devDependencies": {
     "@types/node": "^22.13.0",
     "tsx": "^4.19.3",
-    "typescript": "^5.7.3"
+    "typescript": "^5.7.3",
+    "wrangler": "^4.172.1"
   }
 }
