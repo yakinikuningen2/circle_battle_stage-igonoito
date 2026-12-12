@@ -39,14 +39,10 @@ export function PostCard({
       }
     >
       <Card className="work-card">
-        {showDetail && (
-          <Link
-            href={`/posts/${post.id}`}
-            className="media-placeholder"
-            aria-label={`${post.title}の詳細を見る`}
-          >
-            <span>画像なし</span>
-          </Link>
+        {post.ogpImageUrl && (
+          // The API supplies arbitrary external image hosts, so Next's host allowlist cannot be predetermined.
+          // eslint-disable-next-line @next/next/no-img-element
+          <img className="work-image" src={post.ogpImageUrl} alt="" loading="lazy" />
         )}
         <div className="work-body">
           <h2 id={`post-${post.id}`}>
@@ -55,7 +51,9 @@ export function PostCard({
                 {post.title}
               </button>
             ) : showDetail ? (
-              <Link href={`/posts/${post.id}`}>{post.title}</Link>
+              <Link href={`/posts/${post.id}`} prefetch={false}>
+                {post.title}
+              </Link>
             ) : (
               post.title
             )}
@@ -90,7 +88,11 @@ export function PostCard({
                 作品を見る ↗<span className="sr-only">（外部サイト・新しいタブで開く）</span>
               </a>
             )}
-            {showDetail && <Link href={`/posts/${post.id}`}>詳細を見る →</Link>}
+            {showDetail && (
+              <Link href={`/posts/${post.id}`} prefetch={false}>
+                詳細を見る →
+              </Link>
+            )}
           </div>
         </div>
       </Card>

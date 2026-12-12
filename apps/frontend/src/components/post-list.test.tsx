@@ -30,7 +30,15 @@ describe("PostGrid", () => {
 });
 
 describe("filterPosts", () => {
-  it("combines query, status, and exact case-insensitive tag selection", () => {
+  it("filters by title or tag and status without changing the input order", () => {
+    const posts = makePosts(3);
+    expect(filterPosts(posts, "typescript", "all")).toEqual(posts);
+    expect(filterPosts(posts, "作品番号 1", "published")).toEqual([posts[1]]);
+    expect(filterPosts(posts, "typescript", "wip")).toEqual([posts[0], posts[2]]);
+    expect(filterPosts(posts, "unknown", "all")).toEqual([]);
+  });
+
+  it("combines exact tag selection with the query and status", () => {
     const posts = makePosts(3);
     posts[1]!.tags = ["React", "typescript"];
     posts[2]!.tags = ["React Native"];
@@ -42,7 +50,7 @@ describe("filterPosts", () => {
 });
 
 describe("tag selection", () => {
-  it("derives unique selectable tags from all posts", () => {
+  it("derives unique options from all posts without losing case-insensitive matches", () => {
     const posts = makePosts(2);
     posts[0]!.tags = ["React", "TypeScript"];
     posts[1]!.tags = ["react", "Python"];
