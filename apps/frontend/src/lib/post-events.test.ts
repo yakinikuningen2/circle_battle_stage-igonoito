@@ -1,0 +1,154 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PostResponse } from "@logeek/shared";
+import { fetchPosts } from "./api-client";
+import { PostEvents } from "./post-events";
+
+vi.mock("./api-client", () => ({ fetchPosts: vi.fn() }));
+
+class FakeSocket {
+  static OPEN = 1;
+  static instances: FakeSocket[] = [];
+  readyState = 1;
+  onmessage?: (event: { data: string }) => void;
+  onclose?: () => void;
+  onerror?: () => void;
+  constructor(public url: URL) {
+    FakeSocket.instances.push(this);
+  }
+  send = vi.fn();
+  close = vi.fn(() => {
+    this.readyState = 3;
+    this.onclose?.();
+  });
+  message(data: unknown) {
+    this.onmessage?.({ data: typeof data === "string" ? data : JSON.stringify(data) });
+  }
+}
+
+const id = "10000000-0000-4000-8000-000000000001";
+const base: PostResponse = {
+  id,
+  title: "before",
+  comment: "",
+  status: "wip",
+  tags: [],
+  ogpImageUrl: null,
+  url: "https://example.com",
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
+};
+const envelope = {
+  eventId: "20000000-0000-4000-8000-000000000001",
+  occurredAt: "2026-01-01T00:00:00.000Z",
+};
+const updated = { ...base, title: "after", updatedAt: "2026-01-01T00:00:01.000Z" };
+const flush = async () => {
+  await Promise.resolve();
+  await Promise.resolve();
+};
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubEnv("NEXT_PUBLIC_API_URL", "https://api.example.com");
+  FakeSocket.instances = [];
+  vi.stubGlobal("WebSocket", FakeSocket);
+  vi.stubGlobal("document", {
+    visibilityState: "visible",
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  });
+  vi.mocked(fetchPosts).mockReset();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+describe("PostEvents", () => {
+  it("replays events received during the connected snapshot and ignores stale updates and deleted posts", async () => {
+    let finish!: (posts: PostResponse[]) => void;
+    vi.mocked(fetchPosts)
+      .mockResolvedValueOnce([base])
+      .mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            finish = r;
+          }),
+      );
+    const publish = vi.fn();
+    const client = new PostEvents(publish);
+    client.start();
+    await flush();
+    const socket = FakeSocket.instances[0]!;
+    expect(socket.url.href).toBe("wss://api.example.com/api/events");
+    socket.message({ ...envelope, type: "connected" });
+    socket.message({ ...envelope, type: "post.updated", post: updated });
+    finish([base]);
+    await flush();
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [updated] });
+    socket.message({ ...envelope, type: "post.updated", post: base });
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [updated] });
+    socket.message({ ...envelope, type: "post.deleted", postId: id });
+    socket.message({ ...envelope, type: "post.updated", post: updated });
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [] });
+    socket.message("invalid json");
+    client.stop();
+  });
+
+  it("reconnects, refreshes the snapshot, and stops reconnecting after unmount", async () => {
+    vi.mocked(fetchPosts)
+      .mockResolvedValueOnce([base])
+      .mockResolvedValueOnce([base])
+      .mockResolvedValueOnce([updated]);
+    const publish = vi.fn();
+    const client = new PostEvents(publish);
+    client.start();
+    await flush();
+    FakeSocket.instances[0]!.message({ ...envelope, type: "connected" });
+    await flush();
+    FakeSocket.instances[0]!.close();
+    await vi.advanceTimersByTimeAsync(1000);
+    FakeSocket.instances[1]!.message({ ...envelope, type: "connected" });
+    await flush();
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [updated] });
+    client.stop();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeSocket.instances).toHaveLength(2);
+  });
+
+  it("does not restore a post deleted while a stale snapshot is in flight", async () => {
+    let finish!: (posts: PostResponse[]) => void;
+    vi.mocked(fetchPosts)
+      .mockResolvedValueOnce([base])
+      .mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            finish = r;
+          }),
+      );
+    const publish = vi.fn();
+    const client = new PostEvents(publish);
+    client.start();
+    await flush();
+    const socket = FakeSocket.instances[0]!;
+    socket.message({ ...envelope, type: "connected" });
+    socket.message({ ...envelope, type: "post.deleted", postId: id });
+    socket.message({ ...envelope, type: "post.updated", post: updated });
+    finish([base]);
+    await flush();
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [] });
+    client.stop();
+  });
+
+  it("keeps the REST list available when WebSocket is unavailable", async () => {
+    vi.mocked(fetchPosts).mockResolvedValueOnce([base]);
+    const publish = vi.fn();
+    const client = new PostEvents(publish);
+    client.start();
+    FakeSocket.instances[0]!.close();
+    await flush();
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [base] });
+    client.stop();
+  });
+});

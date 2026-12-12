@@ -5,7 +5,7 @@ import type { PostResponse } from "@logeek/shared";
 import { PostCard } from "@/components/post-card";
 import { PostDetailModal } from "@/components/post-detail-modal";
 import { TagFilter } from "@/components/tag-filter";
-import { fetchPosts } from "@/lib/api-client";
+import { PostEvents } from "@/lib/post-events";
 
 type State =
   { status: "loading" } | { status: "error" } | { status: "success"; posts: PostResponse[] };
@@ -54,31 +54,20 @@ export function PostGrid({ posts }: { posts: PostResponse[] }) {
 
 export function PostList() {
   const [state, setState] = useState<State>({ status: "loading" });
-  const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [tag, setTag] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
+  const events = useRef<PostEvents | null>(null);
   useEffect(() => {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10000);
-    let active = true;
-    fetchPosts(controller.signal)
-      .then(
-        (posts) => {
-          if (active) setState({ status: "success", posts });
-        },
-        () => {
-          if (active) setState({ status: "error" });
-        },
-      )
-      .finally(() => clearTimeout(timeout));
+    const client = new PostEvents(setState);
+    events.current = client;
+    client.start();
     return () => {
-      active = false;
-      clearTimeout(timeout);
-      controller.abort();
+      events.current = null;
+      client.stop();
     };
-  }, [attempt]);
+  }, []);
   const filtered = useMemo(
     () => (state.status === "success" ? filterPosts(state.posts, query, status, tag) : []),
     [state, query, status, tag],
@@ -162,7 +151,7 @@ export function PostList() {
               type="button"
               onClick={() => {
                 setState({ status: "loading" });
-                setAttempt((value) => value + 1);
+                void events.current?.sync();
               }}
             >
               再読み込み
