@@ -302,6 +302,7 @@ describe("POST /api/posts", () => {
   const originalSecret = process.env.INTERNAL_API_SECRET;
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     if (originalSecret === undefined) {
       delete process.env.INTERNAL_API_SECRET;
@@ -662,6 +663,7 @@ describe("PATCH /api/posts/:id", () => {
     });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     if (originalSecret === undefined) {
       delete process.env.INTERNAL_API_SECRET;
@@ -707,6 +709,30 @@ describe("PATCH /api/posts/:id", () => {
     });
     expect(body.updatedAt).not.toBe("2026-04-01T12:00:00.000Z");
     expect(fake.forUpdateCalled).toBe(true);
+  });
+
+  it("同一ミリ秒内の連続 PATCH でも updatedAt が一意かつ単調増加する", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-04-01T12:00:00.000Z"));
+
+    const fake = createSeededFakeDb();
+    const first = await updatePost(
+      SAMPLE_POST_ID,
+      { title: "1回目の更新", authorDiscordId: OWNER_ID },
+      fake.db,
+    );
+    const second = await updatePost(
+      SAMPLE_POST_ID,
+      { title: "2回目の更新", authorDiscordId: OWNER_ID },
+      fake.db,
+    );
+
+    expect(new Date(first.updatedAt).getTime()).toBeGreaterThan(
+      new Date("2026-04-01T12:00:00.000Z").getTime(),
+    );
+    expect(new Date(second.updatedAt).getTime()).toBeGreaterThan(
+      new Date(first.updatedAt).getTime(),
+    );
   });
 
   it("タグ配列を指定した場合は既存タグを差し替え（重複除去含む）、空配列で全解除できる", async () => {
@@ -927,6 +953,7 @@ describe("DELETE /api/posts/:id", () => {
     });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     if (originalSecret === undefined) {
       delete process.env.INTERNAL_API_SECRET;

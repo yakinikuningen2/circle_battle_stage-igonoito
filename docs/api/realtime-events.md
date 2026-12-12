@@ -60,11 +60,13 @@ Durable Object 配信ハブは履歴バッファや再送キューを保持し�
    - REST API を呼ぶ前に `/api/events` へ WebSocket 接続し、`"connected"` を受信する時点から届く差分イベント（`post.created` / `post.updated` / `post.deleted`）をメモリ上のバッファ配列へ順番に保持する（REST 同期が完了するまでバッファに積む）。
 2. **接続確立後に REST スナップショットを取得する**:
    - WebSocket の接続確立を確認してから `GET /api/posts`（または `/graph` では `GET /api/graph`）を呼び出し、スナップショットを取得する。これにより REST 応答の DB スナップショットより後に確定した更新はすべて WebSocket バッファへ取り込まれる。
-   - **スナップショット契約（必須）**: `GET /api/posts` および `GET /api/graph`（`#19` 側で `updatedAt` を含めてから `#22` で利用する前提）のいずれの REST スナップショット各作品にも、WebSocket イベント（`post.updatedAt`）と同一の `posts.updated_at` を元にした `updatedAt`（ISO 8601 UTC 日時文字列）を含める契約とする。これにより、過去状態の無い初回同期時でもスナップショットとバッファ内イベントの新旧を直接比較できる。
+   - **スナップショット・更新時刻の一意性契約（必須）**:
+     - `GET /api/posts` および `GET /api/graph`（`#19` 側で `updatedAt` を含めてから `#22` で利用する前提）のいずれの REST スナップショット各作品にも、WebSocket イベント（`post.updatedAt`）と同一の `posts.updated_at` を元にした `updatedAt`（ISO 8601 UTC 日時文字列）を含める契約とする。
+     - バックエンドの書き込み処理（`updatePost`）は対象行を `FOR UPDATE` で直列化したうえで `newUpdatedAt > previousUpdatedAt`（同一ミリ秒内の連続更新時は最低 `+1ms` 進める）を保証し、同一作品に対する異なる更新が同じ `updatedAt` を持たない単調増加契約とする。これにより、過去状態の無い初回同期時でもスナップショットとバッファ内イベントの新旧を直接比較できる。
 3. **スナップショット反映後にバッファを再生し、古いデータで上書きしない**:
    - REST 応答を画面状態へ反映した直後に、手順 1〜2 の間に受信したバッファ内イベントを受信順に適用する。
    - この際、古いスナップショットや遅延イベントで新しい状態を上書きしないよう以下を守る：
-     - `post.created` / `post.updated`：同一 `post.id` が既に存在し、既存データ（初回同期時は REST スナップショット自身）の `updatedAt` が受信イベントの `post.updatedAt` より新しい場合は古いイベントを破棄し、新しい方を維持して冪等に upsert する（時刻が等しい場合は直近の WebSocket イベント側を維持する）。後述の削除済み Tombstone に含まれる `postId` も再出現させない。
+     - `post.created` / `post.updated`：同一 `post.id` が既に存在する場合、受信イベントの `post.updatedAt` が既存データ（初回同期時は REST スナップショット自身）の `updatedAt` **より厳密に新しい（`event.post.updatedAt > existing.updatedAt`）場合のみ** 適用し、`<=`（古い、または同一時刻）のイベントは破棄して上書きしない。後述の削除済み Tombstone に含まれる `postId` も再出現させない。
      - `post.deleted`：対象 `postId` を状態から削除し、後述の削除済み Tombstone へ記録する。これにより、同じ再同期サイクルの古い REST スナップショットや遅延到着した更新イベントに該当 `postId` が含まれていても再出現させない。
 4. **通常運転への切り替え**:
    - バッファの適用とクリアが完了したら、以後に受信する差分イベントをリアルタイムで直接状態へ適用する。切断後に再接続した場合も同じ手順 1〜4 を実行する。
@@ -99,4 +101,4 @@ DB コミット後の非同期通知のタイミング等により、`post.delet
   - `posts.id` は PostgreSQL で生成される UUID v4 であり削除後に同一 ID が再利用されることはないため、Tombstone 保持中に同一 `post.id` の `post.created` / `post.updated` が到着しても状態へ追加・復元せず破棄する。
 - **REST スナップショットとの競合回避**:
   - 第 3 節のとおり REST 呼び出し前に WebSocket バッファを開始しつつ、REST 取得開始時刻以降に `post.deleted` を受け取った `postId`（および Tombstone 内の `postId`）は、直後の REST 応答に含まれていても除外して反映する。
-  - 同一 `post.id` に対する `post.created` / `post.updated` と REST スナップショットの競合時は `updatedAt` が新しい方を優先し、時刻が等しい場合は直近の WebSocket イベントを優先する。
+  - 同一 `post.id` に対する `post.created` / `post.updated` と REST スナップショットの競合時は `updatedAt` が厳密に新しい方（`>`）のみを採用し、`<=` のイベントやスナップショットで上書きしない（バックエンドの `FOR UPDATE` 直列化＋単調増加 `updatedAt` 保証により、異なる更新が同一 `updatedAt` を持つことはない）。

@@ -81,6 +81,13 @@ const toPostResponse = (post: typeof posts.$inferSelect, tagNames: string[]): Po
   updatedAt: post.updatedAt.toISOString(),
 });
 
+const resolveMonotonicUpdatedAt = (previousUpdatedAt: Date): Date => {
+  const now = new Date();
+  return now.getTime() <= previousUpdatedAt.getTime()
+    ? new Date(previousUpdatedAt.getTime() + 1)
+    : now;
+};
+
 const insertPostAndTagsInTx = async (
   tx: Transaction,
   input: CreatePostInput,
@@ -250,7 +257,7 @@ export const updatePost = async (
     }
 
     const updateValues: Partial<typeof posts.$inferInsert> = {
-      updatedAt: new Date(),
+      updatedAt: resolveMonotonicUpdatedAt(existingPost.updatedAt),
     };
     if (input.title !== undefined) {
       updateValues.title = input.title;
