@@ -71,15 +71,15 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
       // 作品登録と外部メタデータ抽出を別 DbRunner に分離し、GitHub 応答待ち中に Hyperdrive 接続を占有しない
       const runWithDb = deps.resolveDbRunner ? deps.resolveDbRunner(c.env) : runWithNodeDb;
       const committed = await runWithDb((db) => commitPostCreation(input, db, { idempotencyKey }));
-      result = committed.replayed
-        ? committed
-        : {
-            post: await enrichPostMetadataBestEffort(committed.post, runWithDb, {
-              extractMetadata: deps.extractMetadata,
-              idempotencyKey,
-            }),
-            replayed: false,
-          };
+      if (committed.replayed) {
+        result = committed;
+      } else {
+        const enrichedPost = await enrichPostMetadataBestEffort(committed.post, runWithDb, {
+          extractMetadata: deps.extractMetadata,
+        });
+        // Idempotency-Key 指定時は #47 の応答同一性を保つため確定済みレスポンスをそのまま返す
+        result = idempotencyKey !== undefined ? committed : { post: enrichedPost, replayed: false };
+      }
     }
 
     if (result.replayed) {

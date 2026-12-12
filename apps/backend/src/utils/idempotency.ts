@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { CreatePostInput } from "@logeek/shared";
 import { AppError } from "../errors/app-error";
+import { MAX_POST_TAGS, mergePostTags } from "../services/metadata-extractor";
 
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
 export const IDEMPOTENCY_REPLAYED_HEADER = "Idempotency-Replayed";
@@ -59,7 +60,7 @@ export const normalizeCreatePostInputForHash = (
   url: input.url,
   comment: input.comment,
   status: input.status,
-  tags: Array.from(new Set(input.tags)),
+  tags: mergePostTags(input.tags, [], MAX_POST_TAGS),
   authorDiscordId: input.authorDiscordId,
 });
 

@@ -458,23 +458,152 @@ describe("post-write-service とメタデータ抽出連携", () => {
 
     expect(fake.wasExtractorCalledInsideTx()).toBe(false);
     expect(created.replayed).toBe(false);
-    expect(created.post.tags).toEqual(["Hono", "TypeScript"]);
+    // #47 の応答同一性維持のため、確定済み responsePayload・初回応答は手動タグのみを保持する
+    expect(created.post.tags).toEqual(["Hono"]);
     expect(extractMetadata).toHaveBeenCalledTimes(1);
     expect(fake.getAttachedTagsWithSource()).toEqual([
       { name: "Hono", source: "manual" },
       { name: "TypeScript", source: "auto" },
     ]);
+    // DB 上の posts.updatedAt は自動タグ追加時に更新される
+    const savedRow = fake.postStore.get(SAMPLE_POST_ID);
+    expect(savedRow?.updatedAt.getTime()).toBeGreaterThan(FIXED_NOW.getTime());
 
-    // 同一キー再送時、抽出 API を呼ばず保存済みの自動抽出込みレスポンスを返す
+    // 同一キー再送時、抽出 API を呼ばず初回と完全に同一の確定済み応答を返す
     const replayed = await createPostWithIdempotency(input, fake.db, {
       idempotencyKey: "interaction-123",
       now: () => FIXED_NOW,
       extractMetadata,
     });
     expect(replayed.replayed).toBe(true);
-    expect(replayed.post.tags).toEqual(["Hono", "TypeScript"]);
+    expect(replayed.post).toEqual(created.post);
     expect(extractMetadata).toHaveBeenCalledTimes(1);
     expect(computeCreatePostRequestHash(input)).toBeTypeOf("string");
+  });
+
+  it("Idempotency-Key なしの createPost では自動タグ抽出結果と更新後 updatedAt を返す", async () => {
+    const fake = createMinimalWriteFakeDb();
+    const created = await createPost(
+      {
+        title: "GitHub 連携作品",
+        url: "https://github.com/logeek/gallery",
+        comment: "",
+        status: "published",
+        tags: ["React", "react"],
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: vi.fn().mockResolvedValue({
+          tags: ["TypeScript", "REACT"],
+          ogpImageUrl: null,
+        }),
+      },
+    );
+
+    expect(created.tags).toEqual(["React", "TypeScript"]);
+    expect(new Date(created.updatedAt).getTime()).toBeGreaterThan(
+      new Date(created.createdAt).getTime(),
+    );
+    expect(fake.getAttachedTagsWithSource()).toEqual([
+      { name: "React", source: "manual" },
+      { name: "TypeScript", source: "auto" },
+    ]);
+  });
+
+  it("外部 API 応答の遅延中に URL 変更または後続編集が確定した場合、古い自動抽出結果は保存されない", async () => {
+    const fake = createMinimalWriteFakeDb({
+      url: "https://github.com/logeek/initial-repo",
+      tags: [{ name: "Manual", source: "manual" }],
+    });
+
+    let resolveDelayedOldUrl!: (value: { tags: string[]; ogpImageUrl: null }) => void;
+    let markFirstExtractStarted!: () => void;
+    const firstExtractStarted = new Promise<void>((resolve) => {
+      markFirstExtractStarted = resolve;
+    });
+    const slowExtractForOldUrl = vi.fn(() => {
+      markFirstExtractStarted();
+      return new Promise<{ tags: string[]; ogpImageUrl: null }>((resolve) => {
+        resolveDelayedOldUrl = resolve;
+      });
+    });
+    const fastExtractForNewUrl = vi.fn().mockResolvedValue({
+      tags: ["Python"],
+      ogpImageUrl: null,
+    });
+
+    // 1. 先行 PATCH が URL を repo-a へ変更し、外部取得で待機する
+    const firstPatchPromise = updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://github.com/logeek/repo-a",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      { extractMetadata: slowExtractForOldUrl },
+    );
+
+    // 2. 先行の外部取得完了前に後続 PATCH が URL を repo-b へ変更し完了する
+    await firstExtractStarted;
+    const secondResult = await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://github.com/logeek/repo-b",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      { extractMetadata: fastExtractForNewUrl },
+    );
+    expect(secondResult.tags).toEqual(["Manual", "Python"]);
+
+    // 3. 遅れて返った repo-a の抽出結果は DB を上書きせず破棄される
+    resolveDelayedOldUrl({ tags: ["Rust"], ogpImageUrl: null });
+    await firstPatchPromise;
+
+    expect(fake.postStore.get(SAMPLE_POST_ID)?.url).toBe("https://github.com/logeek/repo-b");
+    expect(fake.getAttachedTagsWithSource()).toEqual([
+      { name: "Manual", source: "manual" },
+      { name: "Python", source: "auto" },
+    ]);
+
+    // 4. URL 非変更の後続編集（手動タグ差し替え）が抽出中に確定した場合も後続編集を優先する
+    let resolveDelayedPostExtract!: (value: { tags: string[]; ogpImageUrl: null }) => void;
+    let markThirdExtractStarted!: () => void;
+    const thirdExtractStarted = new Promise<void>((resolve) => {
+      markThirdExtractStarted = resolve;
+    });
+    const thirdPatchPromise = updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://github.com/logeek/repo-c",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: vi.fn(() => {
+          markThirdExtractStarted();
+          return new Promise<{ tags: string[]; ogpImageUrl: null }>((resolve) => {
+            resolveDelayedPostExtract = resolve;
+          });
+        }),
+      },
+    );
+
+    await thirdExtractStarted;
+    await updatePost(
+      SAMPLE_POST_ID,
+      {
+        tags: ["OnlyEdited", "onlyedited"],
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+    );
+
+    resolveDelayedPostExtract({ tags: ["Go"], ogpImageUrl: null });
+    await thirdPatchPromise;
+
+    expect(fake.getAttachedTagsWithSource()).toEqual([{ name: "OnlyEdited", source: "manual" }]);
   });
 
   it("createPost で本体・手動タグを先に確定するため、外部抽出で例外が起きても作品は保存される", async () => {

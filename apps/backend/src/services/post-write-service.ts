@@ -39,13 +39,13 @@ export interface UpdatePostOptions {
 }
 
 export interface ApplyExtractedMetadataOptions {
-  idempotencyKey?: string;
   preferredTagOrder?: readonly string[];
+  expectedUrl?: string;
+  expectedUpdatedAt?: string;
 }
 
 export interface EnrichPostMetadataOptions {
   extractMetadata?: ExtractMetadataFn;
-  idempotencyKey?: string;
 }
 
 export type CreatePostFn = (input: CreatePostInput) => Promise<PostResponse>;
@@ -103,6 +103,13 @@ const toPostResponse = (post: typeof posts.$inferSelect, tagNames: string[]): Po
   updatedAt: post.updatedAt.toISOString(),
 });
 
+const resolveMonotonicUpdatedAt = (previousUpdatedAt: Date): Date => {
+  const now = new Date();
+  return now.getTime() <= previousUpdatedAt.getTime()
+    ? new Date(previousUpdatedAt.getTime() + 1)
+    : now;
+};
+
 const orderExistingTags = (
   dbTagNames: readonly string[],
   preferredOrder?: readonly string[],
@@ -132,7 +139,8 @@ const insertPostAndManualTagsInTx = async (
   tx: Transaction,
   input: CreatePostInput,
 ): Promise<PostResponse> => {
-  const uniqueManualTags = Array.from(new Set(input.tags));
+  // 手動タグの重複判定（大文字小文字非区別）と上限件数を自動タグ統合時と統一する
+  const uniqueManualTags = mergePostTags(input.tags, [], MAX_POST_TAGS);
 
   const [createdPost] = await tx
     .insert(posts)
@@ -292,7 +300,7 @@ export const commitPostUpdate = async (
     const urlChanged = input.url !== undefined && input.url !== existingPost.url;
 
     const updateValues: Partial<typeof posts.$inferInsert> = {
-      updatedAt: new Date(),
+      updatedAt: resolveMonotonicUpdatedAt(existingPost.updatedAt),
     };
     if (input.title !== undefined) {
       updateValues.title = input.title;
@@ -326,7 +334,9 @@ export const commitPostUpdate = async (
 
     let responseTags: string[];
     if (input.tags !== undefined) {
-      const uniqueManualTags = Array.from(new Set(input.tags)).sort((a, b) => a.localeCompare(b));
+      const uniqueManualTags = mergePostTags(input.tags, [], MAX_POST_TAGS).sort((a, b) =>
+        a.localeCompare(b),
+      );
       await tx.delete(postTags).where(eq(postTags.postId, id));
       await attachTagsToPost(tx, id, uniqueManualTags, "manual");
       responseTags = uniqueManualTags;
@@ -350,7 +360,10 @@ export const commitPostUpdate = async (
 
 /**
  * 確定済み作品へ外部抽出済みメタデータ（auto タグ等）を後から反映する（Phase 3）。
- * 反映前に作品が削除されていた場合は null を返して安全にスキップする。
+ *
+ * - 反映前に作品が削除されていた場合、または抽出中に URL 変更・後続の編集（updatedAt 変化）が
+ *   確定していた場合は null を返し、後続の変更を優先して上書きしない。
+ * - #47 の冪等性レスポンス同一性を維持するため、post_idempotency_keys.responsePayload は更新しない。
  */
 export const applyExtractedMetadataToPost = async (
   postId: string,
@@ -368,6 +381,17 @@ export const applyExtractedMetadataToPost = async (
       return null;
     }
 
+    if (options.expectedUrl !== undefined && targetPost.url !== options.expectedUrl) {
+      return null;
+    }
+
+    if (
+      options.expectedUpdatedAt !== undefined &&
+      targetPost.updatedAt.toISOString() !== options.expectedUpdatedAt
+    ) {
+      return null;
+    }
+
     const existingTagRows = await tx
       .select({ name: tags.name })
       .from(postTags)
@@ -382,38 +406,32 @@ export const applyExtractedMetadataToPost = async (
     const mergedTags = mergePostTags(existingNames, extracted.tags, MAX_POST_TAGS);
     const existingLower = new Set(existingNames.map((name) => name.toLowerCase()));
     const newAutoTags = mergedTags.filter((name) => !existingLower.has(name.toLowerCase()));
+    const ogpChanged =
+      extracted.ogpImageUrl !== null && extracted.ogpImageUrl !== targetPost.ogpImageUrl;
+
+    if (newAutoTags.length === 0 && !ogpChanged) {
+      return null;
+    }
 
     if (newAutoTags.length > 0) {
       await attachTagsToPost(tx, postId, newAutoTags, "auto");
     }
 
-    let latestPost = targetPost;
-    if (extracted.ogpImageUrl !== null && extracted.ogpImageUrl !== targetPost.ogpImageUrl) {
-      const [updated] = await tx
-        .update(posts)
-        .set({ ogpImageUrl: extracted.ogpImageUrl })
-        .where(eq(posts.id, postId))
-        .returning();
-      if (updated) {
-        latestPost = updated;
-      }
+    const postUpdates: Partial<typeof posts.$inferInsert> = {
+      updatedAt: resolveMonotonicUpdatedAt(targetPost.updatedAt),
+    };
+    if (ogpChanged && extracted.ogpImageUrl !== null) {
+      postUpdates.ogpImageUrl = extracted.ogpImageUrl;
     }
 
-    const enriched = postResponseSchema.parse(toPostResponse(latestPost, mergedTags));
+    const [updatedPost] = await tx
+      .update(posts)
+      .set(postUpdates)
+      .where(eq(posts.id, postId))
+      .returning();
 
-    if (
-      options.idempotencyKey !== undefined &&
-      (newAutoTags.length > 0 || extracted.ogpImageUrl !== null)
-    ) {
-      const key = validateIdempotencyKey(options.idempotencyKey);
-      await tx
-        .update(postIdempotencyKeys)
-        .set({ responsePayload: enriched })
-        .where(and(eq(postIdempotencyKeys.key, key), eq(postIdempotencyKeys.postId, postId)))
-        .returning({ key: postIdempotencyKeys.key });
-    }
-
-    return enriched;
+    const latestPost = updatedPost ?? { ...targetPost, ...postUpdates };
+    return postResponseSchema.parse(toPostResponse(latestPost, mergedTags));
   });
 };
 
@@ -447,8 +465,9 @@ export const enrichPostMetadataBestEffort = async (
   try {
     const enriched = await runWithDb((db) =>
       applyExtractedMetadataToPost(post.id, extracted, db, {
-        idempotencyKey: options.idempotencyKey,
         preferredTagOrder: post.tags,
+        expectedUrl: post.url,
+        expectedUpdatedAt: post.updatedAt,
       }),
     );
     return enriched ?? post;
@@ -479,6 +498,8 @@ export const createPost = async (
  *   先行トランザクションが COMMIT / ROLLBACK するまで INSERT ... ON CONFLICT DO NOTHING が待機し、
  *   先行 COMMIT 後に 0 行返却となった直後の SELECT が最新スナップショットで確定済み行を参照できる。
  * - リプレイ時は外部メタデータ取得を実行せず保存済み応答をそのまま返す。
+ * - キー指定時の初回登録でも #47 の応答同一性を保つため、確定済み responsePayload は上書きせず
+ *   初回レスポンスも確定済み内容のまま返す（DB への自動タグ反映は best-effort で独立して行う）。
  * - 保持期限は 24 時間とするが定期パージは実装せず、手動／週次パージ（#49）後の重複排除は保証しない。
  */
 export const createPostWithIdempotency = async (
@@ -491,11 +512,15 @@ export const createPostWithIdempotency = async (
     return committed;
   }
 
-  const post = await enrichPostMetadataBestEffort(committed.post, (fn) => fn(db), {
+  const enriched = await enrichPostMetadataBestEffort(committed.post, (fn) => fn(db), {
     extractMetadata: options.extractMetadata,
-    idempotencyKey: options.idempotencyKey,
   });
-  return { post, replayed: false };
+
+  if (options.idempotencyKey !== undefined) {
+    return committed;
+  }
+
+  return { post: enriched, replayed: false };
 };
 
 export const updatePost = async (

@@ -1124,6 +1124,68 @@ describe("メタデータ抽出の接続分離・冪等性スキップ・403/404
     expect(connectionEvents).toEqual(["db:open", "db:close", "extract"]);
   });
 
+  it("POST / で外部抽出完了前に PATCH で URL 変更された場合、遅延した抽出結果で上書きしない", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const fake = createFakeDb();
+    let resolveDelayed!: (value: { tags: string[]; ogpImageUrl: null }) => void;
+    let markExtractionStarted!: () => void;
+    const extractionStarted = new Promise<void>((resolve) => {
+      markExtractionStarted = resolve;
+    });
+    const extractMetadata = vi.fn((url: string) => {
+      if (url === "https://github.com/logeek/old-repo") {
+        markExtractionStarted();
+        return new Promise<{ tags: string[]; ogpImageUrl: null }>((resolve) => {
+          resolveDelayed = resolve;
+        });
+      }
+      return Promise.resolve({ tags: [], ogpImageUrl: null });
+    });
+
+    const testApp = createTestApp({
+      internalApiSecret: TEST_SECRET,
+      resolveDbRunner: () => async (operation) => operation(fake.db),
+      extractMetadata,
+    });
+
+    const postPromise = testApp.request("/api/posts", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        title: "遅延抽出レース作品",
+        url: "https://github.com/logeek/old-repo",
+        comment: "",
+        status: "published",
+        tags: ["Manual"],
+        authorDiscordId: OWNER_ID,
+      }),
+    });
+
+    // POST の Phase 1 コミット完了・外部抽出開始後に PATCH で URL を別 URL へ変更する
+    await extractionStarted;
+    const patchRes = await testApp.request(`/api/posts/${SAMPLE_POST_ID}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        url: "https://example.com/non-github",
+        authorDiscordId: OWNER_ID,
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+
+    resolveDelayed({ tags: ["StaleLang"], ogpImageUrl: null });
+    await postPromise;
+
+    expect(fake.postStore.get(SAMPLE_POST_ID)?.url).toBe("https://example.com/non-github");
+    expect(fake.postTagStore).toEqual([{ postId: SAMPLE_POST_ID, tagId: SAMPLE_TAG_TS_ID }]);
+  });
+
   it("PATCH / で 404 / 403 の場合は外部メタデータ抽出を実行せず、URL 変更時のみ旧自動タグを入れ替える", async () => {
     process.env.INTERNAL_API_SECRET = TEST_SECRET;
     const rustTagId = "55555555-5555-4555-8555-555555555555";
