@@ -10,6 +10,7 @@ import {
 } from "./discord-types";
 import {
   createBotApp,
+  MAX_INTERACTION_BYTES,
   PERMISSION_DENIED_MESSAGE,
   REGISTERED_BUT_PUBLIC_NOTIFY_FAILED_MESSAGE,
   REGISTERED_EDIT_SUCCESS_MESSAGE,
@@ -222,6 +223,34 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
       expect(await res.json()).toEqual({ type: INTERACTION_RESPONSE_TYPE.PONG });
     });
 
+    it("上限ちょうどの署名付き本文を受理する", async () => {
+      const app = createBotApp({ nowMs: () => FIXED_NOW_MS });
+      const raw = JSON.stringify({ type: 1 }).padEnd(MAX_INTERACTION_BYTES);
+      const { res } = await postSigned(app, raw, makeEnv(vi.fn()));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ type: INTERACTION_RESPONSE_TYPE.PONG });
+    });
+
+    it("Content-Length なしの分割受信でも上限を1バイト超えた時点で読み取りを中止する", async () => {
+      const cancel = vi.fn();
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array(MAX_INTERACTION_BYTES - 2));
+          controller.enqueue(encoder.encode("あ"));
+        },
+        cancel,
+      });
+      const req = new Request("https://example.com/interactions", {
+        method: "POST",
+        body,
+        duplex: "half",
+      } as RequestInit);
+      expect(req.headers.has("Content-Length")).toBe(false);
+      const res = await createBotApp().fetch(req, makeEnv(vi.fn()));
+      expect(res.status).toBe(413);
+      expect(cancel).toHaveBeenCalledOnce();
+    });
+
     it("署名後の raw body が 1 文字でも改ざんされていれば 401 を返す", async () => {
       const app = createBotApp({ nowMs: () => FIXED_NOW_MS });
       const env = makeEnv(vi.fn());
@@ -267,8 +296,21 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
       guild_id: TEST_GUILD_ID,
       channel_id: TEST_CHANNEL_ID,
       member: { user: { id: TEST_USER_ID }, roles: [TEST_ROLE_ID] },
-      data: { name: REGISTER_COMMAND_NAME },
+      data: { type: 1, name: REGISTER_COMMAND_NAME },
     };
+
+    it.each([2, 3, undefined])(
+      "同名でも CHAT_INPUT 以外 (type=%s) はモーダルを開かない",
+      async (type) => {
+        const app = createBotApp({ nowMs: () => FIXED_NOW_MS });
+        const payload = { ...commandBase, data: { ...commandBase.data, type } };
+        const { res } = await postSigned(app, JSON.stringify(payload), makeEnv(vi.fn()));
+        expect(await res.json()).toMatchObject({
+          type: INTERACTION_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE,
+          data: { flags: EPHEMERAL_FLAG },
+        });
+      },
+    );
 
     it("DM・別サーバー・別チャンネル・ロール不足はコマンド実行時にエフェメラル拒否する", async () => {
       const app = createBotApp({ nowMs: () => FIXED_NOW_MS });
@@ -330,7 +372,7 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
         guild_id: TEST_GUILD_ID,
         channel_id: TEST_CHANNEL_ID,
         member: { user: { id: TEST_USER_ID }, roles: [TEST_ROLE_ID] },
-        data: { name: REGISTER_COMMAND_NAME },
+        data: { type: 1, name: REGISTER_COMMAND_NAME },
       };
 
       const { res } = await postSigned(app, JSON.stringify(payload), env);
@@ -527,6 +569,7 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
       expect(timeoutCalls).toHaveLength(1);
       expect(timeoutCalls[0]?.method).toBe("PATCH");
       expect(timeoutCalls[0]?.body.content).toBe(UNKNOWN_REGISTRATION_MESSAGE);
+      expect(errorSpy.mock.lastCall?.[1]).toMatchObject({ registrationStatus: "unknown" });
 
       // (b) Backend 503 (CPU 上限 1102 相当)
       const cpuFailCalls = await runCase(
@@ -569,7 +612,39 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
       expect(allLogged).not.toContain(keyPair.publicKeyHex);
     });
 
-    it("DB 登録成功後に Discord 公開 FollowUp が失敗した場合、DB 失敗と区別して元応答をフォールバック編集し機密を出さない", async () => {
+    it.each([
+      [201, "registered"],
+      [400, "not_registered"],
+      [401, "not_registered"],
+      [403, "not_registered"],
+      [503, "unknown"],
+      [0, "unknown"],
+    ] as const)(
+      "Backend %i と非公開返信失敗で同じ登録状態 %s を記録する",
+      async (status, registrationStatus) => {
+        const log = vi.spyOn(console, "error").mockImplementation(() => {});
+        const app = createBotApp({
+          nowMs: () => FIXED_NOW_MS,
+          backendTimeoutMs: status === 0 ? 40 : 10000,
+          discordRestClient: createDiscordInteractionRestClient({
+            fetchFn: async () => new Response(null, { status: 500 }),
+          }),
+        });
+        const env = makeEnv(async () =>
+          status === 0 ? new Promise<Response>(() => {}) : new Response("not-json", { status }),
+        );
+        const { flush } = await postSigned(app, JSON.stringify(buildModalSubmitPayload()), env);
+        await flush();
+        expect(log).toHaveBeenCalledTimes(2);
+        expect(log.mock.calls[0]?.[1]).toMatchObject({ registrationStatus });
+        expect(log.mock.calls[1]?.[1]).toMatchObject({
+          phase: "edit_original_after_backend_error",
+          registrationStatus,
+        });
+      },
+    );
+
+    it("公開通知失敗の非公開案内を再送時にも保持し、公開通知を再試行しない", async () => {
       const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
       const discordCalls: Array<{ method: string; body: Record<string, unknown> }> = [];
       const mockDiscordFetch: typeof fetch = vi.fn(async (_input, init) => {
@@ -582,21 +657,24 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
         return new Response("{}", { status: 200 });
       });
 
+      let attempts = 0;
       const mockBackendFetch: ServiceBindingFetcher["fetch"] = vi.fn(
         async () =>
           new Response(
-            JSON.stringify({
-              id: "22222222-2222-4222-8222-222222222222",
-              title: "LoGeek HTTP Bot Test",
-              url: "https://example.com/project",
-              comment: "コメントテスト",
-              status: "published",
-              tags: ["TypeScript"],
-              ogpImageUrl: null,
-              createdAt: "2026-12-09T11:00:00.000Z",
-              updatedAt: "2026-12-09T11:00:00.000Z",
-            }),
-            { status: 201 },
+            ++attempts === 3
+              ? "not-json"
+              : JSON.stringify({
+                  id: "22222222-2222-4222-8222-222222222222",
+                  title: "LoGeek HTTP Bot Test",
+                  url: "https://example.com/project",
+                  comment: "コメントテスト",
+                  status: "published",
+                  tags: ["TypeScript"],
+                  ogpImageUrl: null,
+                  createdAt: "2026-12-09T11:00:00.000Z",
+                  updatedAt: "2026-12-09T11:00:00.000Z",
+                }),
+            { status: 201, headers: attempts > 1 ? { "Idempotency-Replayed": "true" } : {} },
           ),
       );
 
@@ -620,6 +698,15 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
       expect(discordCalls[1]?.method).toBe("POST");
       expect(discordCalls[2]?.method).toBe("PATCH");
       expect(discordCalls[2]?.body.content).toBe(REGISTERED_BUT_PUBLIC_NOTIFY_FAILED_MESSAGE);
+
+      // 通常の再送と、再送時の 201 本文が壊れている場合の両方を確認する。
+      const raw = JSON.stringify(buildModalSubmitPayload({ id: "930001" }));
+      for (let i = 0; i < 2; i++) {
+        const replay = await postSigned(app, raw, env);
+        await replay.flush();
+        expect(discordCalls).toHaveLength(3);
+      }
+      expect(mockBackendFetch).toHaveBeenCalledTimes(3);
 
       const allLogged = JSON.stringify(errorSpy.mock.calls);
       expect(allLogged).not.toContain(TEST_INTERACTION_TOKEN);
@@ -662,7 +749,7 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
       await Promise.all([first.flush(), second.flush()]);
       expect(backendFetch).toHaveBeenCalledTimes(2);
       expect(calls.filter((method) => method === "POST")).toHaveLength(1);
-      expect(calls.filter((method) => method === "PATCH")).toHaveLength(2);
+      expect(calls.filter((method) => method === "PATCH")).toHaveLength(1);
     });
 
     it("rejects backend redirects without following them", async () => {

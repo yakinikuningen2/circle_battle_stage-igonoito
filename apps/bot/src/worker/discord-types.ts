@@ -6,6 +6,8 @@ export const INTERACTION_TYPE = {
   MODAL_SUBMIT: 5,
 } as const;
 
+export const APPLICATION_COMMAND_TYPE = { CHAT_INPUT: 1 } as const;
+
 export const INTERACTION_RESPONSE_TYPE = {
   PONG: 1,
   CHANNEL_MESSAGE_WITH_SOURCE: 4,
@@ -99,6 +101,7 @@ const pingInteractionSchema = z.object({
 const applicationCommandInteractionSchema = baseInteractionSchema.extend({
   type: z.literal(INTERACTION_TYPE.APPLICATION_COMMAND),
   data: z.object({
+    type: z.number(),
     name: z.string().min(1),
   }),
 });

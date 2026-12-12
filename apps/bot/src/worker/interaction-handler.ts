@@ -14,6 +14,7 @@ import {
   type DiscordInteractionRestClient,
 } from "./discord-rest";
 import {
+  APPLICATION_COMMAND_TYPE,
   discordInteractionSchema,
   EPHEMERAL_FLAG,
   INTERACTION_RESPONSE_TYPE,
@@ -41,6 +42,41 @@ export const REGISTERED_EDIT_SUCCESS_MESSAGE = "作品を登録しました。";
 
 const BACKEND_SERVICE_BASE_URL = "https://backend.internal";
 const DEFAULT_BACKEND_TIMEOUT_MS = 10_000;
+export const MAX_INTERACTION_BYTES = 256 * 1024;
+
+const readInteractionBody = async (request: Request): Promise<Uint8Array | null> => {
+  const reader = request.body?.getReader();
+  if (!reader) return new Uint8Array();
+
+  const buffer = new Uint8Array(MAX_INTERACTION_BYTES);
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return buffer.subarray(0, size);
+      if (size + value.byteLength > MAX_INTERACTION_BYTES) {
+        void reader.cancel().catch(() => {});
+        return null;
+      }
+      buffer.set(value, size);
+      size += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+};
+
+type RegistrationStatus = "registered" | "not_registered" | "unknown";
+
+const registrationStatusForError = (error: unknown): RegistrationStatus => {
+  if (!(error instanceof BackendApiError)) return "unknown";
+  if (error.statusCode === 201) return "registered";
+  if (error.statusCode === 400 || error.statusCode === 401 || error.statusCode === 403)
+    return "not_registered";
+  return "unknown";
+};
+
+type WorkerBackendClient = BackendClient & { wasReplayed?: () => boolean };
 
 export interface ServiceBindingFetcher {
   fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -56,7 +92,7 @@ export interface BotAppDependencies {
     backendBinding: ServiceBindingFetcher;
     internalApiSecret: string;
     interactionId: string;
-  }) => BackendClient;
+  }) => WorkerBackendClient;
   nowMs?: () => number;
   maxTimestampSkewSeconds?: number;
   backendTimeoutMs?: number;
@@ -108,18 +144,18 @@ const createServiceBindingBackendClient = (params: {
 
 const safeLogDiscordRestError = (
   phase:
-    | "edit_original_after_db_error"
+    | "edit_original_after_backend_error"
     | "edit_original_after_db_success"
     | "public_followup"
     | "edit_original_followup_fallback",
-  dbRegistered: boolean,
+  registrationStatus: RegistrationStatus,
   error: unknown,
 ): void => {
   // Interaction Token・Bot Token・Webhook URL・生例外メッセージは一切出力しない
   if (error instanceof DiscordRestError) {
     console.error("Discord webhook notification failed", {
       phase,
-      dbRegistered,
+      registrationStatus,
       operation: error.operation,
       reason: error.reason,
       ...(error.statusCode !== undefined ? { statusCode: error.statusCode } : {}),
@@ -128,7 +164,7 @@ const safeLogDiscordRestError = (
   }
   console.error("Discord webhook notification failed", {
     phase,
-    dbRegistered,
+    registrationStatus,
     name: error instanceof Error ? error.name : "UnknownError",
   });
 };
@@ -136,7 +172,7 @@ const safeLogDiscordRestError = (
 const processModalSubmissionAsync = async (params: {
   interaction: ModalSubmitInteractionPayload;
   input: CreatePostInput;
-  backendClient: BackendClient;
+  backendClient: WorkerBackendClient;
   discordRest: DiscordInteractionRestClient;
   startedAtMs: number;
 }): Promise<void> => {
@@ -148,10 +184,11 @@ const processModalSubmissionAsync = async (params: {
   try {
     created = await backendClient.createPost(input);
   } catch (error: unknown) {
+    const registrationStatus = registrationStatusForError(error);
     const userMessage =
       error instanceof BackendApiError ? error.userMessage : UNKNOWN_REGISTRATION_MESSAGE;
-    console.error("Backend post creation failed during modal submit", {
-      dbRegistered: false,
+    console.error("Backend request or response processing failed during modal submit", {
+      registrationStatus,
       ...(error instanceof BackendApiError && error.statusCode !== undefined
         ? { statusCode: error.statusCode }
         : {}),
@@ -159,15 +196,21 @@ const processModalSubmissionAsync = async (params: {
       elapsedMs: Date.now() - startedAtMs,
     });
 
+    // 再送時は 201 の本文が読めない場合も初回の返信を保持する。
+    if (backendClient.wasReplayed?.()) return;
     try {
       await discordRest.editOriginalResponse(appId, interactionToken, userMessage);
     } catch (discordError: unknown) {
-      safeLogDiscordRestError("edit_original_after_db_error", false, discordError);
+      safeLogDiscordRestError(
+        "edit_original_after_backend_error",
+        registrationStatus,
+        discordError,
+      );
     }
     return;
   }
 
-  // ここから先は DB 登録成功済み（dbRegistered: true）。Discord 通知失敗と DB 失敗を明確に区別する。
+  if (backendClient.wasReplayed?.()) return;
   try {
     await discordRest.editOriginalResponse(
       appId,
@@ -175,16 +218,9 @@ const processModalSubmissionAsync = async (params: {
       REGISTERED_EDIT_SUCCESS_MESSAGE,
     );
   } catch (discordError: unknown) {
-    safeLogDiscordRestError("edit_original_after_db_success", true, discordError);
+    safeLogDiscordRestError("edit_original_after_db_success", "registered", discordError);
     return;
   }
-
-  if (
-    "wasReplayed" in backendClient &&
-    typeof backendClient.wasReplayed === "function" &&
-    backendClient.wasReplayed()
-  )
-    return;
 
   try {
     await discordRest.sendPublicFollowUp(
@@ -193,12 +229,12 @@ const processModalSubmissionAsync = async (params: {
       formatRegisteredPostMessage(created),
     );
     console.log("Discord register interaction completed", {
-      dbRegistered: true,
+      registrationStatus: "registered",
       publicNotified: true,
       totalElapsedMs: Date.now() - startedAtMs,
     });
   } catch (discordError: unknown) {
-    safeLogDiscordRestError("public_followup", true, discordError);
+    safeLogDiscordRestError("public_followup", "registered", discordError);
     try {
       await discordRest.editOriginalResponse(
         appId,
@@ -206,7 +242,7 @@ const processModalSubmissionAsync = async (params: {
         REGISTERED_BUT_PUBLIC_NOTIFY_FAILED_MESSAGE,
       );
     } catch (fallbackError: unknown) {
-      safeLogDiscordRestError("edit_original_followup_fallback", true, fallbackError);
+      safeLogDiscordRestError("edit_original_followup_fallback", "registered", fallbackError);
     }
   }
 };
@@ -256,8 +292,13 @@ export const createBotApp = (
     const config = configResult.config;
 
     // 1. JSON パース前に raw body をバイト列で取得し、Ed25519 署名とタイムスタンプ鮮度を検証する
-    const rawBuffer = await c.req.arrayBuffer();
-    const rawBody = new Uint8Array(rawBuffer);
+    const rawBody = await readInteractionBody(c.req.raw);
+    if (!rawBody) {
+      return c.json(
+        { error: { code: "PAYLOAD_TOO_LARGE", message: "Interaction too large" } },
+        413,
+      );
+    }
 
     const verifyResult = await verifyDiscordRequestSignature({
       signatureHex: c.req.header("x-signature-ed25519"),
@@ -344,6 +385,7 @@ export const createBotApp = (
       interaction.type === INTERACTION_TYPE.APPLICATION_COMMAND &&
       "data" in interaction &&
       "name" in interaction.data &&
+      interaction.data.type === APPLICATION_COMMAND_TYPE.CHAT_INPUT &&
       interaction.data.name === REGISTER_COMMAND_NAME
     ) {
       return c.json(

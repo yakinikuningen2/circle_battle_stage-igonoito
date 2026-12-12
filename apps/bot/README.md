@@ -6,4 +6,6 @@ For local development, copy `.dev.vars.example` to `.dev.vars` and set the publi
 
 Register the guild command separately with `DISCORD_TOKEN`, `DISCORD_CLIENT_ID`, and `DISCORD_GUILD_ID` set in the invoking shell, then run `pnpm --filter @logeek/bot register:commands`. The CLI sends a single-command POST: Discord creates `/register` or updates the existing command of the same name and type without replacing other guild commands. Use a test Discord application for verification. The existing Gateway startup continues to register commands as before.
 
-The backend deduplicates the same interaction ID; replayed registrations do not send a public follow-up. Notifications are best effort and may be lost if processing stops after registration. A new interaction ID is a new request; users should check the gallery when the registration result is unknown.
+The Worker accepts up to 256 KiB per interaction and returns HTTP 413 when the streamed body exceeds this limit. Only the CHAT_INPUT command named `register` opens the modal.
+
+The backend deduplicates the same interaction ID. When the backend returns `Idempotency-Replayed: true`, the Worker leaves the original private reply untouched and skips the public follow-up. If the first attempt stops after registration but before editing the deferred reply, the reply may remain pending even after a replay. Public notifications are best effort and may be lost. A new interaction ID is a new request. Users should check the gallery when the registration result is unknown.
