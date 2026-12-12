@@ -144,6 +144,7 @@ const createServiceBindingBackendClient = (params: {
 
 const safeLogDiscordRestError = (
   phase:
+    | "get_original"
     | "edit_original_after_backend_error"
     | "edit_original_after_db_success"
     | "public_followup"
@@ -180,6 +181,30 @@ const processModalSubmissionAsync = async (params: {
   const appId = interaction.application_id;
   const interactionToken = interaction.token;
 
+  // 503 等では再送ヘッダーがなくても、初回の通知失敗案内が確定済みの場合がある。
+  const updateUnresolvedReply = async (status: RegistrationStatus, content: string) => {
+    let current: string;
+    try {
+      current = await discordRest.getOriginalContent(appId, interactionToken);
+    } catch (error) {
+      safeLogDiscordRestError("get_original", status, error);
+      return;
+    }
+    if (current !== "" && !(current === UNKNOWN_REGISTRATION_MESSAGE && status === "registered"))
+      return;
+    try {
+      await discordRest.editOriginalResponse(appId, interactionToken, content);
+    } catch (error) {
+      safeLogDiscordRestError(
+        status === "registered" && backendClient.wasReplayed?.()
+          ? "edit_original_after_db_success"
+          : "edit_original_after_backend_error",
+        status,
+        error,
+      );
+    }
+  };
+
   let created: PostResponse;
   try {
     created = await backendClient.createPost(input);
@@ -196,21 +221,14 @@ const processModalSubmissionAsync = async (params: {
       elapsedMs: Date.now() - startedAtMs,
     });
 
-    // 再送時は 201 の本文が読めない場合も初回の返信を保持する。
-    if (backendClient.wasReplayed?.()) return;
-    try {
-      await discordRest.editOriginalResponse(appId, interactionToken, userMessage);
-    } catch (discordError: unknown) {
-      safeLogDiscordRestError(
-        "edit_original_after_backend_error",
-        registrationStatus,
-        discordError,
-      );
-    }
+    await updateUnresolvedReply(registrationStatus, userMessage);
     return;
   }
 
-  if (backendClient.wasReplayed?.()) return;
+  if (backendClient.wasReplayed?.()) {
+    await updateUnresolvedReply("registered", REGISTERED_EDIT_SUCCESS_MESSAGE);
+    return;
+  }
   try {
     await discordRest.editOriginalResponse(
       appId,

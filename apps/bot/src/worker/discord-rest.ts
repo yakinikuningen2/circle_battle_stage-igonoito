@@ -3,7 +3,7 @@ import { truncateDiscordMessage } from "./register-modal";
 const DISCORD_API_BASE = "https://discord.com/api/v10";
 const DEFAULT_DISCORD_REST_TIMEOUT_MS = 10_000;
 
-export type DiscordRestOperation = "edit_original" | "public_followup";
+export type DiscordRestOperation = "get_original" | "edit_original" | "public_followup";
 
 /**
  * Interaction Token や Webhook URL を一切メッセージに含めない安全なエラー型。
@@ -11,11 +11,11 @@ export type DiscordRestOperation = "edit_original" | "public_followup";
 export class DiscordRestError extends Error {
   readonly operation: DiscordRestOperation;
   readonly statusCode?: number;
-  readonly reason: "http_error" | "timeout" | "network_error";
+  readonly reason: "http_error" | "timeout" | "network_error" | "invalid_response";
 
   constructor(options: {
     operation: DiscordRestOperation;
-    reason: "http_error" | "timeout" | "network_error";
+    reason: DiscordRestError["reason"];
     statusCode?: number;
   }) {
     super(`Discord REST ${options.operation} failed (${options.reason})`);
@@ -27,6 +27,7 @@ export class DiscordRestError extends Error {
 }
 
 export interface DiscordInteractionRestClient {
+  getOriginalContent: (applicationId: string, interactionToken: string) => Promise<string>;
   editOriginalResponse: (
     applicationId: string,
     interactionToken: string,
@@ -48,10 +49,10 @@ const sendWebhookRequest = async (params: {
   fetchFn: typeof fetch;
   timeoutMs: number;
   operation: DiscordRestOperation;
-  method: "PATCH" | "POST";
+  method: "GET" | "PATCH" | "POST";
   url: string;
-  body: Record<string, unknown>;
-}): Promise<void> => {
+  body?: Record<string, unknown>;
+}): Promise<string | undefined> => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), params.timeoutMs);
 
@@ -61,6 +62,7 @@ const sendWebhookRequest = async (params: {
     try {
       response = await invokeFetch(params.url, {
         method: params.method,
+        redirect: "manual",
         headers: {
           "Content-Type": "application/json",
         },
@@ -71,6 +73,21 @@ const sendWebhookRequest = async (params: {
       throw new DiscordRestError({
         operation: params.operation,
         reason: controller.signal.aborted ? "timeout" : "network_error",
+      });
+    }
+
+    if (response.ok && params.method === "GET") {
+      try {
+        const message = (await response.json()) as { content?: unknown; flags?: unknown };
+        // Discord の LOADING フラグは保留中の元応答を示す。
+        if (typeof message.flags === "number" && (message.flags & 128) !== 0) return "";
+        if (typeof message.content === "string") return message.content;
+      } catch {
+        // 本文や生の例外は出力しない。
+      }
+      throw new DiscordRestError({
+        operation: params.operation,
+        reason: controller.signal.aborted ? "timeout" : "invalid_response",
       });
     }
 
@@ -98,16 +115,29 @@ export const createDiscordInteractionRestClient = (
 ): DiscordInteractionRestClient => {
   const fetchFn: typeof fetch = options.fetchFn ?? ((input, init) => globalThis.fetch(input, init));
   const timeoutMs = options.timeoutMs ?? DEFAULT_DISCORD_REST_TIMEOUT_MS;
+  const originalUrl = (applicationId: string, interactionToken: string) =>
+    `${DISCORD_API_BASE}/webhooks/${encodeURIComponent(applicationId)}/${encodeURIComponent(interactionToken)}/messages/@original`;
 
   return {
+    getOriginalContent: async (applicationId, interactionToken) => {
+      const content = await sendWebhookRequest({
+        fetchFn,
+        timeoutMs,
+        operation: "get_original",
+        method: "GET",
+        url: originalUrl(applicationId, interactionToken),
+      });
+      if (content === undefined)
+        throw new DiscordRestError({ operation: "get_original", reason: "invalid_response" });
+      return content;
+    },
     editOriginalResponse: async (applicationId, interactionToken, content) => {
-      const url = `${DISCORD_API_BASE}/webhooks/${encodeURIComponent(applicationId)}/${encodeURIComponent(interactionToken)}/messages/@original`;
       await sendWebhookRequest({
         fetchFn,
         timeoutMs,
         operation: "edit_original",
         method: "PATCH",
-        url,
+        url: originalUrl(applicationId, interactionToken),
         body: {
           content: truncateDiscordMessage(content),
         },

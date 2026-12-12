@@ -541,6 +541,7 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
       ) => {
         const discordCalls: Array<{ method: string; body: Record<string, unknown> }> = [];
         const mockDiscordFetch: typeof fetch = vi.fn(async (_input, init) => {
+          if (init?.method === "GET") return Response.json({ flags: 192, content: "" });
           discordCalls.push({
             method: init?.method ?? "GET",
             body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
@@ -627,7 +628,10 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
           nowMs: () => FIXED_NOW_MS,
           backendTimeoutMs: status === 0 ? 40 : 10000,
           discordRestClient: createDiscordInteractionRestClient({
-            fetchFn: async () => new Response(null, { status: 500 }),
+            fetchFn: async (_, init) =>
+              init?.method === "GET"
+                ? Response.json({ content: "" })
+                : new Response(null, { status: 500 }),
           }),
         });
         const env = makeEnv(async () =>
@@ -644,11 +648,12 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
       },
     );
 
-    it("公開通知失敗の非公開案内を再送時にも保持し、公開通知を再試行しない", async () => {
+    it("公開通知失敗の案内を再送時の503や201で上書きせず、公開通知を再試行しない", async () => {
       const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
       const discordCalls: Array<{ method: string; body: Record<string, unknown> }> = [];
       const mockDiscordFetch: typeof fetch = vi.fn(async (_input, init) => {
         const method = init?.method ?? "GET";
+        if (method === "GET") return Response.json({ content: discordCalls.at(-1)?.body.content });
         const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
         discordCalls.push({ method, body });
         if (method === "POST") {
@@ -658,25 +663,26 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
       });
 
       let attempts = 0;
-      const mockBackendFetch: ServiceBindingFetcher["fetch"] = vi.fn(
-        async () =>
-          new Response(
-            ++attempts === 3
-              ? "not-json"
-              : JSON.stringify({
-                  id: "22222222-2222-4222-8222-222222222222",
-                  title: "LoGeek HTTP Bot Test",
-                  url: "https://example.com/project",
-                  comment: "コメントテスト",
-                  status: "published",
-                  tags: ["TypeScript"],
-                  ogpImageUrl: null,
-                  createdAt: "2026-12-09T11:00:00.000Z",
-                  updatedAt: "2026-12-09T11:00:00.000Z",
-                }),
-            { status: 201, headers: attempts > 1 ? { "Idempotency-Replayed": "true" } : {} },
-          ),
-      );
+      const mockBackendFetch: ServiceBindingFetcher["fetch"] = vi.fn(async () => {
+        attempts++;
+        if (attempts === 2) return new Response(null, { status: 503 });
+        return new Response(
+          attempts === 4
+            ? "not-json"
+            : JSON.stringify({
+                id: "22222222-2222-4222-8222-222222222222",
+                title: "LoGeek HTTP Bot Test",
+                url: "https://example.com/project",
+                comment: "コメントテスト",
+                status: "published",
+                tags: ["TypeScript"],
+                ogpImageUrl: null,
+                createdAt: "2026-12-09T11:00:00.000Z",
+                updatedAt: "2026-12-09T11:00:00.000Z",
+              }),
+          { status: 201, headers: attempts > 1 ? { "Idempotency-Replayed": "true" } : {} },
+        );
+      });
 
       const app = createBotApp({
         nowMs: () => FIXED_NOW_MS,
@@ -699,14 +705,15 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
       expect(discordCalls[2]?.method).toBe("PATCH");
       expect(discordCalls[2]?.body.content).toBe(REGISTERED_BUT_PUBLIC_NOTIFY_FAILED_MESSAGE);
 
-      // 通常の再送と、再送時の 201 本文が壊れている場合の両方を確認する。
+      // 503、正常な再送、201 本文が壊れた再送の順で確認する。
       const raw = JSON.stringify(buildModalSubmitPayload({ id: "930001" }));
-      for (let i = 0; i < 2; i++) {
+      for (let i = 0; i < 3; i++) {
         const replay = await postSigned(app, raw, env);
         await replay.flush();
         expect(discordCalls).toHaveLength(3);
       }
-      expect(mockBackendFetch).toHaveBeenCalledTimes(3);
+      expect(mockBackendFetch).toHaveBeenCalledTimes(4);
+      expect(mockDiscordFetch).toHaveBeenCalledTimes(6);
 
       const allLogged = JSON.stringify(errorSpy.mock.calls);
       expect(allLogged).not.toContain(TEST_INTERACTION_TOKEN);
@@ -714,10 +721,94 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
       expect(allLogged).not.toContain("discord.com/api");
     });
 
+    it.each(["保留", "結果不明"])(
+      "初回が%sなら再送201で非公開返信だけを登録済みに更新する",
+      async (initial) => {
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        let content = "";
+        const edits: string[] = [];
+        const discordFetch = vi.fn<typeof fetch>(async (url, init) => {
+          if (init?.method === "GET") {
+            return Response.json(content ? { content } : { flags: 192 });
+          }
+          if (init?.method === "PATCH") {
+            content = JSON.parse(String(init.body)).content;
+            edits.push(content);
+          }
+          return Response.json({});
+        });
+        const app = createBotApp({
+          nowMs: () => FIXED_NOW_MS,
+          discordRestClient: createDiscordInteractionRestClient({ fetchFn: discordFetch }),
+        });
+        const raw = JSON.stringify(buildModalSubmitPayload({ id: "930002" }));
+        if (initial === "結果不明") {
+          const first = await postSigned(
+            app,
+            raw,
+            makeEnv(async () => new Response(null, { status: 503 })),
+          );
+          await first.flush();
+          expect(content).toBe(UNKNOWN_REGISTRATION_MESSAGE);
+        }
+        const replay = await postSigned(
+          app,
+          raw,
+          makeEnv(async (_, init) =>
+            Response.json(
+              {
+                ...JSON.parse(String(init?.body)),
+                id: "33333333-3333-4333-8333-333333333333",
+                ogpImageUrl: null,
+                createdAt: "2026-12-09T11:00:00.000Z",
+                updatedAt: "2026-12-09T11:00:00.000Z",
+              },
+              { status: 201, headers: { "Idempotency-Replayed": "true" } },
+            ),
+          ),
+        );
+        await replay.flush();
+        expect(edits).toEqual(
+          initial === "保留"
+            ? [REGISTERED_EDIT_SUCCESS_MESSAGE]
+            : [UNKNOWN_REGISTRATION_MESSAGE, REGISTERED_EDIT_SUCCESS_MESSAGE],
+        );
+        expect(discordFetch.mock.calls.map(([, init]) => init?.method)).toEqual(
+          edits.flatMap(() => ["GET", "PATCH"]),
+        );
+        for (const [url] of discordFetch.mock.calls)
+          expect(String(url).endsWith("/messages/@original")).toBe(true);
+      },
+    );
+
+    it("元応答の読み取り失敗時は上書きせず、機密を記録しない", async () => {
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      const fetchFn = vi.fn<typeof fetch>(async () => new Response(TEST_INTERACTION_TOKEN));
+      const app = createBotApp({
+        nowMs: () => FIXED_NOW_MS,
+        discordRestClient: createDiscordInteractionRestClient({ fetchFn }),
+      });
+      const result = await postSigned(
+        app,
+        JSON.stringify(buildModalSubmitPayload()),
+        makeEnv(async () => new Response(null, { status: 503 })),
+      );
+      await result.flush();
+      expect(fetchFn).toHaveBeenCalledOnce();
+      expect(fetchFn.mock.calls[0]?.[1]).toMatchObject({ method: "GET", redirect: "manual" });
+      expect(log.mock.lastCall?.[1]).toMatchObject({
+        operation: "get_original",
+        reason: "invalid_response",
+      });
+      expect(JSON.stringify(log.mock.calls)).not.toContain(TEST_INTERACTION_TOKEN);
+    });
+
     it("suppresses public follow-up for concurrent replays", async () => {
       const calls: string[] = [];
       const discordFetch: typeof fetch = vi.fn(async (_input, init) => {
         calls.push(init?.method ?? "GET");
+        if (init?.method === "GET")
+          return Response.json({ content: REGISTERED_EDIT_SUCCESS_MESSAGE });
         return new Response("{}", { status: 200 });
       });
       let count = 0;
@@ -753,7 +844,7 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
     });
 
     it("rejects backend redirects without following them", async () => {
-      const discordFetch = vi.fn<typeof fetch>(async () => new Response("{}", { status: 200 }));
+      const discordFetch = vi.fn<typeof fetch>(async () => Response.json({ content: "" }));
       const backendFetch: ServiceBindingFetcher["fetch"] = vi.fn(async (_input, init) => {
         expect(init?.redirect).toBe("manual");
         return new Response(null, { status: 302, headers: { location: "https://example.com/" } });
@@ -769,8 +860,8 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
       );
       await result.flush();
       expect(backendFetch).toHaveBeenCalledTimes(1);
-      expect(discordFetch).toHaveBeenCalledTimes(1);
-      expect(JSON.parse(String(discordFetch.mock.calls[0]?.[1]?.body)).content).toBe(
+      expect(discordFetch).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(String(discordFetch.mock.calls[1]?.[1]?.body)).content).toBe(
         UNKNOWN_REGISTRATION_MESSAGE,
       );
     });

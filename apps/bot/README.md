@@ -8,4 +8,6 @@ Register the guild command separately with `DISCORD_TOKEN`, `DISCORD_CLIENT_ID`,
 
 The Worker accepts up to 256 KiB per interaction and returns HTTP 413 when the streamed body exceeds this limit. Only the CHAT_INPUT command named `register` opens the modal.
 
-The backend deduplicates the same interaction ID. When the backend returns `Idempotency-Replayed: true`, the Worker leaves the original private reply untouched and skips the public follow-up. If the first attempt stops after registration but before editing the deferred reply, the reply may remain pending even after a replay. Public notifications are best effort and may be lost. A new interaction ID is a new request. Users should check the gallery when the registration result is unknown.
+The backend deduplicates the same interaction ID. On backend errors and replays, the Worker reads the original private reply before editing it. A replayed 201 can confirm a pending or unknown result without sending another public follow-up. A later error such as 503 preserves a completed reply, including a public notification failure. If the reply cannot be read, the Worker skips the edit and the reply may remain pending. Reading and editing are separate Discord requests, so concurrent edits can still race.
+
+Public notifications are best effort and may be lost. A new interaction ID is a new request. Users should check the gallery when the registration result is unknown.
