@@ -21,7 +21,7 @@ export const buildPostDiffEvent = (input: PostDiffEventInput): PostDiffEvent => 
     return postDiffEventSchema.parse({
       ...base,
       type: "post.deleted",
-      postId: input.postId,
+      postId: input.postId.toLowerCase(),
     });
   }
 

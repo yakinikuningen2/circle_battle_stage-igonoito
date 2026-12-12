@@ -143,7 +143,7 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
   });
 
   routes.patch("/:id", internalAuth, async (c) => {
-    const id = validateInput(postIdSchema, c.req.param("id"));
+    const id = validateInput(postIdSchema, c.req.param("id")).toLowerCase();
     const rawBody = await parseJsonBody(c);
     const input = validateInput(updatePostInputSchema, rawBody);
     const updated = deps.updatePost
@@ -156,7 +156,7 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
   });
 
   routes.delete("/:id", internalAuth, async (c) => {
-    const id = validateInput(postIdSchema, c.req.param("id"));
+    const id = validateInput(postIdSchema, c.req.param("id")).toLowerCase();
     const rawBody = await parseJsonBody(c);
     const input = validateInput(deletePostInputSchema, rawBody);
     if (deps.deletePost) {

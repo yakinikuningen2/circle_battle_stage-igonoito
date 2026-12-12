@@ -232,10 +232,11 @@ export const createPostWithIdempotency = async (
 };
 
 export const updatePost = async (
-  id: string,
+  rawId: string,
   input: UpdatePostInput,
   db: Database = getDb(),
 ): Promise<PostResponse> => {
+  const id = rawId.toLowerCase();
   return db.transaction(async (tx) => {
     // 同一作品への同時 PATCH / DELETE を直列化し、所有者確認後の競合を防ぐ
     const [existingPost] = await tx.select().from(posts).where(eq(posts.id, id)).for("update");
@@ -307,10 +308,11 @@ export const updatePost = async (
 };
 
 export const deletePost = async (
-  id: string,
+  rawId: string,
   input: DeletePostInput,
   db: Database = getDb(),
 ): Promise<void> => {
+  const id = rawId.toLowerCase();
   await db.transaction(async (tx) => {
     const [existingPost] = await tx
       .select({ id: posts.id, authorDiscordId: posts.authorDiscordId })

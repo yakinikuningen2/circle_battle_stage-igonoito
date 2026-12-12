@@ -294,6 +294,43 @@ describe("書き込み成功後の差分イベント配信連携", () => {
     });
   });
 
+  it("DELETE /api/posts/:id で大文字 UUID が指定されても小文字に正規化して削除処理と post.deleted 配信を行う", async () => {
+    const emittedEvents: PostDiffEvent[] = [];
+    const deletePost = vi.fn().mockResolvedValueOnce(undefined);
+
+    const testApp = createApp({
+      postsWrite: {
+        internalApiSecret: SAMPLE_SECRET,
+        deletePost,
+        notifyPostEvent: (event) => {
+          emittedEvents.push(event);
+        },
+      },
+    });
+
+    const uppercaseId = SAMPLE_POST_ID.toUpperCase();
+    const res = await testApp.request(`/api/posts/${uppercaseId}`, {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": SAMPLE_SECRET,
+      },
+      body: JSON.stringify({
+        authorDiscordId: "123456789012345678",
+      }),
+    });
+
+    expect(res.status).toBe(204);
+    expect(deletePost).toHaveBeenCalledWith(SAMPLE_POST_ID, {
+      authorDiscordId: "123456789012345678",
+    });
+    expect(emittedEvents).toHaveLength(1);
+    expect(emittedEvents[0]).toMatchObject({
+      type: "post.deleted",
+      postId: SAMPLE_POST_ID,
+    });
+  });
+
   it("配信処理が失敗しても書き込み API の成功応答には影響しない", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const samplePost = createSamplePost();

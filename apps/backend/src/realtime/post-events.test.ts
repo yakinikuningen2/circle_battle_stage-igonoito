@@ -51,8 +51,15 @@ describe("buildPostDiffEvent / notifyPostEventBestEffort", () => {
     expect(result.stdout.trim()).toBe("function");
   });
 
-  it("POST_BROADCAST_HUB 未設定時は何もせず正常終了する", () => {
-    const event = buildPostDiffEvent({ type: "post.deleted", postId: SAMPLE_POST_ID });
+  it("POST_BROADCAST_HUB 未設定時は何もせず正常終了し、post.deleted の UUID を小文字正規化する", () => {
+    const event = buildPostDiffEvent({
+      type: "post.deleted",
+      postId: SAMPLE_POST_ID.toUpperCase(),
+    });
+    expect(event).toMatchObject({
+      type: "post.deleted",
+      postId: SAMPLE_POST_ID,
+    });
     expect(() =>
       notifyPostEventBestEffort({
         hubNamespace: undefined,

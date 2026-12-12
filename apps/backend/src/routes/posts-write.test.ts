@@ -985,6 +985,27 @@ describe("DELETE /api/posts/:id", () => {
     expect(fake.postTagStore).toEqual([]);
   });
 
+  it("所有者が大文字 UUID で削除リクエストを送っても正規化して 204 で削除できる", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const fake = createSeededFakeDb();
+    const testApp = createTestApp({
+      deletePost: (id, input) => deletePost(id, input, fake.db),
+    });
+
+    const res = await testApp.request(`/api/posts/${SAMPLE_POST_ID.toUpperCase()}`, {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({ authorDiscordId: OWNER_ID }),
+    });
+
+    expect(res.status).toBe(204);
+    expect(fake.postStore.has(SAMPLE_POST_ID)).toBe(false);
+    expect(fake.postTagStore).toEqual([]);
+  });
+
   it("所有者不一致の場合は 403 FORBIDDEN を返し DB から削除しない", async () => {
     process.env.INTERNAL_API_SECRET = TEST_SECRET;
     const fake = createSeededFakeDb();
