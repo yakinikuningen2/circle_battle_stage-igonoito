@@ -42,9 +42,11 @@ export function PostDetailModal({ post, onClose }: { post: PostResponse; onClose
       <span className={`detail-status status-${post.status}`}>
         {post.status === "wip" ? "開発中" : "公開中"}
       </span>
-      {safeImage?.success && (
+      {safeImage?.success ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img className="post-modal-image" src={safeImage.data} alt="" />
+      ) : (
+        <p className="muted">画像なし</p>
       )}
       {post.comment && <p className="description">{post.comment}</p>}
       {post.tags.length > 0 && (

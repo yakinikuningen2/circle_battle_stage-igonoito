@@ -23,6 +23,7 @@ describe("PostDetailModal", () => {
     expect(html).toContain("#CSS");
     expect(html).toContain("開発中");
     expect(html).toContain('src="https://example.com/image.png"');
+    expect(html).not.toContain("画像なし");
     expect(html).toContain('href="https://example.com/project"');
     expect(html).toContain('rel="noopener noreferrer"');
     expect(html).toContain('aria-label="閉じる"');
@@ -36,6 +37,7 @@ describe("PostDetailModal", () => {
       />,
     );
     expect(html).not.toContain("<img");
+    expect(html).toContain("画像なし");
     expect(html).not.toContain("<a ");
   });
 });
