@@ -151,4 +151,122 @@ describe("PostEvents", () => {
     expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [base] });
     client.stop();
   });
+
+  it("discards a previous connection's buffered update after a deletion during disconnection", async () => {
+    let finishOld!: (posts: PostResponse[]) => void;
+    vi.mocked(fetchPosts)
+      .mockResolvedValueOnce([base])
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishOld = resolve;
+          }),
+      )
+      .mockResolvedValueOnce([]);
+    const publish = vi.fn();
+    const client = new PostEvents(publish);
+    client.start();
+    await flush();
+    const first = FakeSocket.instances[0]!;
+    first.message({ ...envelope, type: "connected" });
+    first.message({ ...envelope, type: "post.updated", post: updated });
+    first.close();
+    await vi.advanceTimersByTimeAsync(1000);
+    FakeSocket.instances[1]!.message({ ...envelope, type: "connected" });
+    await flush();
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [] });
+    finishOld([base]);
+    await flush();
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [] });
+    client.stop();
+  });
+
+  it("increases reconnect delays for short connections and resets only after a stable connection", async () => {
+    vi.mocked(fetchPosts).mockResolvedValue([]);
+    const client = new PostEvents(vi.fn());
+    client.start();
+    await flush();
+    FakeSocket.instances[0]!.message({ ...envelope, type: "connected" });
+    await flush();
+    FakeSocket.instances[0]!.close();
+    await vi.advanceTimersByTimeAsync(1000);
+    FakeSocket.instances[1]!.message({ ...envelope, type: "connected" });
+    await flush();
+    FakeSocket.instances[1]!.close();
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(FakeSocket.instances).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    const stable = FakeSocket.instances[2]!;
+    stable.message({ ...envelope, type: "connected" });
+    await flush();
+    await vi.advanceTimersByTimeAsync(30_000);
+    stable.message("pong");
+    await vi.advanceTimersByTimeAsync(30_000);
+    stable.message("pong");
+    stable.close();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(FakeSocket.instances).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(FakeSocket.instances).toHaveLength(4);
+    client.stop();
+  });
+
+  it("reconnects when pong is missing and does not reconnect when pong arrives", async () => {
+    vi.mocked(fetchPosts).mockResolvedValue([]);
+    const client = new PostEvents(vi.fn());
+    client.start();
+    await flush();
+    const first = FakeSocket.instances[0]!;
+    first.message({ ...envelope, type: "connected" });
+    await flush();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(first.send).toHaveBeenCalledWith("ping");
+    first.message("pong");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(first.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(first.close).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(FakeSocket.instances).toHaveLength(2);
+    client.stop();
+  });
+
+  it("reconnects after a pong timeout even if the socket does not report close", async () => {
+    vi.mocked(fetchPosts).mockResolvedValue([]);
+    const client = new PostEvents(vi.fn());
+    client.start();
+    await flush();
+    const socket = FakeSocket.instances[0]!;
+    socket.close.mockImplementation(() => {});
+    socket.message({ ...envelope, type: "connected" });
+    await flush();
+    await vi.advanceTimersByTimeAsync(41_000);
+    expect(socket.close).toHaveBeenCalledOnce();
+    expect(FakeSocket.instances).toHaveLength(2);
+    client.stop();
+  });
+
+  it("schedules periodic synchronization from completion rather than timer start", async () => {
+    vi.stubEnv("NEXT_PUBLIC_API_URL", "ftp://api.example.com");
+    let finish!: (posts: PostResponse[]) => void;
+    vi.mocked(fetchPosts)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      )
+      .mockResolvedValue([]);
+    const client = new PostEvents(vi.fn());
+    client.start();
+    await vi.advanceTimersByTimeAsync(8000);
+    finish([base]);
+    await flush();
+    await vi.advanceTimersByTimeAsync(179_999);
+    expect(fetchPosts).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchPosts).toHaveBeenCalledTimes(2);
+    client.stop();
+  });
 });
