@@ -104,7 +104,7 @@ describe("computeCreatePostRequestHash", () => {
 
     const dupTagsParsed = createPostInputSchema.parse({
       ...baseRaw,
-      tags: ["TypeScript", "Hono", "TypeScript", " Hono "],
+      tags: ["TypeScript", "Hono", "TypeScript", " Hono ", "typescript"],
     });
     const uniqueTagsParsed = createPostInputSchema.parse({
       ...baseRaw,

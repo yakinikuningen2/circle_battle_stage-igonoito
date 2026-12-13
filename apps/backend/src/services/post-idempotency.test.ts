@@ -13,6 +13,7 @@ import { createPostsWriteRoutes } from "../routes/posts-write";
 import type { BackendAppEnv } from "../types/bindings";
 import {
   computeCreatePostRequestHash,
+  computeLegacyCreatePostRequestHash,
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_KEY_TTL_MS,
   IDEMPOTENCY_REPLAYED_HEADER,
@@ -486,6 +487,66 @@ describe("POST /api/posts 冪等性制御（Idempotency-Key）", () => {
       expect(stored?.requestHash).toBe(computeCreatePostRequestHash(input));
       expect(stored?.responsePayload).toEqual(result.post);
       expect(stored?.expiresAt.getTime()).toBe(FIXED_NOW.getTime() + IDEMPOTENCY_KEY_TTL_MS);
+    });
+
+    it("デプロイ前に旧ハッシュ（大文字・小文字区別タグ）で保存された既存冪等キーの再送を 409 にせずリプレイ成功させる", async () => {
+      const legacyBody = {
+        ...sampleRequestBody,
+        tags: ["React", "react"],
+      };
+      const legacyInput = createPostInputSchema.parse(legacyBody);
+      const savedPostId = "11111111-1111-4111-8111-000000000077";
+      const savedResponse: PostResponse = {
+        id: savedPostId,
+        title: legacyInput.title,
+        url: legacyInput.url,
+        comment: legacyInput.comment,
+        status: legacyInput.status,
+        tags: ["React", "react"],
+        ogpImageUrl: null,
+        createdAt: FIXED_NOW.toISOString(),
+        updatedAt: FIXED_NOW.toISOString(),
+      };
+      const key = "legacy-predeploy-key-001";
+      const fake = createTransactionalFakeDb({
+        initialIdempotencyRecords: [
+          {
+            key,
+            requestHash: computeLegacyCreatePostRequestHash(legacyInput),
+            postId: savedPostId,
+            responsePayload: savedResponse,
+            createdAt: FIXED_NOW,
+            expiresAt: new Date(FIXED_NOW.getTime() + IDEMPOTENCY_KEY_TTL_MS),
+          },
+        ],
+      });
+      const app = createRouteApp(fake.db);
+
+      const replayRes = await app.request("/api/posts", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Internal-Secret": TEST_SECRET,
+          [IDEMPOTENCY_KEY_HEADER]: key,
+        },
+        body: JSON.stringify(legacyBody),
+      });
+
+      expect(replayRes.status).toBe(201);
+      expect(replayRes.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBe("true");
+      expect(await replayRes.json()).toEqual(savedResponse);
+
+      // 内容が異なる別リクエスト（例：["React"] のみ）は従来どおり 409 CONFLICT とする
+      const diffRes = await app.request("/api/posts", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Internal-Secret": TEST_SECRET,
+          [IDEMPOTENCY_KEY_HEADER]: key,
+        },
+        body: JSON.stringify({ ...legacyBody, tags: ["React"] }),
+      });
+      expect(diffRes.status).toBe(409);
     });
 
     it("同一キー・同一内容の再送は 201・初回同一 PostResponse・Idempotency-Replayed: true を返し、作品・タグの新規登録処理を実行しない", async () => {

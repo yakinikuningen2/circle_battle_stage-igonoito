@@ -6,6 +6,7 @@
 - マイグレーション SQL:
   - [`apps/backend/drizzle/0000_sad_joystick.sql`](../../apps/backend/drizzle/0000_sad_joystick.sql)
   - [`apps/backend/drizzle/0001_add_post_idempotency_keys.sql`](../../apps/backend/drizzle/0001_add_post_idempotency_keys.sql)
+  - [`apps/backend/drizzle/0002_add_post_tags_source.sql`](../../apps/backend/drizzle/0002_add_post_tags_source.sql)
 
 ---
 
@@ -23,6 +24,7 @@ erDiagram
     post_status status "NOT NULL, DEFAULT 'wip' (ENUM: wip | published)"
     text ogp_image_url "NULL"
     varchar(64) author_discord_id "NOT NULL (非公開・API非露出)"
+    integer tag_version "NOT NULL, DEFAULT 1 (タグ編集競合検出用・非露出)"
     timestamptz created_at "NOT NULL, DEFAULT now()"
     timestamptz updated_at "NOT NULL, DEFAULT now()"
   }
@@ -36,6 +38,7 @@ erDiagram
   post_tags {
     uuid post_id PK,FK "NOT NULL, FK -> posts.id (ON DELETE CASCADE)"
     uuid tag_id PK,FK "NOT NULL, FK -> tags.id (ON DELETE CASCADE)"
+    varchar(16) source "NOT NULL, DEFAULT 'manual' (CHECK: 'manual' | 'auto')"
   }
 
   post_idempotency_keys {
@@ -83,6 +86,7 @@ erDiagram
 | `status` | `post_status` | NOT NULL | `'wip'` | — | 公開ステータス（`'wip'` / `'published'`） |
 | `ogp_image_url` | `text` | NULL | なし | — | OGP 画像 URL（任意） |
 | `author_discord_id` | `varchar(64)` | NOT NULL | なし | — | 投稿者の Discord ID（所有者検証用・**外部 API レスポンス非露出**） |
+| `tag_version` | `integer` | NOT NULL | `1` | — | タグ編集・URL変更の競合検出用バージョン（**外部 API レスポンス非露出**） |
 | `created_at` | `timestamp with time zone` | NOT NULL | `now()` | — | 作成日時（UTC） |
 | `updated_at` | `timestamp with time zone` | NOT NULL | `now()` | — | 更新日時（UTC） |
 
@@ -100,6 +104,7 @@ erDiagram
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `post_id` | `uuid` | NOT NULL | なし | 複合 `PRIMARY KEY`, `FK -> posts(id) ON DELETE CASCADE` | 作品 ID |
 | `tag_id` | `uuid` | NOT NULL | なし | 複合 `PRIMARY KEY`, `FK -> tags(id) ON DELETE CASCADE` | タグ ID |
+| `source` | `varchar(16)` | NOT NULL | `'manual'` | `CHECK (source IN ('manual', 'auto'))` | タグ付与元区分（`'manual'` 手動 / `'auto'` URL自動抽出） |
 
 ### 3.4 `public.post_idempotency_keys`（登録 API 冪等性管理）
 
@@ -129,6 +134,7 @@ erDiagram
 | 制約名 | 対象テーブル | 条件式 | 意図 |
 | :--- | :--- | :--- | :--- |
 | `post_idempotency_keys_post_id_payload_check` | `post_idempotency_keys` | `"post_id" IS NULL OR ("response_payload" IS NOT NULL AND jsonb_typeof("response_payload") = 'object')` | `post_id` 存在時に SQL `NULL`・JSONB `'null'::jsonb`・非オブジェクト（配列／スカラー）の保存を物理拒否しつつ、予約時（`NULL`/`NULL`）・完了時（UUID/JSON オブジェクト）・削除後（`NULL`/JSON オブジェクト）の 3 状態を許可 |
+| `post_tags_source_check` | `post_tags` | `"source" IN ('manual', 'auto')` | タグ付与元区分が `'manual'` または `'auto'` であることを保証し、URL 変更時に旧自動抽出タグのみを安全に差し替える |
 
 ### 4.3 主キー・一意制約・インデックス
 
@@ -151,13 +157,14 @@ erDiagram
 
 - **対象**: Discord HTTP Interaction 等のリトライによる同一操作の二重登録防止（利用者が新たに `/register` を再送した別 `interaction.id` とは区別する）。
 - **処理順序**: `internalAuth`（認証）→ JSON パース → `createPostInputSchema`（Zod 検証）→ `Idempotency-Key` 形式検証（1〜128 文字、半角印字可能 ASCII）→ DB 処理。認証・入力検証をバイパスするリプレイ経路は作らない。
-- **ハッシュ正規化**: Zod 検証後（`trim()`・デフォルト値補完済み）の 6 項目を固定順 `["title", "url", "comment", "status", "tags", "authorDiscordId"]` でシリアライズし SHA-256（小文字 64 桁 hex）化。`tags` は既存 `createPost` と同じく先出順の重複除去（`Array.from(new Set(input.tags))`）を適用し、順序違いは別内容（`409`）として扱う。
+- **ハッシュ正規化**: Zod 検証後（`trim()`・デフォルト値補完済み）の 6 項目を固定順 `["title", "url", "comment", "status", "tags", "authorDiscordId"]` でシリアライズし SHA-256（小文字 64 桁 hex）化。`tags` は自動抽出マージと基準を統一し、大文字・小文字を区別しない先出順重複除去＋最大 10 件（`mergePostTags(..., [], 10)`）を適用し、順序違いは別内容（`409`）として扱う。なお、変更前（24 時間保持期限内）に保存された既存キーの互換性維持のため、照合時は旧方式（大文字・小文字区別の `Array.from(new Set(input.tags))`）のハッシュとも一致判定を行う。
 - **単一トランザクション（`READ COMMITTED` 明示）**:
   1. 先頭で `INSERT INTO post_idempotency_keys (...) ON CONFLICT (key) DO NOTHING RETURNING key` によりキーを予約。
-  2. 予約成功（1 行）時は、作品登録・タグ登録・コミット前 `postResponseSchema.parse()` 検証・**同一 `UPDATE`** での `post_id` + `response_payload` 保存（1 行更新確認）を単一トランザクションで完結。途中失敗時は全体ロールバック。
+  2. 予約成功（1 行）時は、作品登録・手動タグ登録・コミット前 `postResponseSchema.parse()` 検証・**同一 `UPDATE`** での `post_id` + `response_payload` 保存（1 行更新確認）を単一トランザクションで完結。途中失敗時は全体ロールバック。
+     - ※ GitHub 言語タグ等の外部自動抽出は Phase 1 コミット後（トランザクション・Hyperdrive 接続外）に best-effort で `post_tags`（`source = 'auto'`）および `posts.updated_at` / `posts.tag_version` へ反映するが、**初回成功応答とリプレイ応答の同一性を維持するため、確定済みの `response_payload` および `Idempotency-Key` 付き初回 201 レスポンスは上書きしない。**
   3. 予約競合（0 行）時は `READ COMMITTED` の最新スナップショットで既存行を `SELECT` し、以下を判定する：
      - 取得不能: 汎用 `500`（暗黙の新規登録へ移行しない）
-     - `request_hash` 不一致: `409 CONFLICT`
+     - `request_hash` 不一致（現行ハッシュ・移行互換用旧ハッシュのいずれとも不一致）: `409 CONFLICT`
      - 保存済み `response_payload` の `postResponseSchema.safeParse()` 失敗または `id !== post_id`: 汎用 `500`（新規登録禁止）
      - `post_id IS NULL`（削除済み作品）: `409 CONFLICT`（作品復活禁止）
      - 一致・有効: `201 Created`＋初回同一 `PostResponse`＋`Idempotency-Replayed: true`（既存 `apps/bot/src/services/backend-client.ts` の `status === 201` 契約と互換）

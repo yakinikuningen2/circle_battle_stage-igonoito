@@ -1,0 +1,978 @@
+import type { CreatePostInput, UpdatePostInput } from "@logeek/shared";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Database } from "../db/client";
+import { postIdempotencyKeys, postTags, posts, tags } from "../db/schema";
+import { computeCreatePostRequestHash } from "../utils/idempotency";
+import {
+  extractMetadataFromUrl,
+  extractMetadataSafely,
+  mergePostTags,
+  parseGitHubRepositoryUrl,
+} from "./metadata-extractor";
+import { createPost, createPostWithIdempotency, updatePost } from "./post-write-service";
+
+const SAMPLE_POST_ID = "550e8400-e29b-41d4-a716-446655440001";
+const SAMPLE_OWNER_ID = "123456789012345678";
+const FIXED_NOW = new Date("2026-12-12T08:00:00.000Z");
+
+describe("parseGitHubRepositoryUrl", () => {
+  it("GitHub リポジトリ URL から owner / repo を抽出する", () => {
+    expect(parseGitHubRepositoryUrl("https://github.com/logeek/gallery")).toEqual({
+      owner: "logeek",
+      repo: "gallery",
+    });
+    expect(parseGitHubRepositoryUrl("https://www.github.com/logeek/gallery.git")).toEqual({
+      owner: "logeek",
+      repo: "gallery",
+    });
+    expect(
+      parseGitHubRepositoryUrl("https://github.com/logeek/gallery/tree/main/apps/backend"),
+    ).toEqual({
+      owner: "logeek",
+      repo: "gallery",
+    });
+  });
+
+  it("GitHub 以外の URL や予約パス・不正パスでは null を返す", () => {
+    expect(parseGitHubRepositoryUrl("https://example.com/logeek/gallery")).toBeNull();
+    expect(parseGitHubRepositoryUrl("https://github.com/settings/profile")).toBeNull();
+    expect(parseGitHubRepositoryUrl("https://github.com/logeek")).toBeNull();
+    expect(parseGitHubRepositoryUrl("http://127.0.0.1/logeek/gallery")).toBeNull();
+  });
+});
+
+describe("mergePostTags", () => {
+  it("手動タグを優先し、大文字小文字を区別せず重複除外して最大10件に収める", () => {
+    const merged = mergePostTags(
+      ["TypeScript", "Hono"],
+      ["typescript", "React", "Go", "CSS", "Shell", "Dockerfile", "Rust", "SQL", "HTML", "Lua"],
+    );
+
+    expect(merged).toHaveLength(10);
+    expect(merged.slice(0, 3)).toEqual(["TypeScript", "Hono", "React"]);
+    expect(merged.filter((tag) => tag.toLowerCase() === "typescript")).toHaveLength(1);
+  });
+});
+
+describe("extractMetadataFromUrl / extractMetadataSafely", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("GitHub リポジトリの使用言語比率上位から技術タグを生成し、トークンは api.github.com のみに送る", async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          CSS: 1200,
+          TypeScript: 48000,
+          JavaScript: 3500,
+          HTML: 800,
+          Shell: 500,
+          Dockerfile: 300,
+          IgnoredEmpty: 0,
+          ExtremelyLongLanguageNameExceedingThirtyCharacters: 999999,
+        }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        },
+      ),
+    );
+
+    const extracted = await extractMetadataFromUrl("https://github.com/logeek/gallery", {
+      githubToken: "ghp_dummy_token_value",
+      fetchFn,
+    });
+
+    expect(extracted).toEqual({
+      tags: ["TypeScript", "JavaScript", "CSS", "HTML", "Shell"],
+      ogpImageUrl: null,
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(fetchFn.mock.calls[0]?.[0]).toBe(
+      "https://api.github.com/repos/logeek/gallery/languages",
+    );
+    const headers = new Headers(fetchFn.mock.calls[0]?.[1]?.headers);
+    expect(headers.get("authorization")).toBe("Bearer ghp_dummy_token_value");
+  });
+
+  it("一般の外部 URL はセキュリティ保護のため外部取得を行わず空結果を返す", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+
+    const extracted = await extractMetadataSafely("https://example.com/my-app", {
+      fetchFn,
+    });
+
+    expect(extracted).toEqual({ tags: [], ogpImageUrl: null });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("GitHub API の障害・不正 JSON・タイムアウト時も例外を投げず空結果にフォールバックし、トークンをログに出さない", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new Error("token=ghp_super_secret_should_not_leak"))
+      .mockResolvedValueOnce(
+        new Response("not-json", {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+
+    const errFallback = await extractMetadataSafely("https://github.com/logeek/gallery", {
+      githubToken: "ghp_super_secret_should_not_leak",
+      fetchFn,
+    });
+    expect(errFallback).toEqual({ tags: [], ogpImageUrl: null });
+
+    const jsonFallback = await extractMetadataSafely("https://github.com/logeek/gallery", {
+      fetchFn,
+    });
+    expect(jsonFallback).toEqual({ tags: [], ogpImageUrl: null });
+
+    const logged = JSON.stringify(warnSpy.mock.calls);
+    expect(logged).not.toContain("ghp_super_secret_should_not_leak");
+  });
+});
+
+const extractStringParams = (condition: unknown): string[] => {
+  const params: string[] = [];
+  const visit = (node: unknown): void => {
+    if (!node || typeof node !== "object") {
+      return;
+    }
+    if ("queryChunks" in node && Array.isArray((node as { queryChunks: unknown[] }).queryChunks)) {
+      for (const chunk of (node as { queryChunks: unknown[] }).queryChunks) {
+        visit(chunk);
+      }
+      return;
+    }
+    if ("value" in node) {
+      const val = (node as { value: unknown }).value;
+      if (typeof val === "string") {
+        params.push(val);
+      }
+    }
+  };
+  visit(condition);
+  return params;
+};
+
+interface FakePostTagEntry {
+  postId: string;
+  tagId: string;
+  source: "manual" | "auto";
+}
+
+const createMinimalWriteFakeDb = (initial?: {
+  url?: string;
+  tags?: Array<{ name: string; source: "manual" | "auto" }>;
+}) => {
+  const postStore = new Map<
+    string,
+    {
+      id: string;
+      title: string;
+      url: string;
+      comment: string;
+      status: "wip" | "published";
+      ogpImageUrl: string | null;
+      authorDiscordId: string;
+      tagVersion: number;
+      createdAt: Date;
+      updatedAt: Date;
+    }
+  >();
+  if (initial) {
+    postStore.set(SAMPLE_POST_ID, {
+      id: SAMPLE_POST_ID,
+      title: "既存作品",
+      url: initial.url ?? "https://example.com/old",
+      comment: "",
+      status: "wip",
+      ogpImageUrl: null,
+      authorDiscordId: SAMPLE_OWNER_ID,
+      tagVersion: 1,
+      createdAt: FIXED_NOW,
+      updatedAt: FIXED_NOW,
+    });
+  }
+
+  let tagSeq = 0;
+  const tagMap = new Map<string, string>();
+  let postTagRows: FakePostTagEntry[] = [];
+  for (const initialTag of initial?.tags ?? []) {
+    tagSeq += 1;
+    const tagId = `tag-${tagSeq}`;
+    tagMap.set(initialTag.name, tagId);
+    postTagRows.push({
+      postId: SAMPLE_POST_ID,
+      tagId,
+      source: initialTag.source,
+    });
+  }
+
+  const idempotencyRecords = new Map<
+    string,
+    {
+      key: string;
+      requestHash: string;
+      postId: string | null;
+      responsePayload: unknown;
+    }
+  >();
+
+  let transactionStarted = false;
+  let extractedCalledInsideTx = false;
+  let commitCount = 0;
+
+  const db = {
+    transaction: async (cb: (tx: unknown) => Promise<unknown>) => {
+      transactionStarted = true;
+      try {
+        const tx = {
+          insert: (table: unknown) => ({
+            values: (values: unknown) => {
+              if (table === posts) {
+                const v = values as Record<string, unknown>;
+                const row = {
+                  id: SAMPLE_POST_ID,
+                  title: v.title as string,
+                  url: v.url as string,
+                  comment: (v.comment as string) ?? "",
+                  status: (v.status as "wip" | "published") ?? "wip",
+                  ogpImageUrl: (v.ogpImageUrl as string | null) ?? null,
+                  authorDiscordId: v.authorDiscordId as string,
+                  tagVersion: 1,
+                  createdAt: FIXED_NOW,
+                  updatedAt: FIXED_NOW,
+                };
+                postStore.set(row.id, row);
+                return { returning: async () => [row] };
+              }
+              if (table === tags) {
+                const tagValues = Array.isArray(values) ? values : [values];
+                for (const item of tagValues as Array<{ name: string }>) {
+                  if (!tagMap.has(item.name)) {
+                    tagSeq += 1;
+                    tagMap.set(item.name, `tag-${tagSeq}`);
+                  }
+                }
+                return { onConflictDoNothing: async () => {} };
+              }
+              if (table === postTags) {
+                const rows = values as Array<{
+                  postId: string;
+                  tagId: string;
+                  source?: "manual" | "auto";
+                }>;
+                for (const row of rows) {
+                  if (
+                    !postTagRows.some(
+                      (existing) => existing.postId === row.postId && existing.tagId === row.tagId,
+                    )
+                  ) {
+                    postTagRows.push({
+                      postId: row.postId,
+                      tagId: row.tagId,
+                      source: row.source ?? "manual",
+                    });
+                  }
+                }
+                return { onConflictDoNothing: async () => {} };
+              }
+              if (table === postIdempotencyKeys) {
+                const rec = values as { key: string; requestHash: string };
+                const exists = idempotencyRecords.has(rec.key);
+                if (!exists) {
+                  idempotencyRecords.set(rec.key, {
+                    key: rec.key,
+                    requestHash: rec.requestHash,
+                    postId: null,
+                    responsePayload: null,
+                  });
+                }
+                return {
+                  onConflictDoNothing: () => ({
+                    returning: async () => (exists ? [] : [{ key: rec.key }]),
+                  }),
+                };
+              }
+              return {};
+            },
+          }),
+          update: (table: unknown) => ({
+            set: (values: Record<string, unknown>) => ({
+              where: (condition: unknown) => ({
+                returning: async () => {
+                  if (table === postIdempotencyKeys) {
+                    const [targetKey] = extractStringParams(condition);
+                    const entry = targetKey
+                      ? idempotencyRecords.get(targetKey)
+                      : Array.from(idempotencyRecords.values())[0];
+                    if (entry) {
+                      if (values.postId !== undefined) {
+                        entry.postId = values.postId as string;
+                      }
+                      if (values.responsePayload !== undefined) {
+                        entry.responsePayload = values.responsePayload;
+                      }
+                      return [{ key: entry.key }];
+                    }
+                    return [];
+                  }
+                  if (table === posts) {
+                    const [targetId] = extractStringParams(condition);
+                    const existing = targetId ? postStore.get(targetId) : undefined;
+                    if (!existing) {
+                      return [];
+                    }
+                    const next = { ...existing, ...values };
+                    postStore.set(existing.id, next);
+                    return [next];
+                  }
+                  return [];
+                },
+              }),
+            }),
+          }),
+          delete: (table: unknown) => ({
+            where: async (condition: unknown) => {
+              if (table !== postTags) {
+                return;
+              }
+              const [targetPostId, targetSource] = extractStringParams(condition);
+              postTagRows = postTagRows.filter((row) => {
+                if (row.postId !== targetPostId) {
+                  return true;
+                }
+                if (targetSource !== undefined) {
+                  return row.source !== targetSource;
+                }
+                return false;
+              });
+            },
+          }),
+          select: () => ({
+            from: (table: unknown) => {
+              if (table === tags) {
+                return {
+                  where: async () =>
+                    Array.from(tagMap.entries()).map(([name, id]) => ({ id, name })),
+                };
+              }
+              if (table === postTags) {
+                return {
+                  innerJoin: () => ({
+                    where: (condition: unknown) => ({
+                      orderBy: async () => {
+                        const [targetPostId] = extractStringParams(condition);
+                        const nameById = new Map(
+                          Array.from(tagMap.entries()).map(([name, id]) => [id, name]),
+                        );
+                        return postTagRows
+                          .filter((row) => row.postId === targetPostId)
+                          .map((row) => ({
+                            name: nameById.get(row.tagId) ?? "",
+                            source: row.source,
+                          }))
+                          .filter((row) => row.name.length > 0)
+                          .sort((a, b) => a.name.localeCompare(b.name));
+                      },
+                    }),
+                  }),
+                };
+              }
+              if (table === postIdempotencyKeys) {
+                return {
+                  where: async (condition: unknown) => {
+                    const [targetKey] = extractStringParams(condition);
+                    const entry = targetKey ? idempotencyRecords.get(targetKey) : undefined;
+                    return entry ? [entry] : [];
+                  },
+                };
+              }
+              if (table === posts) {
+                return {
+                  where: (condition: unknown) => ({
+                    for: async () => {
+                      const [targetPostId] = extractStringParams(condition);
+                      const row = targetPostId ? postStore.get(targetPostId) : undefined;
+                      return row ? [row] : [];
+                    },
+                  }),
+                };
+              }
+              return { where: async () => [] };
+            },
+          }),
+        };
+        const res = await cb(tx);
+        commitCount += 1;
+        return res;
+      } finally {
+        transactionStarted = false;
+      }
+    },
+  } as unknown as Database;
+
+  const getAttachedTagsWithSource = () => {
+    const nameById = new Map(Array.from(tagMap.entries()).map(([name, id]) => [id, name]));
+    return postTagRows.map((row) => ({
+      name: nameById.get(row.tagId) ?? "",
+      source: row.source,
+    }));
+  };
+
+  return {
+    db,
+    postStore,
+    getAttachedTagsWithSource,
+    getCommitCount: () => commitCount,
+    markExtractorCalled: () => {
+      if (transactionStarted) {
+        extractedCalledInsideTx = true;
+      }
+    },
+    wasExtractorCalledInsideTx: () => extractedCalledInsideTx,
+  };
+};
+
+describe("post-write-service とメタデータ抽出連携", () => {
+  it("createPostWithIdempotency で本体確定後にトランザクション外で抽出し、リプレイ時は外部取得を行わない", async () => {
+    const fake = createMinimalWriteFakeDb();
+    const input: CreatePostInput = {
+      title: "GitHub 連携作品",
+      url: "https://github.com/logeek/gallery",
+      comment: "テスト",
+      status: "published",
+      tags: ["Hono"],
+      authorDiscordId: SAMPLE_OWNER_ID,
+    };
+    const extractMetadata = vi.fn().mockImplementation(async () => {
+      fake.markExtractorCalled();
+      expect(fake.postStore.has(SAMPLE_POST_ID)).toBe(true);
+      expect(fake.getCommitCount()).toBe(1);
+      return { tags: ["TypeScript", "Hono"], ogpImageUrl: null };
+    });
+
+    const created = await createPostWithIdempotency(input, fake.db, {
+      idempotencyKey: "interaction-123",
+      now: () => FIXED_NOW,
+      extractMetadata,
+    });
+
+    expect(fake.wasExtractorCalledInsideTx()).toBe(false);
+    expect(created.replayed).toBe(false);
+    // #47 の応答同一性維持のため、確定済み responsePayload・初回応答は手動タグのみを保持する
+    expect(created.post.tags).toEqual(["Hono"]);
+    expect(extractMetadata).toHaveBeenCalledTimes(1);
+    expect(fake.getAttachedTagsWithSource()).toEqual([
+      { name: "Hono", source: "manual" },
+      { name: "TypeScript", source: "auto" },
+    ]);
+    // DB 上の posts.updatedAt は自動タグ追加時に更新される
+    const savedRow = fake.postStore.get(SAMPLE_POST_ID);
+    expect(savedRow?.updatedAt.getTime()).toBeGreaterThan(FIXED_NOW.getTime());
+
+    // 同一キー再送時、抽出 API を呼ばず初回と完全に同一の確定済み応答を返す
+    const replayed = await createPostWithIdempotency(input, fake.db, {
+      idempotencyKey: "interaction-123",
+      now: () => FIXED_NOW,
+      extractMetadata,
+    });
+    expect(replayed.replayed).toBe(true);
+    expect(replayed.post).toEqual(created.post);
+    expect(extractMetadata).toHaveBeenCalledTimes(1);
+    expect(computeCreatePostRequestHash(input)).toBeTypeOf("string");
+  });
+
+  it("Idempotency-Key なしの createPost では自動タグ抽出結果と更新後 updatedAt を返す", async () => {
+    const fake = createMinimalWriteFakeDb();
+    const created = await createPost(
+      {
+        title: "GitHub 連携作品",
+        url: "https://github.com/logeek/gallery",
+        comment: "",
+        status: "published",
+        tags: ["React", "react"],
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: vi.fn().mockResolvedValue({
+          tags: ["TypeScript", "REACT"],
+          ogpImageUrl: null,
+        }),
+      },
+    );
+
+    expect(created.tags).toEqual(["React", "TypeScript"]);
+    expect(new Date(created.updatedAt).getTime()).toBeGreaterThan(
+      new Date(created.createdAt).getTime(),
+    );
+    expect(fake.getAttachedTagsWithSource()).toEqual([
+      { name: "React", source: "manual" },
+      { name: "TypeScript", source: "auto" },
+    ]);
+  });
+
+  it("外部 API 応答の遅延中に URL 変更または後続編集が確定した場合、古い自動抽出結果は保存されない", async () => {
+    const fake = createMinimalWriteFakeDb({
+      url: "https://github.com/logeek/initial-repo",
+      tags: [{ name: "Manual", source: "manual" }],
+    });
+
+    let resolveDelayedOldUrl!: (value: { tags: string[]; ogpImageUrl: null }) => void;
+    let markFirstExtractStarted!: () => void;
+    const firstExtractStarted = new Promise<void>((resolve) => {
+      markFirstExtractStarted = resolve;
+    });
+    const slowExtractForOldUrl = vi.fn(() => {
+      markFirstExtractStarted();
+      return new Promise<{ tags: string[]; ogpImageUrl: null }>((resolve) => {
+        resolveDelayedOldUrl = resolve;
+      });
+    });
+    const fastExtractForNewUrl = vi.fn().mockResolvedValue({
+      tags: ["Python"],
+      ogpImageUrl: null,
+    });
+
+    // 1. 先行 PATCH が URL を repo-a へ変更し、外部取得で待機する
+    const firstPatchPromise = updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://github.com/logeek/repo-a",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      { extractMetadata: slowExtractForOldUrl },
+    );
+
+    // 2. 先行の外部取得完了前に後続 PATCH が URL を repo-b へ変更し完了する
+    await firstExtractStarted;
+    const secondResult = await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://github.com/logeek/repo-b",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      { extractMetadata: fastExtractForNewUrl },
+    );
+    expect(secondResult.tags).toEqual(["Manual", "Python"]);
+
+    // 3. 遅れて返った repo-a の抽出結果は DB を上書きせず破棄される
+    resolveDelayedOldUrl({ tags: ["Rust"], ogpImageUrl: null });
+    await firstPatchPromise;
+
+    expect(fake.postStore.get(SAMPLE_POST_ID)?.url).toBe("https://github.com/logeek/repo-b");
+    expect(fake.getAttachedTagsWithSource()).toEqual([
+      { name: "Manual", source: "manual" },
+      { name: "Python", source: "auto" },
+    ]);
+
+    // 4. URL 非変更の後続編集（手動タグ差し替え）が抽出中に確定した場合も後続編集を優先する
+    let resolveDelayedPostExtract!: (value: { tags: string[]; ogpImageUrl: null }) => void;
+    let markThirdExtractStarted!: () => void;
+    const thirdExtractStarted = new Promise<void>((resolve) => {
+      markThirdExtractStarted = resolve;
+    });
+    const thirdPatchPromise = updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://github.com/logeek/repo-c",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: vi.fn(() => {
+          markThirdExtractStarted();
+          return new Promise<{ tags: string[]; ogpImageUrl: null }>((resolve) => {
+            resolveDelayedPostExtract = resolve;
+          });
+        }),
+      },
+    );
+
+    await thirdExtractStarted;
+    await updatePost(
+      SAMPLE_POST_ID,
+      {
+        tags: ["OnlyEdited", "onlyedited"],
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+    );
+
+    resolveDelayedPostExtract({ tags: ["Go"], ogpImageUrl: null });
+    await thirdPatchPromise;
+
+    expect(fake.getAttachedTagsWithSource()).toEqual([{ name: "OnlyEdited", source: "manual" }]);
+
+    // 5. 抽出中にタイトル・コメントのみ（URL・タグ非変更）が PATCH された場合は編集内容と自動タグの両方を保持する
+    let resolveDelayedTitleRace!: (value: { tags: string[]; ogpImageUrl: null }) => void;
+    let markTitleRaceStarted!: () => void;
+    const titleRaceStarted = new Promise<void>((resolve) => {
+      markTitleRaceStarted = resolve;
+    });
+    const fourthPatchPromise = updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://github.com/logeek/repo-d",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: vi.fn(() => {
+          markTitleRaceStarted();
+          return new Promise<{ tags: string[]; ogpImageUrl: null }>((resolve) => {
+            resolveDelayedTitleRace = resolve;
+          });
+        }),
+      },
+    );
+
+    await titleRaceStarted;
+    await updatePost(
+      SAMPLE_POST_ID,
+      {
+        title: "抽出中のタイトル更新",
+        comment: "コメントも同時更新",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+    );
+
+    resolveDelayedTitleRace({ tags: ["Rust"], ogpImageUrl: null });
+    await fourthPatchPromise;
+
+    const latestPost = fake.postStore.get(SAMPLE_POST_ID);
+    expect(latestPost?.title).toBe("抽出中のタイトル更新");
+    expect(latestPost?.comment).toBe("コメントも同時更新");
+    expect(latestPost?.url).toBe("https://github.com/logeek/repo-d");
+    expect(fake.getAttachedTagsWithSource()).toEqual([
+      { name: "OnlyEdited", source: "manual" },
+      { name: "Rust", source: "auto" },
+    ]);
+  });
+
+  it("同じタグ集合の再設定（tags: [] や auto→manual 同名置換）が抽出中に確定しても tagVersion で検出し上書きしない", async () => {
+    // ケース1: 空タグ作品で抽出中に tags: [] を明示設定した場合（名前集合は [] のまま）
+    const emptyFake = createMinimalWriteFakeDb();
+    let resolveEmptyExtract!: (value: { tags: string[]; ogpImageUrl: null }) => void;
+    let markEmptyExtractStarted!: () => void;
+    const emptyExtractStarted = new Promise<void>((resolve) => {
+      markEmptyExtractStarted = resolve;
+    });
+
+    const createPromise = createPost(
+      {
+        title: "空タグ競合作品",
+        url: "https://github.com/logeek/empty-race",
+        comment: "",
+        status: "published",
+        tags: [],
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      emptyFake.db,
+      {
+        extractMetadata: vi.fn(() => {
+          markEmptyExtractStarted();
+          return new Promise<{ tags: string[]; ogpImageUrl: null }>((resolve) => {
+            resolveEmptyExtract = resolve;
+          });
+        }),
+      },
+    );
+
+    await emptyExtractStarted;
+    await updatePost(
+      SAMPLE_POST_ID,
+      {
+        tags: [],
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      emptyFake.db,
+    );
+
+    resolveEmptyExtract({ tags: ["TypeScript"], ogpImageUrl: null });
+    await createPromise;
+
+    expect(emptyFake.getAttachedTagsWithSource()).toEqual([]);
+
+    // ケース2: 既存 auto タグ ["Rust"] を抽出中に手動タグ ["Rust"] へ置換した場合（名前集合も source 違い）
+    const sameNameFake = createMinimalWriteFakeDb({
+      url: "https://github.com/logeek/rust-tool",
+      tags: [{ name: "Rust", source: "auto" }],
+    });
+    let resolveSameNameExtract!: (value: { tags: string[]; ogpImageUrl: null }) => void;
+    let markSameNameExtractStarted!: () => void;
+    const sameNameExtractStarted = new Promise<void>((resolve) => {
+      markSameNameExtractStarted = resolve;
+    });
+
+    const patchPromise = updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://github.com/logeek/rust-tool",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      sameNameFake.db,
+      {
+        extractMetadata: vi.fn(() => {
+          markSameNameExtractStarted();
+          return new Promise<{ tags: string[]; ogpImageUrl: null }>((resolve) => {
+            resolveSameNameExtract = resolve;
+          });
+        }),
+      },
+    );
+
+    await sameNameExtractStarted;
+    await updatePost(
+      SAMPLE_POST_ID,
+      {
+        tags: ["Rust"],
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      sameNameFake.db,
+    );
+
+    resolveSameNameExtract({ tags: ["Rust", "Go"], ogpImageUrl: null });
+    await patchPromise;
+
+    expect(sameNameFake.getAttachedTagsWithSource()).toEqual([{ name: "Rust", source: "manual" }]);
+  });
+
+  it("既存作品に大文字・小文字違いの重複タグがあっても、DB上の post_tags 行数は10件を超えない", async () => {
+    // ケース1: 既存 DB に大文字・小文字違いを含む 10 行が既にある場合は自動タグを 0 件に抑える
+    const tenRowsFake = createMinimalWriteFakeDb({
+      url: "https://github.com/logeek/old-ten-tags",
+      tags: [
+        { name: "React", source: "manual" },
+        { name: "react", source: "manual" },
+        { name: "Tag3", source: "manual" },
+        { name: "Tag4", source: "manual" },
+        { name: "Tag5", source: "manual" },
+        { name: "Tag6", source: "manual" },
+        { name: "Tag7", source: "manual" },
+        { name: "Tag8", source: "manual" },
+        { name: "Tag9", source: "manual" },
+        { name: "Tag10", source: "manual" },
+      ],
+    });
+
+    await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://github.com/logeek/new-ten-tags",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      tenRowsFake.db,
+      {
+        extractMetadata: vi.fn().mockResolvedValue({
+          tags: ["TypeScript", "Go"],
+          ogpImageUrl: null,
+        }),
+      },
+    );
+    expect(tenRowsFake.getAttachedTagsWithSource()).toHaveLength(10);
+
+    // ケース2: 既存 DB に大文字・小文字違いを含む 9 行がある場合は自動タグを最大 1 件だけ追加して 10 行に収める
+    const nineRowsFake = createMinimalWriteFakeDb({
+      url: "https://github.com/logeek/old-nine-tags",
+      tags: [
+        { name: "React", source: "manual" },
+        { name: "react", source: "manual" },
+        { name: "Tag3", source: "manual" },
+        { name: "Tag4", source: "manual" },
+        { name: "Tag5", source: "manual" },
+        { name: "Tag6", source: "manual" },
+        { name: "Tag7", source: "manual" },
+        { name: "Tag8", source: "manual" },
+        { name: "Tag9", source: "manual" },
+      ],
+    });
+
+    await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://github.com/logeek/new-nine-tags",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      nineRowsFake.db,
+      {
+        extractMetadata: vi.fn().mockResolvedValue({
+          tags: ["TypeScript", "Go"],
+          ogpImageUrl: null,
+        }),
+      },
+    );
+    const attached = nineRowsFake.getAttachedTagsWithSource();
+    expect(attached).toHaveLength(10);
+    expect(attached.filter((item) => item.source === "auto")).toEqual([
+      { name: "TypeScript", source: "auto" },
+    ]);
+  });
+
+  it("同じ GitHub URL を PATCH で再設定して言語構成が変わった場合、旧自動タグを差し替えて5件以内を保つ", async () => {
+    const fake = createMinimalWriteFakeDb({
+      url: "https://github.com/logeek/polyglot-repo",
+      tags: [{ name: "Rust", source: "auto" }],
+    });
+
+    const updated = await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://github.com/logeek/polyglot-repo",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: vi.fn().mockResolvedValue({
+          tags: ["Go", "Python", "Nim", "Ruby", "C"],
+          ogpImageUrl: null,
+        }),
+      },
+    );
+
+    expect(updated.tags).toEqual(["Go", "Python", "Nim", "Ruby", "C"]);
+    expect(fake.getAttachedTagsWithSource()).toEqual([
+      { name: "Go", source: "auto" },
+      { name: "Python", source: "auto" },
+      { name: "Nim", source: "auto" },
+      { name: "Ruby", source: "auto" },
+      { name: "C", source: "auto" },
+    ]);
+  });
+
+  it("同じ GitHub URL を PATCH で再設定し正常に言語0件を取得した場合は旧自動タグを削除し、通信失敗時は維持する", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    // ケース1: 正常取得で言語0件（例: GitHub API 200 OK で {} 返却）の場合は手動タグのみ残し旧自動タグを削除する
+    const emptySuccessFake = createMinimalWriteFakeDb({
+      url: "https://github.com/logeek/now-empty-repo",
+      tags: [
+        { name: "Manual", source: "manual" },
+        { name: "Rust", source: "auto" },
+      ],
+    });
+    const fetchEmptyOk = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response("{}", {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    const cleared = await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://github.com/logeek/now-empty-repo",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      emptySuccessFake.db,
+      {
+        extractMetadata: (url) => extractMetadataFromUrl(url, { fetchFn: fetchEmptyOk }),
+      },
+    );
+    expect(cleared.tags).toEqual(["Manual"]);
+    expect(emptySuccessFake.getAttachedTagsWithSource()).toEqual([
+      { name: "Manual", source: "manual" },
+    ]);
+
+    // ケース2: GitHub API 通信失敗時は既存の自動タグを維持する
+    const failureFake = createMinimalWriteFakeDb({
+      url: "https://github.com/logeek/failing-repo",
+      tags: [
+        { name: "Manual", source: "manual" },
+        { name: "Rust", source: "auto" },
+      ],
+    });
+    const fetchFailed = vi.fn<typeof fetch>().mockRejectedValue(new Error("network error"));
+
+    const preserved = await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://github.com/logeek/failing-repo",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      failureFake.db,
+      {
+        extractMetadata: (url) => extractMetadataFromUrl(url, { fetchFn: fetchFailed }),
+      },
+    );
+    expect(preserved.tags).toEqual(["Manual", "Rust"]);
+    expect(failureFake.getAttachedTagsWithSource()).toEqual([
+      { name: "Manual", source: "manual" },
+      { name: "Rust", source: "auto" },
+    ]);
+  });
+
+  it("createPost で本体・手動タグを先に確定するため、外部抽出で例外が起きても作品は保存される", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fake = createMinimalWriteFakeDb();
+    const input: CreatePostInput = {
+      title: "フォールバック確認作品",
+      url: "https://github.com/logeek/failing",
+      comment: "",
+      status: "wip",
+      tags: ["React"],
+      authorDiscordId: SAMPLE_OWNER_ID,
+    };
+
+    const created = await createPost(input, fake.db, {
+      extractMetadata: vi.fn().mockRejectedValue(new Error("worker aborted")),
+    });
+
+    expect(created.tags).toEqual(["React"]);
+    expect(fake.postStore.has(SAMPLE_POST_ID)).toBe(true);
+    expect(fake.getAttachedTagsWithSource()).toEqual([{ name: "React", source: "manual" }]);
+  });
+
+  it("updatePost で url 更新時は手動タグを残して旧自動タグを入れ替え、url 未指定・404/403時は抽出しない", async () => {
+    const fake = createMinimalWriteFakeDb({
+      url: "https://github.com/logeek/rust-tool",
+      tags: [
+        { name: "Manual", source: "manual" },
+        { name: "Rust", source: "auto" },
+      ],
+    });
+    const extractMetadata = vi.fn().mockResolvedValue({
+      tags: ["Go", "Manual"],
+      ogpImageUrl: null,
+    });
+
+    const patchForbidden: UpdatePostInput = {
+      url: "https://github.com/logeek/go-tool",
+      authorDiscordId: "999999999999999999",
+    };
+    await expect(
+      updatePost(SAMPLE_POST_ID, patchForbidden, fake.db, { extractMetadata }),
+    ).rejects.toThrow();
+    expect(extractMetadata).not.toHaveBeenCalled();
+
+    const patchWithUrl: UpdatePostInput = {
+      url: "https://github.com/logeek/go-tool",
+      authorDiscordId: SAMPLE_OWNER_ID,
+    };
+    const updated = await updatePost(SAMPLE_POST_ID, patchWithUrl, fake.db, { extractMetadata });
+    expect(extractMetadata).toHaveBeenCalledTimes(1);
+    expect(updated.tags).toEqual(["Manual", "Go"]);
+    expect(fake.getAttachedTagsWithSource()).toEqual([
+      { name: "Manual", source: "manual" },
+      { name: "Go", source: "auto" },
+    ]);
+
+    const patchWithoutUrl: UpdatePostInput = {
+      title: "タイトルのみ更新",
+      authorDiscordId: SAMPLE_OWNER_ID,
+    };
+    const titleUpdated = await updatePost(SAMPLE_POST_ID, patchWithoutUrl, fake.db, {
+      extractMetadata,
+    });
+    expect(extractMetadata).toHaveBeenCalledTimes(1);
+    expect(titleUpdated.tags).toEqual(["Go", "Manual"]);
+  });
+});
