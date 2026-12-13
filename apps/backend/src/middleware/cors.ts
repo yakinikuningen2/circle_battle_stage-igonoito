@@ -62,7 +62,7 @@ export const createCorsMiddleware = (
     .filter((origin): origin is string => origin !== null);
   const envReader = options.envReader ?? nodeRuntimeEnvReader;
 
-  return cors({
+  const baseCors = cors({
     origin: (origin, c) => {
       const normalizedIncoming = normalizeOrigin(origin);
       if (!normalizedIncoming) {
@@ -75,4 +75,14 @@ export const createCorsMiddleware = (
     allowMethods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allowHeaders: ["Content-Type", "Authorization", "X-Internal-Secret"],
   });
+
+  return async (c, next) => {
+    // WebSocket Upgrade(101) ではレスポンス再構築による webSocket ハンドル欠落を防ぐため
+    // Hono の cors 後処理（Vary 追記）をスキップし、Origin 検証は /api/events 側で実施する
+    if (c.req.header("Upgrade")?.toLowerCase() === "websocket") {
+      await next();
+      return;
+    }
+    return baseCors(c, next);
+  };
 };
