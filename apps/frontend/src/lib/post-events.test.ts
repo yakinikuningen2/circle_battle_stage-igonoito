@@ -141,6 +141,104 @@ describe("PostEvents", () => {
     client.stop();
   });
 
+  it("does not replay events from an older request after a second tab-resume snapshot", async () => {
+    let finishOld!: (posts: PostResponse[]) => void;
+    vi.mocked(fetchPosts)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishOld = resolve;
+          }),
+      )
+      .mockResolvedValueOnce([]);
+    const publish = vi.fn();
+    const client = new PostEvents(publish);
+    client.start();
+    await flush();
+    const socket = FakeSocket.instances[0]!;
+    socket.message({ ...envelope, type: "connected" });
+    await flush();
+    await vi.advanceTimersByTimeAsync(30_001);
+    const onVisibility = vi
+      .mocked(document.addEventListener)
+      .mock.calls.find(([type]) => type === "visibilitychange")![1] as () => void;
+    onVisibility();
+    socket.message({ ...envelope, type: "post.created", post: base });
+    // The post is deleted while its deletion notification is lost. A later
+    // snapshot must supersede events received before this newer request.
+    onVisibility();
+    await flush();
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [] });
+    finishOld([]);
+    await flush();
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [] });
+    client.stop();
+  });
+
+  it("applies events received after a newer snapshot request begins", async () => {
+    let finishOld!: (posts: PostResponse[]) => void;
+    let finishNew!: (posts: PostResponse[]) => void;
+    vi.mocked(fetchPosts)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishOld = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishNew = resolve;
+          }),
+      );
+    const publish = vi.fn();
+    const client = new PostEvents(publish);
+    client.start();
+    await flush();
+    const socket = FakeSocket.instances[0]!;
+    socket.message({ ...envelope, type: "connected" });
+    await flush();
+    void client.sync();
+    void client.sync();
+    socket.message({ ...envelope, type: "post.created", post: base });
+    finishNew([]);
+    await flush();
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [base] });
+    finishOld([]);
+    await flush();
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [base] });
+    client.stop();
+  });
+
+  it("removes a received deletion immediately even when disconnected during synchronization", async () => {
+    let finishOld!: (posts: PostResponse[]) => void;
+    vi.mocked(fetchPosts)
+      .mockResolvedValueOnce([base])
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishOld = resolve;
+          }),
+      );
+    const publish = vi.fn();
+    const client = new PostEvents(publish);
+    client.start();
+    await flush();
+    const socket = FakeSocket.instances[0]!;
+    socket.message({ ...envelope, type: "connected" });
+    socket.message({ ...envelope, type: "post.deleted", postId: id });
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [] });
+    socket.close();
+    finishOld([base]);
+    await flush();
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [] });
+    client.stop();
+  });
+
   it("keeps the REST list available when WebSocket is unavailable", async () => {
     vi.mocked(fetchPosts).mockResolvedValueOnce([base]);
     const publish = vi.fn();

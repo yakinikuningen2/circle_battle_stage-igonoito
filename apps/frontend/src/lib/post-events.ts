@@ -98,15 +98,15 @@ export class PostEvents {
     this.publish({ status: "success", posts: [...this.posts] });
   }
 
-  async sync(newConnection = false) {
+  async sync() {
     if (this.stopped) return;
     clearTimeout(this.periodic);
     this.controller?.abort();
     const controller = new AbortController();
     this.controller = controller;
-    // A new connection has a fresh snapshot; events from the prior connection
-    // must not revive items deleted while the socket was disconnected.
-    const events = newConnection ? [] : (this.pending ?? []);
+    // Each request supersedes older buffered events: its newer snapshot also
+    // reflects changes that happened before this request began.
+    const events: PostDiffEvent[] = [];
     this.pending = events;
     const timeout = setTimeout(() => controller.abort(), 10_000);
     try {
@@ -211,8 +211,12 @@ export class PostEvents {
               this.disconnect(socket, acknowledged);
             }, PONG_TIMEOUT);
           }, PING_INTERVAL);
-          void this.sync(true);
+          void this.sync();
         } else if (this.pending) {
+          if (event.type === "post.deleted") {
+            this.posts = this.apply(this.posts, event);
+            if (this.loaded) this.emit();
+          }
           this.pending.push(event);
           if (this.pending.length > 5000) {
             socket.close();
