@@ -1,6 +1,8 @@
 node_modules
 .next
 .wrangler
+.cloudflare
+.vinext
 dist
 out
 pnpm-lock.yaml
