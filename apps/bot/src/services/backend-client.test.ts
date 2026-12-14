@@ -1,6 +1,14 @@
 import type { CreatePostInput, PostResponse } from "@logeek/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BackendApiError, buildPostsEndpointUrl, createBackendClient } from "./backend-client";
+import {
+  BackendApiError,
+  buildPostsEndpointUrl,
+  createBackendClient,
+  POST_FORBIDDEN_MESSAGE,
+  POST_NOT_FOUND_MESSAGE,
+  UNKNOWN_DELETE_MESSAGE,
+  UNKNOWN_UPDATE_MESSAGE,
+} from "./backend-client";
 
 const sampleInput: CreatePostInput = {
   title: "LoGeek Gallery",
@@ -296,5 +304,140 @@ describe("createBackendClient", () => {
       return true;
     });
     expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("listAuthorPosts / getOwnedPost / updatePost / deletePost が適切なメソッド・URL・エラー分類で動作する", async () => {
+    const ownedSampleResponse = { ...sampleResponse, manualTags: ["TypeScript"] };
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ posts: [sampleResponse], hasMore: false }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(ownedSampleResponse), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ...sampleResponse, status: "published" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    const client = createBackendClient({
+      baseUrl: "https://example.com/gallery/",
+      internalApiSecret: SECRET,
+      fetchFn,
+    });
+
+    await expect(
+      client.listAuthorPosts({ authorDiscordId: sampleInput.authorDiscordId }),
+    ).resolves.toEqual({ posts: [sampleResponse], hasMore: false });
+    expect(fetchFn.mock.calls[0]?.[0]).toBe("https://example.com/gallery/api/internal/posts/mine");
+
+    await expect(
+      client.getOwnedPost(sampleResponse.id.toUpperCase(), {
+        authorDiscordId: sampleInput.authorDiscordId,
+      }),
+    ).resolves.toEqual(ownedSampleResponse);
+    expect(fetchFn.mock.calls[1]?.[0]).toBe(
+      `https://example.com/gallery/api/internal/posts/${sampleResponse.id}/owned`,
+    );
+
+    await expect(
+      client.updatePost(sampleResponse.id, {
+        status: "published",
+        authorDiscordId: sampleInput.authorDiscordId,
+      }),
+    ).resolves.toEqual({ ...sampleResponse, status: "published" });
+    expect(fetchFn.mock.calls[2]?.[0]).toBe(
+      `https://example.com/gallery/api/posts/${sampleResponse.id}`,
+    );
+    expect(fetchFn.mock.calls[2]?.[1]?.method).toBe("PATCH");
+
+    await expect(
+      client.deletePost(sampleResponse.id, { authorDiscordId: sampleInput.authorDiscordId }),
+    ).resolves.toBeUndefined();
+    expect(fetchFn.mock.calls[3]?.[0]).toBe(
+      `https://example.com/gallery/api/posts/${sampleResponse.id}`,
+    );
+    expect(fetchFn.mock.calls[3]?.[1]?.method).toBe("DELETE");
+  });
+
+  it("不正 UUID は送信前に拒否し、403（所有者/認証）・404・5xx のメッセージを区別する", async () => {
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      // 403 所有者不一致
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: { code: "FORBIDDEN", message: "この作品を操作する権限がありません" },
+          }),
+          { status: 403, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      // 403 内部認証失敗
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ error: { code: "FORBIDDEN", message: "内部API認証に失敗しました" } }),
+          { status: 403, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      // 404
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { code: "NOT_FOUND", message: "not found" } }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      // 503 更新結果不明
+      .mockResolvedValueOnce(new Response("err", { status: 503 }))
+      // 503 削除結果不明
+      .mockResolvedValueOnce(new Response("err", { status: 503 }));
+
+    const client = createBackendClient({
+      baseUrl: "http://localhost:8787",
+      internalApiSecret: SECRET,
+      fetchFn,
+    });
+
+    await expect(
+      client.updatePost("../bad-id", { status: "published", authorDiscordId: "123" }),
+    ).rejects.toSatisfy((error: unknown) => {
+      expect(error).toBeInstanceOf(BackendApiError);
+      expect((error as BackendApiError).statusCode).toBe(400);
+      return true;
+    });
+    expect(fetchFn).not.toHaveBeenCalled();
+
+    await expect(
+      client.updatePost(sampleResponse.id, { status: "published", authorDiscordId: "999" }),
+    ).rejects.toMatchObject({ statusCode: 403, userMessage: POST_FORBIDDEN_MESSAGE });
+
+    await expect(
+      client.deletePost(sampleResponse.id, { authorDiscordId: "999" }),
+    ).rejects.toSatisfy((error: unknown) => {
+      expect((error as BackendApiError).statusCode).toBe(403);
+      expect((error as BackendApiError).userMessage).toContain("認証に失敗しました");
+      return true;
+    });
+
+    await expect(
+      client.deletePost(sampleResponse.id, { authorDiscordId: "123" }),
+    ).rejects.toMatchObject({ statusCode: 404, userMessage: POST_NOT_FOUND_MESSAGE });
+
+    await expect(
+      client.updatePost(sampleResponse.id, { status: "published", authorDiscordId: "123" }),
+    ).rejects.toMatchObject({ statusCode: 503, userMessage: UNKNOWN_UPDATE_MESSAGE });
+
+    await expect(
+      client.deletePost(sampleResponse.id, { authorDiscordId: "123" }),
+    ).rejects.toMatchObject({ statusCode: 503, userMessage: UNKNOWN_DELETE_MESSAGE });
   });
 });

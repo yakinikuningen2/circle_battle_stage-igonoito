@@ -14,6 +14,7 @@ const createValidGraphPost = (index: number) => ({
   status: "published" as const,
   tags: ["TypeScript"],
   createdAt: "2026-12-10T10:00:00.000Z",
+  updatedAt: "2026-12-10T10:00:00.000Z",
 });
 
 describe("graphResponseSchema", () => {
@@ -25,6 +26,7 @@ describe("graphResponseSchema", () => {
       status: "wip",
       tags: ["React", "TypeScript"],
       createdAt: "2026-12-10T10:00:00.000Z",
+      updatedAt: "2026-12-10T10:05:00.000Z",
     });
 
     expect(parsed).toEqual({
@@ -34,6 +36,7 @@ describe("graphResponseSchema", () => {
       status: "wip",
       tags: ["React", "TypeScript"],
       createdAt: "2026-12-10T10:00:00.000Z",
+      updatedAt: "2026-12-10T10:05:00.000Z",
     });
   });
 

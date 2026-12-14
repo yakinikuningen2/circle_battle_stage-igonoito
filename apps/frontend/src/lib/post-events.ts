@@ -1,0 +1,247 @@
+import {
+  POST_EVENTS_WS_PATH,
+  POST_EVENTS_WS_PING_MESSAGE,
+  POST_EVENTS_WS_PONG_MESSAGE,
+  postStreamServerMessageSchema,
+  type PostDiffEvent,
+  type PostResponse,
+} from "@logeek/shared";
+import { fetchPosts } from "@/lib/api-client";
+
+type State =
+  { status: "loading" } | { status: "error" } | { status: "success"; posts: PostResponse[] };
+const TOMBSTONE_TTL = 5 * 60_000;
+const MAX_TOMBSTONES = 1000;
+const SYNC_INTERVAL = 180_000;
+const STABLE_CONNECTION = 60_000;
+const PING_INTERVAL = 30_000;
+const PONG_TIMEOUT = 10_000;
+
+export class PostEvents {
+  private socket?: WebSocket;
+  private controller?: AbortController;
+  private reconnect?: ReturnType<typeof setTimeout>;
+  private periodic?: ReturnType<typeof setTimeout>;
+  private ping?: ReturnType<typeof setInterval>;
+  private pong?: ReturnType<typeof setTimeout>;
+  private handshake?: ReturnType<typeof setTimeout>;
+  private stable?: ReturnType<typeof setTimeout>;
+  private stopped = false;
+  private failures = 0;
+  private posts: PostResponse[] = [];
+  private loaded = false;
+  private pending: PostDiffEvent[] | null = null;
+  private deleted = new Map<string, number>();
+  private lastSync = 0;
+
+  constructor(private readonly publish: (state: State) => void) {}
+
+  start() {
+    this.stopped = false;
+    void this.sync(); // REST remains usable while WebSocket is unavailable.
+    this.connect();
+    document.addEventListener("visibilitychange", this.onVisibility);
+  }
+
+  stop() {
+    this.stopped = true;
+    document.removeEventListener("visibilitychange", this.onVisibility);
+    this.controller?.abort();
+    clearTimeout(this.reconnect);
+    clearTimeout(this.handshake);
+    clearTimeout(this.periodic);
+    clearInterval(this.ping);
+    clearTimeout(this.pong);
+    clearTimeout(this.stable);
+    this.socket?.close();
+  }
+
+  private onVisibility = () => {
+    if (document.visibilityState !== "visible") {
+      clearTimeout(this.periodic);
+      return;
+    }
+    if (Date.now() - this.lastSync >= 30_000) void this.sync();
+    else this.scheduleSync(Math.max(0, SYNC_INTERVAL - (Date.now() - this.lastSync)));
+  };
+
+  private scheduleSync(delay: number) {
+    clearTimeout(this.periodic);
+    if (this.stopped || document.visibilityState !== "visible") return;
+    this.periodic = setTimeout(() => void this.sync(), delay);
+  }
+
+  private prune() {
+    const cutoff = Date.now() - TOMBSTONE_TTL;
+    for (const [id, at] of this.deleted) if (at < cutoff) this.deleted.delete(id);
+    while (this.deleted.size > MAX_TOMBSTONES)
+      this.deleted.delete(this.deleted.keys().next().value!);
+  }
+
+  private apply(posts: PostResponse[], event: PostDiffEvent): PostResponse[] {
+    this.prune();
+    if (event.type === "post.deleted") {
+      this.deleted.delete(event.postId);
+      this.deleted.set(event.postId, Date.now());
+      this.prune();
+      return posts.filter((post) => post.id !== event.postId);
+    }
+    if (this.deleted.has(event.post.id)) return posts;
+    const previous = posts.find((post) => post.id === event.post.id);
+    if (previous && Date.parse(previous.updatedAt) >= Date.parse(event.post.updatedAt))
+      return posts;
+    return [...posts.filter((post) => post.id !== event.post.id), event.post];
+  }
+
+  private emit() {
+    this.posts.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    this.publish({ status: "success", posts: [...this.posts] });
+  }
+
+  async sync() {
+    if (this.stopped) return;
+    clearTimeout(this.periodic);
+    this.controller?.abort();
+    const controller = new AbortController();
+    this.controller = controller;
+    // Each request supersedes older buffered events: its newer snapshot also
+    // reflects changes that happened before this request began.
+    const events: PostDiffEvent[] = [];
+    this.pending = events;
+    const timeout = setTimeout(() => controller.abort(), 10_000);
+    try {
+      const snapshot = await fetchPosts(controller.signal);
+      if (controller !== this.controller || this.stopped) return;
+      // A successful full snapshot also reveals deletions missed by the socket.
+      // Only previously known IDs are eligible: buffered creations may be newer.
+      const snapshotIds = new Set(snapshot.map((post) => post.id));
+      const now = Date.now();
+      for (const { id } of this.posts) {
+        if (!snapshotIds.has(id)) this.deleted.set(id, now);
+      }
+      this.prune();
+      this.posts = snapshot
+        .filter((post) => !this.deleted.has(post.id))
+        .map((post) => {
+          const current = this.posts.find((item) => item.id === post.id);
+          return current && Date.parse(current.updatedAt) > Date.parse(post.updatedAt)
+            ? current
+            : post;
+        });
+      for (const event of events) this.posts = this.apply(this.posts, event);
+      this.pending = null;
+      this.loaded = true;
+      this.lastSync = Date.now();
+      this.emit();
+    } catch {
+      if (controller !== this.controller || this.stopped) return;
+      this.pending = null;
+      for (const event of events) this.posts = this.apply(this.posts, event);
+      if (this.loaded) this.emit();
+      else this.publish({ status: "error" });
+    } finally {
+      clearTimeout(timeout);
+      if (controller === this.controller && !this.stopped) this.scheduleSync(SYNC_INTERVAL);
+    }
+  }
+
+  private disconnect(socket: WebSocket, acknowledged: boolean) {
+    if (socket !== this.socket || this.stopped) return;
+    const wasSyncing = this.pending !== null;
+    this.socket = undefined;
+    clearTimeout(this.handshake);
+    clearTimeout(this.stable);
+    clearTimeout(this.pong);
+    clearInterval(this.ping);
+    if (acknowledged) {
+      this.controller?.abort();
+      this.controller = undefined;
+      this.pending = null;
+      // Preserve the REST-only experience when a connected socket fails.
+      if (!this.loaded) void this.sync();
+      else if (wasSyncing) this.scheduleSync(SYNC_INTERVAL);
+    }
+    const delay = Math.min(30_000, 1000 * 2 ** Math.min(this.failures++, 5));
+    this.reconnect = setTimeout(() => this.connect(), delay);
+  }
+
+  private connect() {
+    if (this.stopped) return;
+    try {
+      const url = new URL(POST_EVENTS_WS_PATH, process.env.NEXT_PUBLIC_API_URL);
+      if (url.protocol !== "https:" && url.protocol !== "http:") return;
+      url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+      const socket = new WebSocket(url);
+      this.socket = socket;
+      let acknowledged = false;
+      this.handshake = setTimeout(() => {
+        socket.close();
+        this.disconnect(socket, acknowledged);
+      }, 10_000);
+      socket.onmessage = (message) => {
+        if (socket !== this.socket || this.stopped || typeof message.data !== "string") return;
+        if (message.data === POST_EVENTS_WS_PONG_MESSAGE) {
+          clearTimeout(this.pong);
+          this.pong = undefined;
+          return;
+        }
+        let raw: unknown;
+        try {
+          raw = JSON.parse(message.data);
+        } catch {
+          return;
+        }
+        const parsed = postStreamServerMessageSchema.safeParse(raw);
+        if (!parsed.success) return;
+        const event = parsed.data;
+        if (event.type === "connected") {
+          if (acknowledged) return;
+          acknowledged = true;
+          clearTimeout(this.handshake);
+          clearTimeout(this.stable);
+          this.stable = setTimeout(() => {
+            if (socket === this.socket) this.failures = 0;
+          }, STABLE_CONNECTION);
+          clearInterval(this.ping);
+          this.ping = setInterval(() => {
+            if (socket.readyState !== WebSocket.OPEN) return;
+            try {
+              socket.send(POST_EVENTS_WS_PING_MESSAGE);
+            } catch {
+              socket.close();
+              this.disconnect(socket, acknowledged);
+              return;
+            }
+            this.pong = setTimeout(() => {
+              if (socket !== this.socket) return;
+              socket.close();
+              this.disconnect(socket, acknowledged);
+            }, PONG_TIMEOUT);
+          }, PING_INTERVAL);
+          void this.sync();
+        } else if (this.pending) {
+          if (event.type === "post.deleted") {
+            this.posts = this.apply(this.posts, event);
+            if (this.loaded) this.emit();
+          }
+          this.pending.push(event);
+          if (this.pending.length > 5000) {
+            socket.close();
+            this.disconnect(socket, acknowledged);
+          }
+        } else {
+          this.posts = this.apply(this.posts, event);
+          if (this.loaded) this.emit();
+        }
+      };
+      socket.onerror = () => {
+        socket.close();
+        this.disconnect(socket, acknowledged);
+      };
+      socket.onclose = () => this.disconnect(socket, acknowledged);
+    } catch {
+      const delay = Math.min(30_000, 1000 * 2 ** Math.min(this.failures++, 5));
+      this.reconnect = setTimeout(() => this.connect(), delay);
+    }
+  }
+}

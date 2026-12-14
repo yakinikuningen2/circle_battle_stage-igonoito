@@ -1,0 +1,13 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "logeek-bot",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-03-01",
+  "services": [{ "binding": "BACKEND", "service": "logeek-backend" }],
+  "env": {
+    "staging": {
+      "name": "logeek-bot-staging",
+      "services": [{ "binding": "BACKEND", "service": "logeek-backend-staging" }],
+    },
+  },
+}

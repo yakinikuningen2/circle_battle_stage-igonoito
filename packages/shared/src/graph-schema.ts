@@ -12,6 +12,7 @@ export const graphPostSchema = z.object({
   status: postStatusSchema,
   tags: z.array(tagNameSchema),
   createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
 });
 
 export const graphResponseSchema = z.object({

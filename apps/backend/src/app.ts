@@ -1,9 +1,15 @@
+import { POST_EVENTS_WS_PATH } from "@logeek/shared";
 import { Hono } from "hono";
 import type { DbRunner } from "./db/client";
 import { createCorsMiddleware } from "./middleware/cors";
 import { handleError, handleNotFound } from "./middleware/error-handler";
+import { createEventsRoutes, type EventsRouteDeps } from "./routes/events";
 import { healthRoutes } from "./routes/health";
 import { createGraphRoutes } from "./routes/graph";
+import {
+  createPostsInternalReadRoutes,
+  type PostsInternalReadRouteDeps,
+} from "./routes/posts-internal-read";
 import { createPostsReadRoutes } from "./routes/posts-read";
 import { createPostsWriteRoutes, type PostsWriteRouteDeps } from "./routes/posts-write";
 import type { GraphService } from "./services/graph-service";
@@ -18,7 +24,9 @@ import {
 export interface AppDependencies {
   postReadService?: PostReadService;
   graphService?: GraphService;
+  postsInternalRead?: PostsInternalReadRouteDeps;
   postsWrite?: PostsWriteRouteDeps;
+  events?: EventsRouteDeps;
   resolveDbRunner?: (env: BackendBindings | undefined) => DbRunner;
   envReader?: RuntimeEnvReader;
 }
@@ -41,6 +49,14 @@ export const createApp = (deps?: AppDependencies): Hono<BackendAppEnv> => {
     }),
   );
   app.route(
+    "/api/internal/posts",
+    createPostsInternalReadRoutes({
+      ...deps?.postsInternalRead,
+      resolveDbRunner: deps?.postsInternalRead?.resolveDbRunner ?? deps?.resolveDbRunner,
+      envReader: deps?.postsInternalRead?.envReader ?? envReader,
+    }),
+  );
+  app.route(
     "/api/posts",
     createPostsWriteRoutes({
       ...deps?.postsWrite,
@@ -53,6 +69,13 @@ export const createApp = (deps?: AppDependencies): Hono<BackendAppEnv> => {
     createGraphRoutes({
       graphService: deps?.graphService,
       resolveDbRunner: deps?.resolveDbRunner,
+    }),
+  );
+  app.route(
+    POST_EVENTS_WS_PATH,
+    createEventsRoutes({
+      ...deps?.events,
+      envReader: deps?.events?.envReader ?? envReader,
     }),
   );
 

@@ -1,7 +1,10 @@
 import { POST_STATUSES } from "@logeek/shared";
-import { relations } from "drizzle-orm";
+import { relations, sql } from "drizzle-orm";
 import {
+  check,
   index,
+  integer,
+  jsonb,
   pgEnum,
   pgTable,
   primaryKey,
@@ -23,6 +26,7 @@ export const posts = pgTable(
     status: postStatusEnum("status").notNull().default("wip"),
     ogpImageUrl: text("ogp_image_url"),
     authorDiscordId: varchar("author_discord_id", { length: 64 }).notNull(),
+    tagVersion: integer("tag_version").notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -38,6 +42,9 @@ export const tags = pgTable("tags", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const POST_TAG_SOURCES = ["manual", "auto"] as const;
+export type PostTagSource = (typeof POST_TAG_SOURCES)[number];
+
 export const postTags = pgTable(
   "post_tags",
   {
@@ -47,10 +54,33 @@ export const postTags = pgTable(
     tagId: uuid("tag_id")
       .notNull()
       .references(() => tags.id, { onDelete: "cascade" }),
+    source: varchar("source", { length: 16 }).$type<PostTagSource>().notNull().default("manual"),
   },
   (table) => [
     primaryKey({ columns: [table.postId, table.tagId] }),
     index("post_tags_tag_id_idx").on(table.tagId),
+    check("post_tags_source_check", sql`${table.source} IN ('manual', 'auto')`),
+  ],
+);
+
+export const postIdempotencyKeys = pgTable(
+  "post_idempotency_keys",
+  {
+    key: varchar("key", { length: 128 }).primaryKey(),
+    requestHash: varchar("request_hash", { length: 64 }).notNull(),
+    postId: uuid("post_id")
+      .unique()
+      .references(() => posts.id, { onDelete: "set null" }),
+    responsePayload: jsonb("response_payload"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    index("post_idempotency_keys_expires_at_idx").on(table.expiresAt),
+    check(
+      "post_idempotency_keys_post_id_payload_check",
+      sql`${table.postId} IS NULL OR (${table.responsePayload} IS NOT NULL AND jsonb_typeof(${table.responsePayload}) = 'object')`,
+    ),
   ],
 );
 

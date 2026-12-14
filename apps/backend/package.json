@@ -14,7 +14,9 @@
     "test": "vitest run",
     "test:worker-smoke": "node scripts/smoke-worker.mjs",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate"
+    "db:migrate": "drizzle-kit migrate",
+    "db:migrate:ws": "node scripts/migrate-ws.mjs",
+    "db:migrate:ws:check": "node scripts/migrate-ws.mjs --check"
   },
   "dependencies": {
     "@hono/node-server": "^1.13.8",
@@ -25,6 +27,7 @@
     "zod": "^3.24.2"
   },
   "devDependencies": {
+    "@neondatabase/serverless": "^1.2.2",
     "@types/node": "^22.13.0",
     "@types/pg": "^8.11.11",
     "drizzle-kit": "^0.30.4",

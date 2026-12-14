@@ -1,3 +1,5 @@
+import type { PostDiffEvent } from "@logeek/shared";
+
 /**
  * Cloudflare Hyperdrive バインディングの構造的部分型。
  * `@types/node` と `@cloudflare/workers-types` のグローバル型衝突を避けつつ、
@@ -7,10 +9,32 @@ export interface HyperdriveBinding {
   readonly connectionString: string;
 }
 
+export interface BroadcastDeliveryResult {
+  eventId: string;
+  delivered: number;
+  failed: number;
+  totalSockets: number;
+}
+
+export interface PostBroadcastHubStub {
+  fetch(request: Request): Promise<Response>;
+  broadcastPostEvent(event: PostDiffEvent): Promise<BroadcastDeliveryResult>;
+}
+
+export interface DurableObjectIdLike {
+  toString(): string;
+}
+
+export interface PostBroadcastHubNamespace {
+  idFromName(name: string): DurableObjectIdLike;
+  get(id: DurableObjectIdLike): PostBroadcastHubStub;
+}
+
 export interface BackendBindings {
   CORS_ORIGIN?: string;
   INTERNAL_API_SECRET?: string;
   HYPERDRIVE?: HyperdriveBinding;
+  POST_BROADCAST_HUB?: PostBroadcastHubNamespace;
 }
 
 export interface BackendAppEnv {

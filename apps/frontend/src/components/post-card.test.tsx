@@ -16,6 +16,16 @@ const post: PostResponse = {
 };
 
 describe("PostCard", () => {
+  it("renders an OGP image when available without an empty image placeholder", () => {
+    const withImage = renderToStaticMarkup(
+      <PostCard post={{ ...post, ogpImageUrl: "https://example.com/preview.png" }} />,
+    );
+    const withoutImage = renderToStaticMarkup(<PostCard post={post} />);
+    expect(withImage).toContain('src="https://example.com/preview.png"');
+    expect(withoutImage).not.toContain("<img");
+    expect(withoutImage).not.toContain("media-placeholder");
+  });
+
   it.each(["https://example.com/project", "http://example.com/project"])(
     "opens an allowed URL safely: %s",
     (url) => {

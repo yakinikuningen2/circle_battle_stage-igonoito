@@ -17,7 +17,9 @@ export interface JoinedGraphPostRow {
   url: string;
   status: PostStatus;
   createdAt: Date;
+  updatedAt: Date;
   tagName: string | null;
+  selectionBucket?: number;
 }
 
 export interface GraphRepository {
@@ -46,6 +48,8 @@ export const buildGraphPostsQuery = (db: Database) => {
         url: posts.url,
         status: posts.status,
         createdAt: posts.createdAt,
+        updatedAt: posts.updatedAt,
+        selectionBucket: sql<number>`0`.as("selection_bucket"),
       })
       .from(posts)
       .orderBy(desc(posts.createdAt), desc(posts.id))
@@ -60,6 +64,8 @@ export const buildGraphPostsQuery = (db: Database) => {
         url: posts.url,
         status: posts.status,
         createdAt: posts.createdAt,
+        updatedAt: posts.updatedAt,
+        selectionBucket: sql<number>`1`.as("selection_bucket"),
       })
       .from(posts)
       .where(notInArray(posts.id, db.select({ id: latestPosts.id }).from(latestPosts)))
@@ -76,6 +82,8 @@ export const buildGraphPostsQuery = (db: Database) => {
           url: latestPosts.url,
           status: latestPosts.status,
           createdAt: latestPosts.createdAt,
+          updatedAt: latestPosts.updatedAt,
+          selectionBucket: latestPosts.selectionBucket,
         })
         .from(latestPosts),
       db
@@ -85,6 +93,8 @@ export const buildGraphPostsQuery = (db: Database) => {
           url: olderRandomPosts.url,
           status: olderRandomPosts.status,
           createdAt: olderRandomPosts.createdAt,
+          updatedAt: olderRandomPosts.updatedAt,
+          selectionBucket: olderRandomPosts.selectionBucket,
         })
         .from(olderRandomPosts),
     ),
@@ -98,12 +108,19 @@ export const buildGraphPostsQuery = (db: Database) => {
       url: selectedPosts.url,
       status: selectedPosts.status,
       createdAt: selectedPosts.createdAt,
+      updatedAt: selectedPosts.updatedAt,
+      selectionBucket: selectedPosts.selectionBucket,
       tagName: tags.name,
     })
     .from(selectedPosts)
     .leftJoin(postTags, eq(selectedPosts.id, postTags.postId))
     .leftJoin(tags, eq(postTags.tagId, tags.id))
-    .orderBy(desc(selectedPosts.createdAt), desc(selectedPosts.id), asc(tags.name));
+    .orderBy(
+      asc(selectedPosts.selectionBucket),
+      desc(selectedPosts.createdAt),
+      desc(selectedPosts.id),
+      asc(tags.name),
+    );
 };
 
 export const createDrizzleGraphRepository = (
@@ -128,6 +145,7 @@ const groupJoinedGraphRows = (rows: JoinedGraphPostRow[]): GraphPost[] => {
         status: row.status,
         tags: [],
         createdAt: row.createdAt.toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
       };
       postsById.set(row.id, entry);
     }
@@ -144,6 +162,10 @@ const comparePostsDesc = (a: GraphPost, b: GraphPost): number => {
   const timeDiff = Date.parse(b.createdAt) - Date.parse(a.createdAt);
   if (Number.isFinite(timeDiff) && timeDiff !== 0) {
     return timeDiff;
+  }
+  const isoDiff = b.createdAt.localeCompare(a.createdAt);
+  if (isoDiff !== 0) {
+    return isoDiff;
   }
   return b.id.localeCompare(a.id);
 };
@@ -207,7 +229,12 @@ export const createGraphService = (
     }
 
     const groupedPosts = groupJoinedGraphRows(joinedRows);
-    const selectedPosts = selectGraphPosts(groupedPosts, options);
+    const hasSqlSelectionOrder = joinedRows.every((row) => row.selectionBucket !== undefined);
+    // SQL CTE（selectionBucket 付き）は DB 側のマイクロ秒精度順序のまま最大100件を保持し、
+    // JS の Date ミリ秒丸めによる再ソートでの順序逆転を防ぐ
+    const selectedPosts = hasSqlSelectionOrder
+      ? groupedPosts.slice(0, GRAPH_LATEST_POST_LIMIT + GRAPH_RANDOM_POST_LIMIT)
+      : selectGraphPosts(groupedPosts, options);
     return graphResponseSchema.parse({ posts: selectedPosts });
   },
 });

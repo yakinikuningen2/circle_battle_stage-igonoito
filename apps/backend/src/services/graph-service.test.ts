@@ -19,20 +19,25 @@ const createMockGraphPost = (index: number): GraphPost => {
     status: index % 2 === 0 ? "published" : "wip",
     tags: ["TypeScript"],
     createdAt: timestamp,
+    updatedAt: timestamp,
   };
 };
 
 const createMockJoinedRow = (
   index: number,
   tagName: string | null = "Hono",
-): JoinedGraphPostRow => ({
-  id: `550e8400-e29b-41d4-a716-${String(index).padStart(12, "0")}`,
-  title: `作品 ${index}`,
-  url: `https://example.com/works/${index}`,
-  status: index % 2 === 0 ? "published" : "wip",
-  createdAt: new Date(Date.UTC(2026, 11, 1, 0, index, 0)),
-  tagName,
-});
+): JoinedGraphPostRow => {
+  const timestamp = new Date(Date.UTC(2026, 11, 1, 0, index, 0));
+  return {
+    id: `550e8400-e29b-41d4-a716-${String(index).padStart(12, "0")}`,
+    title: `作品 ${index}`,
+    url: `https://example.com/works/${index}`,
+    status: index % 2 === 0 ? "published" : "wip",
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    tagName,
+  };
+};
 
 describe("buildGraphPostsQuery", () => {
   it("最新50件と過去作ランダム50件のCTE・LEFT JOINを生成し、不要・内部カラムを含めない", async () => {
@@ -45,6 +50,8 @@ describe("buildGraphPostsQuery", () => {
       expect(normalizedSql).toContain('with "latest_posts" as');
       expect(normalizedSql).toContain('"older_random_posts" as');
       expect(normalizedSql).toContain('"selected_posts" as');
+      expect(normalizedSql).toContain("selection_bucket");
+      expect(normalizedSql).toContain("updated_at");
       expect(normalizedSql).toContain("not in");
       expect(normalizedSql).toContain("order by random()");
       expect(normalizedSql).toContain("union all");
@@ -109,6 +116,23 @@ describe("selectGraphPosts", () => {
     expect(olderIdsA.every((id) => !expectedLatestIds.includes(id))).toBe(true);
     expect(olderIdsA).not.toEqual(olderIdsB);
   });
+
+  it("同一ミリ秒でマイクロ秒精度の ISO 日時が異なる場合も最新順を逆転させない", () => {
+    const newerLowerId: GraphPost = {
+      ...createMockGraphPost(1),
+      createdAt: "2026-12-10T10:00:00.000900Z",
+      updatedAt: "2026-12-10T10:00:00.000900Z",
+    };
+    const olderHigherId: GraphPost = {
+      ...createMockGraphPost(2),
+      createdAt: "2026-12-10T10:00:00.000100Z",
+      updatedAt: "2026-12-10T10:00:00.000100Z",
+    };
+
+    const result = selectGraphPosts([olderHigherId, newerLowerId]);
+
+    expect(result.map((post) => post.id)).toEqual([newerLowerId.id, olderHigherId.id]);
+  });
 });
 
 describe("graphService", () => {
@@ -132,6 +156,7 @@ describe("graphService", () => {
         url: "https://example.com/graph-app",
         status: "published" as const,
         createdAt: new Date("2026-12-10T10:00:00.000Z"),
+        updatedAt: new Date("2026-12-10T10:05:00.000Z"),
         authorDiscordId: "123456789012345678",
         comment: "表示されないコメント",
         ogpImageUrl: "https://example.com/ogp.png",
@@ -143,6 +168,7 @@ describe("graphService", () => {
         url: "https://example.com/graph-app",
         status: "published" as const,
         createdAt: new Date("2026-12-10T10:00:00.000Z"),
+        updatedAt: new Date("2026-12-10T10:05:00.000Z"),
         tagName: "React",
       },
       {
@@ -151,6 +177,7 @@ describe("graphService", () => {
         url: "https://example.com/graph-app",
         status: "published" as const,
         createdAt: new Date("2026-12-10T10:00:00.000Z"),
+        updatedAt: new Date("2026-12-10T10:05:00.000Z"),
         tagName: "TypeScript",
       },
       createMockJoinedRow(2, null),
@@ -172,6 +199,7 @@ describe("graphService", () => {
           status: "published",
           tags: ["React", "TypeScript"],
           createdAt: "2026-12-10T10:00:00.000Z",
+          updatedAt: "2026-12-10T10:05:00.000Z",
         },
         {
           id: "550e8400-e29b-41d4-a716-000000000002",
@@ -180,6 +208,7 @@ describe("graphService", () => {
           status: "published",
           tags: [],
           createdAt: "2026-12-01T00:02:00.000Z",
+          updatedAt: "2026-12-01T00:02:00.000Z",
         },
       ],
     });
@@ -204,6 +233,43 @@ describe("graphService", () => {
     expect(result.posts[49]?.title).toBe("作品 71");
   });
 
+  it("SQL CTE（selectionBucket 付き）から同一ミリ秒の行が返った場合、Date 丸めで再ソートせず SQL の最新順を保持する", async () => {
+    const sameMillisecond = new Date("2026-12-10T10:00:00.000Z");
+    // 最新50件は小さい ID 側（マイクロ秒が大きい）が先頭、過去作50件は大きい ID 側として SQL が返した順序を模擬
+    const latestRows: JoinedGraphPostRow[] = Array.from({ length: 50 }, (_, index) => ({
+      id: `550e8400-e29b-41d4-a716-${String(index + 1).padStart(12, "0")}`,
+      title: `最新 ${index + 1}`,
+      url: `https://example.com/latest/${index + 1}`,
+      status: "published",
+      createdAt: sameMillisecond,
+      updatedAt: sameMillisecond,
+      tagName: "TypeScript",
+      selectionBucket: 0,
+    }));
+    const olderRows: JoinedGraphPostRow[] = Array.from({ length: 50 }, (_, index) => ({
+      id: `550e8400-e29b-41d4-a716-${String(index + 51).padStart(12, "0")}`,
+      title: `過去 ${index + 51}`,
+      url: `https://example.com/older/${index + 51}`,
+      status: "wip",
+      createdAt: sameMillisecond,
+      updatedAt: sameMillisecond,
+      tagName: "Hono",
+      selectionBucket: 1,
+    }));
+
+    const repository: GraphRepository = {
+      findGraphPostRows: vi.fn().mockResolvedValue([...latestRows, ...olderRows]),
+    };
+
+    const service = createGraphService(repository);
+    const result = await service.getGraph();
+
+    expect(result.posts).toHaveLength(100);
+    expect(result.posts[0]?.id).toBe("550e8400-e29b-41d4-a716-000000000001");
+    expect(result.posts[49]?.id).toBe("550e8400-e29b-41d4-a716-000000000050");
+    expect(result.posts[50]?.id).toBe("550e8400-e29b-41d4-a716-000000000051");
+  });
+
   it("DB データが公開スキーマに適合しない場合は ZodError を投げる", async () => {
     const repository: GraphRepository = {
       findGraphPostRows: vi.fn().mockResolvedValue([
@@ -213,6 +279,7 @@ describe("graphService", () => {
           url: "javascript:alert(1)",
           status: "wip" as const,
           createdAt: new Date("2026-12-10T10:00:00.000Z"),
+          updatedAt: new Date("2026-12-10T10:00:00.000Z"),
           tagName: null,
         },
       ]),

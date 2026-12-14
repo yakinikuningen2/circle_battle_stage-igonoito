@@ -1,0 +1,2 @@
+# Drizzle マイグレーション SQL は OS 間の SHA-256 ハッシュ不一致を防ぐため全環境で LF に統一する
+apps/backend/drizzle/*.sql text eol=lf

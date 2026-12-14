@@ -43,9 +43,13 @@ apps/
 ├── frontend/       # Next.js の画面
 ├── backend/        # Hono API・DB 関連
 └── bot/            # Discord Bot
+docs/
+└── database/
+    └── er-diagram.md  # DB スキーマ・ER 図・冪等性・マイグレーション運用仕様
 packages/
 └── shared/         # 共通スキーマ・型定義
 .github/            # GitHub 関連の設定
+.gitattributes      # マイグレーション SQL の改行コード（LF）統一設定
 .env.example        # 環境変数の例
 CONTRIBUTING.md     # 開発ルール
 project.md          # プロジェクトガイド
@@ -93,7 +97,7 @@ pnpm build
 
 ### バックエンド（Cloudflare Workers）の型生成・ビルド・ローカル起動
 
-`apps/backend` は既存の Node.js エントリ（`src/index.ts`）を維持したまま、Cloudflare Workers 用エントリ（`src/worker.ts`）と `wrangler.jsonc` を備えています。`wrangler.jsonc` の `HYPERDRIVE.id` は初期状態で `<YOUR_HYPERDRIVE_ID>` プレースホルダのまま型生成・ドライランビルドが可能です（実 Hyperdrive リソースへの接続設定は #47 で実施）。
+`apps/backend` は既存の Node.js エントリ（`src/index.ts`）を維持したまま、Cloudflare Workers 用エントリ（`src/worker.ts`）と `wrangler.jsonc` を備えています。`wrangler.jsonc` ではトップレベルに本番用 Hyperdrive（`logeek-backend-prod-hd`）、`env.staging` に検証用 Hyperdrive（`logeek-backend-staging-hd`）の ID を設定しており、ローカルでの型生成・ドライランビルドもそのまま実行可能です。
 
 ```bash
 # 1. Workers 用ランタイム型定義（worker-configuration.d.ts、Git 管理対象外）を生成
@@ -121,6 +125,60 @@ pnpm --filter @logeek/backend run dev:worker
 - 接続文字列や機密情報は `wrangler.jsonc` に記載せず、上記のシェル環境変数または Git 管理対象外の `apps/backend/.dev.vars` で管理してください。
 - Windows でリポジトリパスに日本語を含む場合、`workerd` のローカル状態保存先でエラーになることがあるため、`pnpm --filter @logeek/backend exec wrangler dev --persist-to "$env:TEMP\logeek-backend-wrangler-state"` のように ASCII パスを指定して起動してください。
 - Workers 実行時は `c.env` のみを参照し、`INTERNAL_API_SECRET` 未設定時は `process.env` へフォールバックせず書き込み API を拒否します。
+
+### データベース・ER 図・マイグレーション手順
+
+全テーブル・制約（PK / FK / UNIQUE / CHECK）・インデックスおよび `POST /api/posts` の冪等性仕様は **[データベース ER 図 (docs/database/er-diagram.md)](./docs/database/er-diagram.md)** を参照してください。
+
+- **ローカル PostgreSQL / TCP:5432 が疎通する環境**（従来手順）:
+  ```bash
+  # DATABASE_URL を環境変数へ設定してから実行
+  pnpm --filter @logeek/backend db:migrate
+  ```
+- **Neon 向け WSS（TCP:443）マイグレーション**（TCP:5432 が遮断されるネットワーク環境でも実行可能。既存 `drizzle-kit migrate` と同一の `apps/backend/drizzle/` および `drizzle.__drizzle_migrations` を共有）:
+  - 誤適用を防ぐため、暗黙的にルート `.env` や `.dev.vars` は読み込まず、実行時シェルの環境変数または `--env-file <path>` で明示指定した設定のみを使用します。
+  - `DATABASE_URL` には Neon の **Direct 接続**（`-pooler.` を含まないホスト）を指定し、`MIGRATION_EXPECTED_DB_HOST` に完全ホスト名を明示設定してください。
+  - **事前確認（非破壊・DDL 無実行）**:
+    ```bash
+    # 環境変数ファイル（Git 管理外）を指定して直接実行する例
+    node apps/backend/scripts/migrate-ws.mjs --check --env-file apps/backend/.env.staging-migration.local
+
+    # または実行時シェル環境変数で指定する例（bash / zsh）
+    MIGRATION_EXPECTED_DB_HOST="ep-xxxx.ap-southeast-1.aws.neon.tech" \
+    DATABASE_URL="postgresql://<migration-role>:<password>@ep-xxxx.ap-southeast-1.aws.neon.tech/neondb?sslmode=require" \
+    node apps/backend/scripts/migrate-ws.mjs --check
+    ```
+  - **Staging 適用**（`MIGRATION_TARGET_ENV=staging` を必須化。**本番 DB 構築後は Staging 適用時であっても `MIGRATION_PRODUCTION_DB_HOST` の指定を必須運用**とし、本番ホストへの誤適用を物理ブロックする）:
+    ```bash
+    # 環境変数ファイル（Git 管理外）を指定して直接実行する例
+    node apps/backend/scripts/migrate-ws.mjs --env-file apps/backend/.env.staging-migration.local
+
+    # または実行時シェル環境変数で指定する例（bash / zsh）
+    MIGRATION_TARGET_ENV="staging" \
+    MIGRATION_EXPECTED_DB_HOST="<staging-neon-direct-host>" \
+    MIGRATION_PRODUCTION_DB_HOST="<production-neon-direct-host>" \
+    DATABASE_URL="<staging-migration-role-direct-url>" \
+    node apps/backend/scripts/migrate-ws.mjs
+    ```
+  - **Production 適用**（`MIGRATION_TARGET_ENV=production`、`MIGRATION_PRODUCTION_DB_HOST` の必須指定および一致確認、`--confirm-production` フラグのすべてが必須。事前に `--check` の結果を確認すること）:
+    ```bash
+    # 環境変数ファイル（Git 管理外）を指定して直接実行する例
+    node apps/backend/scripts/migrate-ws.mjs --env-file apps/backend/.env.production-migration.local --confirm-production
+
+    # または実行時シェル環境変数で指定する例（bash / zsh）
+    MIGRATION_TARGET_ENV="production" \
+    MIGRATION_EXPECTED_DB_HOST="<production-neon-direct-host>" \
+    MIGRATION_PRODUCTION_DB_HOST="<production-neon-direct-host>" \
+    DATABASE_URL="<production-migration-role-direct-url>" \
+    node apps/backend/scripts/migrate-ws.mjs --confirm-production
+    ```
+  - ※ `pnpm run` 経由で `--env-file` や `--confirm-production` 等の引数を渡すと、pnpm の `--` 転送仕様や Node.js 24 の組み込み `--env-file` オプションと衝突するため、上記の `node apps/backend/scripts/migrate-ws.mjs` による直接実行を推奨します。
+- **マイグレーション運用上の注意事項**:
+  - **本番・検証環境の認証情報の完全分離**: Neon プロジェクト・接続文字列・ロールパスワード・環境変数ファイル・Hyperdrive リソース・Worker Secrets は Staging と Production で完全に分離し、同一ファイルや同一保管設定へ混在させないでください。
+  - **本番構築後の `MIGRATION_PRODUCTION_DB_HOST` 必須運用**: 本番 Neon DB の構築後は、Staging / Production いずれのマイグレーション適用時でも `MIGRATION_PRODUCTION_DB_HOST` を必ず指定し、接続先の自己申告だけに依存しない保護を維持してください。
+  - **改行コード（LF）統一とハッシュ不一致**: `.gitattributes` により `apps/backend/drizzle/*.sql` は全 OS で LF に統一されます。適用済み DB とのハッシュ不一致が検知された場合でも、**`drizzle.__drizzle_migrations` の履歴を直接書き換えることは禁止**です。
+  - **ロールバック対象外の範囲**: Drizzle の管理スキーマ（`drizzle`）および管理テーブル（`drizzle.__drizzle_migrations`）の作成はトランザクション外で実行されるため、初回 SQL 本文の途中失敗で業務テーブルがロールバックされても空の管理スキーマ・管理テーブルは残ります。
+  - **DB ロールの分離**: Neon（Staging / Production）では、DDL を実行するマイグレーション専用ロール（Direct WSS 接続用）と、業務 4 テーブルへの DML（`SELECT` / `INSERT` / `UPDATE` / `DELETE`）のみを持つアプリケーション専用ロール（Hyperdrive 接続用）を分離して運用します。
 
 ## チーム体制
 

@@ -2,11 +2,13 @@ import { createApp, type AppDependencies } from "./app";
 import { resolveHyperdriveDbRunner, type HyperdriveDbOptions } from "./db/hyperdrive";
 import { workerRuntimeEnvReader } from "./types/bindings";
 
+export { PostBroadcastHub } from "./realtime/post-broadcast-hub";
+
 export interface WorkerAppOptions {
   hyperdrive?: HyperdriveDbOptions;
   deps?: Pick<
     AppDependencies,
-    "postReadService" | "graphService" | "postsWrite" | "resolveDbRunner"
+    "postReadService" | "graphService" | "postsWrite" | "events" | "resolveDbRunner"
   >;
 }
 

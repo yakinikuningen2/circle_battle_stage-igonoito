@@ -29,6 +29,7 @@ describe("GET /api/graph", () => {
           url: "https://example.com/new",
           status: "wip",
           createdAt: new Date("2026-12-10T10:00:00.000Z"),
+          updatedAt: new Date("2026-12-10T10:05:00.000Z"),
           tagName: "Hono",
         },
         {
@@ -37,6 +38,7 @@ describe("GET /api/graph", () => {
           url: "https://example.com/new",
           status: "wip",
           createdAt: new Date("2026-12-10T10:00:00.000Z"),
+          updatedAt: new Date("2026-12-10T10:05:00.000Z"),
           tagName: "Next.js",
         },
         {
@@ -45,6 +47,7 @@ describe("GET /api/graph", () => {
           url: "https://example.com/old",
           status: "published",
           createdAt: new Date("2026-12-09T10:00:00.000Z"),
+          updatedAt: new Date("2026-12-09T10:00:00.000Z"),
           tagName: null,
         },
       ]),
@@ -67,6 +70,7 @@ describe("GET /api/graph", () => {
       status: "wip",
       tags: ["Hono", "Next.js"],
       createdAt: "2026-12-10T10:00:00.000Z",
+      updatedAt: "2026-12-10T10:05:00.000Z",
     });
     expect(parsed.posts[1]?.tags).toEqual([]);
     expect("comment" in (rawJson.posts[0] ?? {})).toBe(false);
@@ -92,6 +96,7 @@ describe("GET /api/graph", () => {
       url: `https://example.com/works/${index + 1}`,
       status: "published" as const,
       createdAt: new Date(Date.UTC(2026, 11, 1, 0, index + 1, 0)),
+      updatedAt: new Date(Date.UTC(2026, 11, 1, 0, index + 1, 0)),
       tagName: "TypeScript",
     }));
     const graphService = createGraphService(
