@@ -19,7 +19,6 @@ import {
   extractMetadataFromUrl,
   MAX_POST_TAGS,
   mergePostTags,
-  parseGitHubRepositoryUrl,
   type ExtractedMetadata,
   type ExtractMetadataFn,
 } from "./metadata-extractor";
@@ -532,10 +531,6 @@ export const enrichPostMetadataBestEffort = async (
   runWithDb: DbRunner,
   options: EnrichPostMetadataOptions = {},
 ): Promise<PostResponse> => {
-  if (options.extractMetadata === undefined && parseGitHubRepositoryUrl(post.url) === null) {
-    return post;
-  }
-
   let extracted: ExtractedMetadata;
   try {
     // 正常な0件取得（空オブジェクト返却）と取得失敗（例外）を区別するため extractMetadataFromUrl を使用する

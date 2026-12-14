@@ -1,4 +1,4 @@
-import { tagNameSchema } from "@logeek/shared";
+import { httpUrlSchema, tagNameSchema } from "@logeek/shared";
 import {
   ALLOWED_METADATA_API_HOSTS,
   safeFetchExternalResource,
@@ -96,6 +96,45 @@ export const parseGitHubRepositoryUrl = (rawUrl: string): ParsedGitHubRepo | nul
   };
 };
 
+/**
+ * GitHub Pages URL（https://<owner>.github.io/<repo>）から対応するリポジトリ候補を推定する。
+ */
+export const parseGitHubPagesUrl = (rawUrl: string): ParsedGitHubRepo | null => {
+  let parsed: URL;
+  try {
+    parsed = validateSafeExternalUrl(rawUrl, {
+      allowAnyPublicHost: true,
+      allowUserManagedSubdomains: true,
+    });
+  } catch {
+    return null;
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const suffix = ".github.io";
+  if (!host.endsWith(suffix) || host.length <= suffix.length) {
+    return null;
+  }
+
+  const owner = host.slice(0, -suffix.length);
+  if (!GITHUB_OWNER_REGEX.test(owner) || RESERVED_GITHUB_OWNERS.has(owner.toLowerCase())) {
+    return null;
+  }
+
+  const segments = parsed.pathname.split("/").filter((segment) => segment.length > 0);
+  const firstSegment = segments[0];
+  if (
+    firstSegment &&
+    GITHUB_REPO_REGEX.test(firstSegment) &&
+    firstSegment !== "." &&
+    firstSegment !== ".."
+  ) {
+    return { owner, repo: firstSegment };
+  }
+
+  return { owner, repo: `${owner}.github.io` };
+};
+
 const parseGitHubLanguagesPayload = (rawJson: unknown, maxTags: number): string[] => {
   if (typeof rawJson !== "object" || rawJson === null || Array.isArray(rawJson)) {
     return [];
@@ -168,25 +207,395 @@ export const mergePostTags = (
   return merged;
 };
 
-/**
- * 作品 URL から公開メタデータ（GitHub 使用言語タグ）を抽出する。
- *
- * ※ 一般任意 URL からの HTML / OGP 画像取得は、Workers 上での DNS Rebinding 対策・
- *    許可ドメイン方針が未確定のため本実装では有効化せず、安全な固定 API ホスト
- *    （api.github.com）による GitHub 解析のみを実行する（#18 残課題）。
- */
-export const extractMetadataFromUrl = async (
-  rawUrl: string,
-  options: ExtractMetadataOptions = {},
-): Promise<ExtractedMetadata> => {
-  const parsedRepo = parseGitHubRepositoryUrl(rawUrl);
-  if (!parsedRepo) {
-    return {
-      tags: [],
-      ogpImageUrl: null,
-    };
+interface HtmlCollectedMetadata {
+  ogImages: string[];
+  twitterImages: string[];
+  generators: string[];
+  scriptSrcs: string[];
+  linkHrefs: string[];
+}
+
+const createEmptyCollectedMetadata = (): HtmlCollectedMetadata => ({
+  ogImages: [],
+  twitterImages: [],
+  generators: [],
+  scriptSrcs: [],
+  linkHrefs: [],
+});
+
+const recordCollectedMetaTag = (
+  collected: HtmlCollectedMetadata,
+  key: string,
+  content: string,
+): void => {
+  if (key === "og:image" || key === "og:image:secure_url" || key === "og:image:url") {
+    collected.ogImages.push(content);
+  } else if (key === "twitter:image" || key === "twitter:image:src") {
+    collected.twitterImages.push(content);
+  } else if (key === "generator") {
+    collected.generators.push(content);
+  }
+};
+
+const decodeBasicHtmlEntities = (value: string): string =>
+  value
+    .replaceAll("&amp;", "&")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&#39;", "'")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">");
+
+const extractAttributeValue = (tagFragment: string, attrName: string): string | null => {
+  const pattern = new RegExp(
+    `(?:^|\\s)${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\\\`]+))`,
+    "i",
+  );
+  const match = pattern.exec(tagFragment);
+  const raw = match?.[1] ?? match?.[2] ?? match?.[3];
+  return raw !== undefined ? decodeBasicHtmlEntities(raw.trim()) : null;
+};
+
+const collectHtmlMetadataFallback = (html: string): HtmlCollectedMetadata => {
+  const collected = createEmptyCollectedMetadata();
+
+  for (const match of html.matchAll(/<meta\b([^>]*)>/gi)) {
+    const attrs = match[1] ?? "";
+    const content = extractAttributeValue(attrs, "content");
+    if (!content) {
+      continue;
+    }
+    const property = extractAttributeValue(attrs, "property")?.toLowerCase();
+    const name = extractAttributeValue(attrs, "name")?.toLowerCase();
+    const key = property ?? name;
+    if (!key) {
+      continue;
+    }
+    recordCollectedMetaTag(collected, key, content);
   }
 
+  for (const match of html.matchAll(/<script\b([^>]*)>/gi)) {
+    const src = extractAttributeValue(match[1] ?? "", "src");
+    if (src) {
+      collected.scriptSrcs.push(src);
+    }
+  }
+
+  for (const match of html.matchAll(/<link\b([^>]*)>/gi)) {
+    const href = extractAttributeValue(match[1] ?? "", "href");
+    if (href) {
+      collected.linkHrefs.push(href);
+    }
+  }
+
+  return collected;
+};
+
+const collectHtmlMetadata = async (html: string): Promise<HtmlCollectedMetadata> => {
+  if (typeof HTMLRewriter !== "function") {
+    return collectHtmlMetadataFallback(html);
+  }
+
+  const collected = createEmptyCollectedMetadata();
+
+  const rewriter = new HTMLRewriter()
+    .on("meta", {
+      element(element) {
+        const content = element.getAttribute("content")?.trim();
+        if (!content) {
+          return;
+        }
+        const key = (
+          element.getAttribute("property") ?? element.getAttribute("name")
+        )?.toLowerCase();
+        if (!key) {
+          return;
+        }
+        recordCollectedMetaTag(collected, key, decodeBasicHtmlEntities(content));
+      },
+    })
+    .on("script[src]", {
+      element(element) {
+        const src = element.getAttribute("src")?.trim();
+        if (src) {
+          collected.scriptSrcs.push(decodeBasicHtmlEntities(src));
+        }
+      },
+    })
+    .on("link[href]", {
+      element(element) {
+        const href = element.getAttribute("href")?.trim();
+        if (href) {
+          collected.linkHrefs.push(decodeBasicHtmlEntities(href));
+        }
+      },
+    });
+
+  await rewriter
+    .transform(
+      new Response(html, {
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      }),
+    )
+    .arrayBuffer();
+
+  return collected;
+};
+
+const resolveSafeOgpImageUrl = (rawImageUrl: string | null, baseUrl: string): string | null => {
+  if (!rawImageUrl) {
+    return null;
+  }
+  const trimmed = rawImageUrl.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  let resolved: string;
+  try {
+    resolved = new URL(trimmed, baseUrl).toString();
+  } catch {
+    return null;
+  }
+
+  const schemaParsed = httpUrlSchema.safeParse(resolved);
+  if (!schemaParsed.success) {
+    return null;
+  }
+
+  try {
+    validateSafeExternalUrl(schemaParsed.data, {
+      allowAnyPublicHost: true,
+      allowUserManagedSubdomains: true,
+      allowedProtocols: ["http:", "https:"],
+    });
+    return schemaParsed.data;
+  } catch {
+    return null;
+  }
+};
+
+interface TechDetectionContext {
+  url: URL;
+  hostname: string;
+  headers: Record<string, string>;
+  htmlLower: string;
+  generatorsLower: string[];
+  scriptSrcsLower: string[];
+  linkHrefsLower: string[];
+}
+
+interface TechRule {
+  tags: readonly string[];
+  matches: (ctx: TechDetectionContext) => boolean;
+}
+
+const hasAnySubstring = (values: readonly string[], needles: readonly string[]): boolean =>
+  values.some((value) => needles.some((needle) => value.includes(needle)));
+
+const TECH_DETECTION_RULES: readonly TechRule[] = [
+  {
+    tags: ["Next.js"],
+    matches: (ctx) =>
+      (ctx.headers["x-powered-by"]?.toLowerCase().includes("next.js") ?? false) ||
+      ctx.headers["x-nextjs-cache"] !== undefined ||
+      ctx.headers["x-nextjs-matched-path"] !== undefined ||
+      ctx.headers["x-matched-path"] !== undefined ||
+      ctx.htmlLower.includes("/_next/static/") ||
+      ctx.htmlLower.includes("__next_data__") ||
+      ctx.htmlLower.includes("self.__next_f") ||
+      hasAnySubstring(ctx.scriptSrcsLower, ["/_next/static/"]),
+  },
+  {
+    tags: ["Nuxt"],
+    matches: (ctx) =>
+      ctx.htmlLower.includes("/_nuxt/") ||
+      ctx.htmlLower.includes("__nuxt__") ||
+      ctx.htmlLower.includes('id="__nuxt"') ||
+      ctx.htmlLower.includes("id='__nuxt'") ||
+      hasAnySubstring(ctx.scriptSrcsLower, ["/_nuxt/"]),
+  },
+  {
+    tags: ["Astro"],
+    matches: (ctx) =>
+      hasAnySubstring(ctx.generatorsLower, ["astro"]) ||
+      ctx.htmlLower.includes("<astro-island") ||
+      ctx.htmlLower.includes("/_astro/") ||
+      hasAnySubstring(ctx.scriptSrcsLower, ["/_astro/"]) ||
+      hasAnySubstring(ctx.linkHrefsLower, ["/_astro/"]),
+  },
+  {
+    tags: ["SvelteKit"],
+    matches: (ctx) =>
+      ctx.htmlLower.includes("/_app/immutable/") ||
+      ctx.htmlLower.includes("data-sveltekit-") ||
+      hasAnySubstring(ctx.scriptSrcsLower, ["/_app/immutable/"]),
+  },
+  {
+    tags: ["Remix"],
+    matches: (ctx) =>
+      ctx.htmlLower.includes("__remixcontext") || ctx.htmlLower.includes("__remixmanifest"),
+  },
+  {
+    tags: ["Gatsby"],
+    matches: (ctx) =>
+      hasAnySubstring(ctx.generatorsLower, ["gatsby"]) || ctx.htmlLower.includes('id="___gatsby"'),
+  },
+  {
+    tags: ["Streamlit", "Python"],
+    matches: (ctx) =>
+      ctx.htmlLower.includes("/_stcore/") ||
+      ctx.htmlLower.includes("st-emotion-cache") ||
+      ctx.htmlLower.includes("window.streamlit") ||
+      ctx.htmlLower.includes("<title>streamlit</title>"),
+  },
+  {
+    tags: ["Gradio", "Python"],
+    matches: (ctx) =>
+      ctx.htmlLower.includes("<gradio-app") || ctx.htmlLower.includes("window.gradio_config"),
+  },
+  {
+    tags: ["PyScript", "Python"],
+    matches: (ctx) =>
+      ctx.htmlLower.includes("<py-script") ||
+      ctx.htmlLower.includes("<py-config") ||
+      hasAnySubstring(ctx.scriptSrcsLower, ["pyscript.net", "pyodide"]) ||
+      hasAnySubstring(ctx.linkHrefsLower, ["pyscript.net"]),
+  },
+  {
+    tags: ["Unity"],
+    matches: (ctx) =>
+      ctx.htmlLower.includes("createunityinstance") ||
+      ctx.htmlLower.includes("unityloader") ||
+      ctx.scriptSrcsLower.some((src) => src.includes("build/") && src.endsWith(".loader.js")),
+  },
+  {
+    tags: ["Godot"],
+    matches: (ctx) =>
+      ctx.htmlLower.includes("godot_config") ||
+      (ctx.htmlLower.includes("new engine(") && ctx.htmlLower.includes("godot")),
+  },
+  {
+    tags: ["Docusaurus"],
+    matches: (ctx) => hasAnySubstring(ctx.generatorsLower, ["docusaurus"]),
+  },
+  {
+    tags: ["VitePress"],
+    matches: (ctx) => hasAnySubstring(ctx.generatorsLower, ["vitepress"]),
+  },
+  {
+    tags: ["WordPress"],
+    matches: (ctx) =>
+      hasAnySubstring(ctx.generatorsLower, ["wordpress"]) ||
+      ctx.htmlLower.includes("/wp-content/") ||
+      ctx.htmlLower.includes("/wp-includes/"),
+  },
+  {
+    tags: ["Vite"],
+    matches: (ctx) =>
+      hasAnySubstring(ctx.scriptSrcsLower, ["/@vite/client"]) ||
+      (ctx.htmlLower.includes('type="module"') &&
+        ctx.scriptSrcsLower.some((src) => src.includes("/assets/") && src.endsWith(".js"))),
+  },
+  {
+    tags: ["Vercel"],
+    matches: (ctx) =>
+      ctx.headers["x-vercel-id"] !== undefined ||
+      ctx.headers["server"]?.toLowerCase() === "vercel" ||
+      ctx.hostname.endsWith(".vercel.app"),
+  },
+  {
+    tags: ["Cloudflare Pages"],
+    matches: (ctx) => ctx.hostname.endsWith(".pages.dev"),
+  },
+  {
+    tags: ["Cloudflare Workers"],
+    matches: (ctx) => ctx.hostname.endsWith(".workers.dev"),
+  },
+  {
+    tags: ["GitHub Pages"],
+    matches: (ctx) =>
+      ctx.hostname.endsWith(".github.io") ||
+      (ctx.headers["server"]?.toLowerCase() === "github.com" &&
+        ctx.headers["x-github-request-id"] !== undefined),
+  },
+  {
+    tags: ["Netlify"],
+    matches: (ctx) =>
+      ctx.headers["x-nf-request-id"] !== undefined ||
+      ctx.headers["server"]?.toLowerCase() === "netlify" ||
+      ctx.hostname.endsWith(".netlify.app"),
+  },
+  {
+    tags: ["Render"],
+    matches: (ctx) =>
+      ctx.headers["x-render-origin-server"] !== undefined || ctx.hostname.endsWith(".onrender.com"),
+  },
+  {
+    tags: ["Hugging Face Spaces"],
+    matches: (ctx) =>
+      ctx.hostname === "huggingface.co" && ctx.url.pathname.toLowerCase().startsWith("/spaces/"),
+  },
+];
+
+const VITE_DERIVED_FRAMEWORKS = new Set(["Nuxt", "Astro", "SvelteKit", "Remix", "VitePress"]);
+
+export const detectTechTagsFromWebSignals = (
+  pageUrl: string,
+  headers: Record<string, string>,
+  html: string,
+  collected: HtmlCollectedMetadata,
+  maxTags: number = MAX_AUTO_EXTRACTED_TAGS,
+): string[] => {
+  if (maxTags <= 0) {
+    return [];
+  }
+
+  const parsedUrl = new URL(pageUrl);
+  const ctx: TechDetectionContext = {
+    url: parsedUrl,
+    hostname: parsedUrl.hostname.toLowerCase(),
+    headers,
+    htmlLower: html.toLowerCase(),
+    generatorsLower: collected.generators.map((g) => g.toLowerCase()),
+    scriptSrcsLower: collected.scriptSrcs.map((s) => s.toLowerCase()),
+    linkHrefsLower: collected.linkHrefs.map((l) => l.toLowerCase()),
+  };
+
+  const detected: string[] = [];
+  const seenLower = new Set<string>();
+
+  for (const rule of TECH_DETECTION_RULES) {
+    if (rule.tags.includes("Vite") && detected.some((tag) => VITE_DERIVED_FRAMEWORKS.has(tag))) {
+      continue;
+    }
+    if (!rule.matches(ctx)) {
+      continue;
+    }
+    for (const candidate of rule.tags) {
+      const parsedTag = tagNameSchema.safeParse(candidate);
+      if (!parsedTag.success) {
+        continue;
+      }
+      const key = parsedTag.data.toLowerCase();
+      if (seenLower.has(key)) {
+        continue;
+      }
+      seenLower.add(key);
+      detected.push(parsedTag.data);
+      if (detected.length >= maxTags) {
+        return detected;
+      }
+    }
+  }
+
+  return detected;
+};
+
+const fetchGitHubRepositoryLanguages = async (
+  parsedRepo: ParsedGitHubRepo,
+  options: ExtractMetadataOptions,
+  maxTags: number,
+): Promise<string[]> => {
   const apiUrl = `${GITHUB_API_ORIGIN}/repos/${encodeURIComponent(parsedRepo.owner)}/${encodeURIComponent(parsedRepo.repo)}/languages`;
   const validatedApiUrl = validateSafeExternalUrl(apiUrl, {
     allowedHosts: ALLOWED_METADATA_API_HOSTS,
@@ -214,13 +623,99 @@ export const extractMetadataFromUrl = async (
   });
 
   const parsedJson: unknown = JSON.parse(response.bodyText);
-  const maxTags = Math.max(0, options.maxTags ?? MAX_AUTO_EXTRACTED_TAGS);
-  const extractedTags = parseGitHubLanguagesPayload(parsedJson, maxTags);
+  return parseGitHubLanguagesPayload(parsedJson, maxTags);
+};
+
+const resolveFirstSafeOgpImageUrl = (
+  candidates: readonly string[],
+  baseUrl: string,
+): string | null => {
+  for (const candidate of candidates) {
+    const resolved = resolveSafeOgpImageUrl(candidate, baseUrl);
+    if (resolved !== null) {
+      return resolved;
+    }
+  }
+  return null;
+};
+
+/**
+ * HTML と HTTP ヘッダーから OGP 画像 URL と技術タグを抽出する。
+ */
+export const parseWebMetadataFromResponse = async (
+  pageUrl: string,
+  headers: Record<string, string>,
+  html: string,
+  maxTags: number = MAX_AUTO_EXTRACTED_TAGS,
+): Promise<ExtractedMetadata> => {
+  const collected = await collectHtmlMetadata(html);
+  const ogpImageUrl = resolveFirstSafeOgpImageUrl(
+    [...collected.ogImages, ...collected.twitterImages],
+    pageUrl,
+  );
+  const tags = detectTechTagsFromWebSignals(pageUrl, headers, html, collected, maxTags);
 
   return {
-    tags: extractedTags,
-    ogpImageUrl: null,
+    tags,
+    ogpImageUrl,
   };
+};
+
+/**
+ * 作品 URL から公開メタデータ（GitHub 使用言語タグ、および一般 Web URL の OGP 画像・技術タグ）を抽出する。
+ */
+export const extractMetadataFromUrl = async (
+  rawUrl: string,
+  options: ExtractMetadataOptions = {},
+): Promise<ExtractedMetadata> => {
+  const maxTags = Math.max(0, options.maxTags ?? MAX_AUTO_EXTRACTED_TAGS);
+  const parsedRepo = parseGitHubRepositoryUrl(rawUrl);
+  if (parsedRepo) {
+    const extractedTags = await fetchGitHubRepositoryLanguages(parsedRepo, options, maxTags);
+    return {
+      tags: extractedTags,
+      ogpImageUrl: null,
+    };
+  }
+
+  const response = await safeFetchExternalResource(rawUrl, {
+    allowAnyPublicHost: true,
+    allowUserManagedSubdomains: true,
+    allowedProtocols: ["http:", "https:"],
+    allowedContentTypes: ["text/html", "application/xhtml+xml"],
+    truncateOnMaxBytes: true,
+    timeoutMs: options.timeoutMs,
+    maxBytes: options.maxBytes,
+    headers: {
+      Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+      "User-Agent": "LoGeek-Gallery-Metadata/1.0",
+    },
+    fetchFn: options.fetchFn,
+  });
+
+  const webMetadata = await parseWebMetadataFromResponse(
+    response.url,
+    response.headers,
+    response.bodyText,
+    maxTags,
+  );
+
+  const ghPagesRepo = parseGitHubPagesUrl(response.url);
+  if (ghPagesRepo && maxTags > 0) {
+    try {
+      const ghLanguages = await fetchGitHubRepositoryLanguages(ghPagesRepo, options, maxTags);
+      if (ghLanguages.length > 0) {
+        return {
+          tags: mergePostTags(ghLanguages, webMetadata.tags, maxTags),
+          ogpImageUrl: webMetadata.ogpImageUrl,
+        };
+      }
+    } catch {
+      // GitHub Pages からのリポジトリ推定失敗・非公開・テスト単発モック時は HTML 抽出結果をそのまま使う
+    }
+  }
+
+  return webMetadata;
 };
 
 /**

@@ -7,6 +7,7 @@ import {
   extractMetadataFromUrl,
   extractMetadataSafely,
   mergePostTags,
+  parseGitHubPagesUrl,
   parseGitHubRepositoryUrl,
 } from "./metadata-extractor";
 import { createPost, createPostWithIdempotency, updatePost } from "./post-write-service";
@@ -96,7 +97,7 @@ describe("extractMetadataFromUrl / extractMetadataSafely", () => {
     expect(headers.get("authorization")).toBe("Bearer ghp_dummy_token_value");
   });
 
-  it("一般の外部 URL はセキュリティ保護のため外部取得を行わず空結果を返す", async () => {
+  it("テスト・ドキュメント予約ドメイン（example.com 等）は外部取得せず空結果を返す", async () => {
     const fetchFn = vi.fn<typeof fetch>();
 
     const extracted = await extractMetadataSafely("https://example.com/my-app", {
@@ -105,6 +106,210 @@ describe("extractMetadataFromUrl / extractMetadataSafely", () => {
 
     expect(extracted).toEqual({ tags: [], ogpImageUrl: null });
     expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("公開 Web URL（Next.js + Vercel）から OGP 画像と技術タグを自動抽出し、相対パスの og:image を絶対 URL に解決する", async () => {
+    const html = `
+      <!doctype html>
+      <html>
+        <head>
+          <meta property="og:image" content="/og-image.png?v=1&amp;size=lg" />
+          <script src="/_next/static/chunks/main.js"></script>
+        </head>
+        <body><script id="__NEXT_DATA__" type="application/json">{}</script></body>
+      </html>
+    `;
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(html, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "X-Vercel-Id": "hnd1::12345",
+        },
+      }),
+    );
+
+    const extracted = await extractMetadataFromUrl("https://my-app.vercel.app/projects/1", {
+      fetchFn,
+    });
+
+    expect(extracted).toEqual({
+      tags: ["Next.js", "Vercel"],
+      ogpImageUrl: "https://my-app.vercel.app/og-image.png?v=1&size=lg",
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("Streamlit / Astro+Cloudflare Pages / Vite+Netlify の特徴を判定し、危険な og:image URL は保存しない", async () => {
+    const streamlitFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        `<html><head><meta name="twitter:image" content="http://127.0.0.1/secret.png" /><title>Streamlit</title></head><body><div class="st-emotion-cache"></div></body></html>`,
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "text/html",
+            "X-Render-Origin-Server": "render",
+          },
+        },
+      ),
+    );
+    expect(
+      await extractMetadataFromUrl("https://ai-tool.onrender.com/", { fetchFn: streamlitFetch }),
+    ).toEqual({
+      tags: ["Streamlit", "Python", "Render"],
+      ogpImageUrl: null,
+    });
+
+    const astroFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        `<html><head><meta name="generator" content="Astro v5.0.0" /><meta property="og:image" content="https://cdn.logeek.dev/astro.png" /><script type="module" src="/assets/hoisted-123.js"></script></head><body><astro-island></astro-island></body></html>`,
+        {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        },
+      ),
+    );
+    expect(
+      await extractMetadataFromUrl("https://docs-site.pages.dev/", { fetchFn: astroFetch }),
+    ).toEqual({
+      tags: ["Astro", "Cloudflare Pages"],
+      ogpImageUrl: "https://cdn.logeek.dev/astro.png",
+    });
+
+    const viteNetlifyFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        `<html><head><script type="module" crossorigin src="/assets/index-deadbeef.js"></script></head><body><div id="root"></div></body></html>`,
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "text/html",
+            "X-Nf-Request-Id": "req-1",
+          },
+        },
+      ),
+    );
+    expect(
+      await extractMetadataFromUrl("https://demo.netlify.app/", { fetchFn: viteNetlifyFetch }),
+    ).toEqual({
+      tags: ["Vite", "Netlify"],
+      ogpImageUrl: null,
+    });
+
+    const multiOgpFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        `<html><head><meta property="og:image" content="http://127.0.0.1/blocked.png" /><meta property="og:image" content="https://cdn.logeek.dev/fallback.png" /><script src="/_next/static/app.js"></script></head></html>`,
+        {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        },
+      ),
+    );
+    expect(
+      await extractMetadataFromUrl("https://my-app.vercel.app/", {
+        fetchFn: multiOgpFetch,
+        maxTags: 0,
+      }),
+    ).toEqual({
+      tags: [],
+      ogpImageUrl: "https://cdn.logeek.dev/fallback.png",
+    });
+  });
+
+  it("GitHub Pages URL では HTML の OGP・技術タグに加え、推定リポジトリの言語タグも統合する", async () => {
+    expect(parseGitHubPagesUrl("https://alice.github.io/my-game/")).toEqual({
+      owner: "alice",
+      repo: "my-game",
+    });
+    expect(parseGitHubPagesUrl("https://alice.github.io/")).toEqual({
+      owner: "alice",
+      repo: "alice.github.io",
+    });
+
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          `<html><head><meta property="og:image" content="https://alice.github.io/my-game/thumb.png" /></head><body><script>createUnityInstance()</script></body></html>`,
+          {
+            status: 200,
+            headers: { "Content-Type": "text/html" },
+          },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ "C#": 24000, HLSL: 3000 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+
+    const extracted = await extractMetadataFromUrl("https://alice.github.io/my-game/", {
+      fetchFn,
+    });
+
+    expect(extracted).toEqual({
+      tags: ["C#", "HLSL", "Unity", "GitHub Pages"],
+      ogpImageUrl: "https://alice.github.io/my-game/thumb.png",
+    });
+  });
+
+  it("HTMLRewriter が存在する Workers 環境では HTMLRewriter 経路で OGP と generator/script を抽出する", async () => {
+    const originalHtmlRewriter = (globalThis as Record<string, unknown>).HTMLRewriter;
+    const handlers: Array<{
+      selector: string;
+      handler: { element?: (el: { getAttribute: (name: string) => string | null }) => void };
+    }> = [];
+
+    class MockHTMLRewriter {
+      on(
+        selector: string,
+        handler: { element?: (el: { getAttribute: (name: string) => string | null }) => void },
+      ) {
+        handlers.push({ selector, handler });
+        return this;
+      }
+
+      transform(response: Response): Response {
+        for (const entry of handlers) {
+          if (entry.selector === "meta") {
+            entry.handler.element?.({
+              getAttribute: (name: string) =>
+                name === "property"
+                  ? "og:image"
+                  : name === "content"
+                    ? "https://cdn.logeek.dev/workers-og.png"
+                    : null,
+            });
+            entry.handler.element?.({
+              getAttribute: (name: string) =>
+                name === "name" ? "generator" : name === "content" ? "VitePress 1.5" : null,
+            });
+          } else if (entry.selector === "script[src]") {
+            entry.handler.element?.({
+              getAttribute: (name: string) => (name === "src" ? "/assets/app-123.js" : null),
+            });
+          }
+        }
+        return response;
+      }
+    }
+
+    (globalThis as Record<string, unknown>).HTMLRewriter = MockHTMLRewriter;
+    try {
+      const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
+        new Response("<html></html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        }),
+      );
+      const extracted = await extractMetadataFromUrl("https://docs.workers.dev/", { fetchFn });
+      expect(extracted).toEqual({
+        tags: ["VitePress", "Cloudflare Workers"],
+        ogpImageUrl: "https://cdn.logeek.dev/workers-og.png",
+      });
+    } finally {
+      (globalThis as Record<string, unknown>).HTMLRewriter = originalHtmlRewriter;
+    }
   });
 
   it("GitHub API の障害・不正 JSON・タイムアウト時も例外を投げず空結果にフォールバックし、トークンをログに出さない", async () => {
@@ -974,5 +1179,71 @@ describe("post-write-service とメタデータ抽出連携", () => {
     });
     expect(extractMetadata).toHaveBeenCalledTimes(1);
     expect(titleUpdated.tags).toEqual(["Go", "Manual"]);
+  });
+
+  it("一般 Web URL の createPost / updatePost で OGP 画像と自動技術タグを保存し、URL変更時に古い OGP をクリアする", async () => {
+    const fake = createMinimalWriteFakeDb();
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          `<html><head><meta property="og:image" content="/cover.png" /><script src="/_next/static/app.js"></script></head></html>`,
+          {
+            status: 200,
+            headers: {
+              "Content-Type": "text/html",
+              "X-Vercel-Id": "hnd1::xyz",
+            },
+          },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(`<html><head><title>Plain Site</title></head><body></body></html>`, {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        }),
+      );
+
+    const created = await createPost(
+      {
+        title: "公開サイト作品",
+        url: "https://my-app.vercel.app/",
+        comment: "OGP とタグ自動抽出",
+        status: "published",
+        tags: ["Portfolio"],
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: (url) => extractMetadataFromUrl(url, { fetchFn: fetchMock }),
+      },
+    );
+
+    expect(created.ogpImageUrl).toBe("https://my-app.vercel.app/cover.png");
+    expect(created.tags).toEqual(["Portfolio", "Next.js", "Vercel"]);
+    expect(fake.getAttachedTagsWithSource()).toEqual([
+      { name: "Portfolio", source: "manual" },
+      { name: "Next.js", source: "auto" },
+      { name: "Vercel", source: "auto" },
+    ]);
+
+    const updated = await updatePost(
+      created.id,
+      {
+        url: "https://plain-site.netlify.app/",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: (url) => extractMetadataFromUrl(url, { fetchFn: fetchMock }),
+      },
+    );
+
+    expect(updated.ogpImageUrl).toBeNull();
+    expect(updated.tags).toEqual(["Portfolio", "Netlify"]);
+    expect(fake.getAttachedTagsWithSource()).toEqual([
+      { name: "Portfolio", source: "manual" },
+      { name: "Netlify", source: "auto" },
+    ]);
   });
 });

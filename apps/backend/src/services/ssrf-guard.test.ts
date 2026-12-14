@@ -82,6 +82,37 @@ describe("validateSafeExternalUrl", () => {
       }),
     ).toThrow(SsrfGuardError);
   });
+
+  it("allowAnyPublicHost と allowUserManagedSubdomains 有効時も内部 IP・予約ドメインは拒否し公開ホストを許可する", () => {
+    const publicOptions = {
+      allowAnyPublicHost: true,
+      allowUserManagedSubdomains: true,
+    };
+
+    expect(validateSafeExternalUrl("https://my-app.vercel.app/", publicOptions).hostname).toBe(
+      "my-app.vercel.app",
+    );
+    expect(validateSafeExternalUrl("https://alice.github.io/my-game", publicOptions).hostname).toBe(
+      "alice.github.io",
+    );
+    expect(validateSafeExternalUrl("https://portfolio.logeek.dev/", publicOptions).hostname).toBe(
+      "portfolio.logeek.dev",
+    );
+
+    for (const blocked of [
+      "http://localhost/",
+      "http://127.0.0.1/",
+      "http://169.254.169.254/latest/meta-data/",
+      "http://10.0.0.1/",
+      "http://[::1]/",
+      "https://user:pass@my-app.vercel.app/",
+      "https://my-app.vercel.app:8443/",
+      "https://example.com/",
+      "https://sub.example.org/",
+    ]) {
+      expect(() => validateSafeExternalUrl(blocked, publicOptions)).toThrow(SsrfGuardError);
+    }
+  });
 });
 
 describe("safeFetchExternalResource", () => {
@@ -281,5 +312,38 @@ describe("safeFetchExternalResource", () => {
         fetchFn,
       }),
     ).rejects.toThrow();
+  });
+
+  it("truncateOnMaxBytes 指定時は上限バイト数まで読み取って安全に打ち切り、ヘッダを小文字で返す", async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("<html><head><title>LoGeek</title></head>"));
+        controller.enqueue(new TextEncoder().encode("<body>" + "a".repeat(200) + "</body></html>"));
+        controller.close();
+      },
+    });
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(stream, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "X-Vercel-Id": "hnd1::abc123",
+        },
+      }),
+    );
+
+    const result = await safeFetchExternalResource("https://my-app.vercel.app/", {
+      allowAnyPublicHost: true,
+      allowUserManagedSubdomains: true,
+      allowedContentTypes: ["text/html"],
+      maxBytes: 60,
+      truncateOnMaxBytes: true,
+      fetchFn,
+    });
+
+    expect(result.status).toBe(200);
+    expect(result.headers["x-vercel-id"]).toBe("hnd1::abc123");
+    expect(new TextEncoder().encode(result.bodyText).byteLength).toBe(60);
+    expect(result.bodyText).toContain("<title>LoGeek</title>");
   });
 });
