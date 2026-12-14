@@ -81,37 +81,12 @@ describe("validateSafeExternalUrl", () => {
         allowedHosts: ["evil.pages.dev"],
       }),
     ).toThrow(SsrfGuardError);
-  });
 
-  it("allowAnyPublicHost と allowUserManagedSubdomains 有効時も内部 IP・予約ドメインは拒否し公開ホストを許可する", () => {
-    const publicOptions = {
-      allowAnyPublicHost: true,
-      allowUserManagedSubdomains: true,
-    };
-
-    expect(validateSafeExternalUrl("https://my-app.vercel.app/", publicOptions).hostname).toBe(
-      "my-app.vercel.app",
-    );
-    expect(validateSafeExternalUrl("https://alice.github.io/my-game", publicOptions).hostname).toBe(
-      "alice.github.io",
-    );
-    expect(validateSafeExternalUrl("https://portfolio.logeek.dev/", publicOptions).hostname).toBe(
-      "portfolio.logeek.dev",
-    );
-
-    for (const blocked of [
-      "http://localhost/",
-      "http://127.0.0.1/",
-      "http://169.254.169.254/latest/meta-data/",
-      "http://10.0.0.1/",
-      "http://[::1]/",
-      "https://user:pass@my-app.vercel.app/",
-      "https://my-app.vercel.app:8443/",
-      "https://example.com/",
-      "https://sub.example.org/",
-    ]) {
-      expect(() => validateSafeExternalUrl(blocked, publicOptions)).toThrow(SsrfGuardError);
-    }
+    expect(() =>
+      validateSafeExternalUrl("https://my-app.vercel.app/", {
+        skipAllowlistCheck: true,
+      }),
+    ).toThrow(SsrfGuardError);
   });
 });
 
@@ -314,12 +289,27 @@ describe("safeFetchExternalResource", () => {
     ).rejects.toThrow();
   });
 
-  it("truncateOnMaxBytes 指定時は上限バイト数まで読み取って安全に打ち切り、ヘッダを小文字で返す", async () => {
+  it("truncateOnMaxBytes 指定時はちょうど maxBytes 受信した時点で次のチャンクを待たずに読み取りを終了する", async () => {
+    const exactChunk = new TextEncoder().encode(
+      "<html><head><title>LoGeekExact60</title></head></html>",
+    );
+    const paddedChunk = new Uint8Array(60);
+    paddedChunk.set(exactChunk.subarray(0, Math.min(exactChunk.length, 60)));
+    let cancelCalled = false;
+    let pullCount = 0;
+
     const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode("<html><head><title>LoGeek</title></head>"));
-        controller.enqueue(new TextEncoder().encode("<body>" + "a".repeat(200) + "</body></html>"));
-        controller.close();
+      pull(controller) {
+        pullCount += 1;
+        if (pullCount === 1) {
+          controller.enqueue(paddedChunk);
+          return;
+        }
+        // 2チャンク目が永遠に来ない（未クローズ）ストリームを模擬
+        return new Promise<void>(() => {});
+      },
+      cancel() {
+        cancelCalled = true;
       },
     });
     const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
@@ -332,18 +322,37 @@ describe("safeFetchExternalResource", () => {
       }),
     );
 
-    const result = await safeFetchExternalResource("https://my-app.vercel.app/", {
-      allowAnyPublicHost: true,
-      allowUserManagedSubdomains: true,
+    const result = await safeFetchExternalResource("https://showcase.logeek.dev/", {
+      allowedHosts: ["showcase.logeek.dev"],
+      allowedProtocols: ["https:"],
       allowedContentTypes: ["text/html"],
       maxBytes: 60,
       truncateOnMaxBytes: true,
+      timeoutMs: 2_000,
       fetchFn,
     });
 
     expect(result.status).toBe(200);
     expect(result.headers["x-vercel-id"]).toBe("hnd1::abc123");
+    expect(result.truncated).toBe(true);
     expect(new TextEncoder().encode(result.bodyText).byteLength).toBe(60);
-    expect(result.bodyText).toContain("<title>LoGeek</title>");
+    expect(result.bodyText).toContain("<title>LoGeekExact60</title>");
+    expect(cancelCalled).toBe(true);
+
+    const completeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response("<html><head></head></html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      }),
+    );
+    const completeResult = await safeFetchExternalResource("https://showcase.logeek.dev/", {
+      allowedHosts: ["showcase.logeek.dev"],
+      allowedProtocols: ["https:"],
+      allowedContentTypes: ["text/html"],
+      maxBytes: 120,
+      truncateOnMaxBytes: true,
+      fetchFn: completeFetch,
+    });
+    expect(completeResult.truncated).toBe(false);
   });
 });

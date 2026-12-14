@@ -17,6 +17,7 @@ import {
 } from "../utils/idempotency";
 import {
   extractMetadataFromUrl,
+  MAX_AUTO_EXTRACTED_TAGS,
   MAX_POST_TAGS,
   mergePostTags,
   type ExtractedMetadata,
@@ -54,12 +55,14 @@ export interface ApplyExtractedMetadataOptions {
   expectedUrl?: string;
   expectedTagVersion?: number;
   allowClearAutoTags?: boolean;
+  allowClearOgp?: boolean;
 }
 
 export interface EnrichPostMetadataOptions {
   extractMetadata?: ExtractMetadataFn;
   expectedTagVersion?: number;
   allowClearAutoTags?: boolean;
+  allowClearOgp?: boolean;
 }
 
 export type CreatePostFn = (input: CreatePostInput) => Promise<PostResponse>;
@@ -341,7 +344,9 @@ export const commitPostUpdatePhase1 = async (
     const urlChanged = input.url !== undefined && input.url !== existingPost.url;
     const tagsEdited = input.tags !== undefined;
     const currentTagVersion = existingPost.tagVersion ?? 1;
-    const nextTagVersion = tagsEdited || urlChanged ? currentTagVersion + 1 : currentTagVersion;
+    // URL を指定した再取得開始時にも version を進め、並行処理中の古い OGP / タグ結果での上書きを防ぐ
+    const nextTagVersion =
+      tagsEdited || input.url !== undefined ? currentTagVersion + 1 : currentTagVersion;
 
     const updateValues: Partial<typeof posts.$inferInsert> = {
       updatedAt: resolveMonotonicUpdatedAt(existingPost.updatedAt),
@@ -432,10 +437,14 @@ export const applyExtractedMetadataToPost = async (
   db: Database = getDb(),
   options: ApplyExtractedMetadataOptions = {},
 ): Promise<PostResponse | null> => {
+  const mayClearAutoTags =
+    options.allowClearAutoTags === true && !extracted.preserveExistingAutoTags;
+  const mayClearOgp = options.allowClearOgp === true && !extracted.preserveExistingOgp;
   if (
     extracted.tags.length === 0 &&
     extracted.ogpImageUrl === null &&
-    !options.allowClearAutoTags
+    !mayClearAutoTags &&
+    !mayClearOgp
   ) {
     return null;
   }
@@ -474,16 +483,20 @@ export const applyExtractedMetadataToPost = async (
       .map((row) => row.name);
 
     const remainingDbSlotCount = Math.max(0, MAX_POST_TAGS - existingManualNames.length);
-    const mergedTags = mergePostTags(existingManualNames, extracted.tags, MAX_POST_TAGS);
+    const autoSlotLimit = Math.min(remainingDbSlotCount, MAX_AUTO_EXTRACTED_TAGS);
+    const mergedTags = extracted.preserveExistingAutoTags
+      ? mergePostTags([...existingManualNames, ...existingAutoNames], extracted.tags, MAX_POST_TAGS)
+      : mergePostTags(existingManualNames, extracted.tags, MAX_POST_TAGS);
     const existingManualLower = new Set(existingManualNames.map((name) => name.toLowerCase()));
-    // 既存作品に大文字小文字違いの手動タグが複数行ある場合でも、DB 上の post_tags 行数が 10 件を超えないよう制限する
+    // 既存作品に大文字小文字違いの手動タグがある場合でも、DB 上の post_tags 行数・自動タグ上限を超えないよう制限する
     const desiredAutoTags = mergedTags
       .filter((name) => !existingManualLower.has(name.toLowerCase()))
-      .slice(0, remainingDbSlotCount);
+      .slice(0, autoSlotLimit);
     const autoTagsChanged = !haveSameTagSet(existingAutoNames, desiredAutoTags);
     const responseTags = [...existingManualNames, ...desiredAutoTags];
-    const ogpChanged =
-      extracted.ogpImageUrl !== null && extracted.ogpImageUrl !== targetPost.ogpImageUrl;
+    const canClearOgp = options.allowClearOgp === true && !extracted.preserveExistingOgp;
+    const canUpdateOgp = extracted.ogpImageUrl !== null || canClearOgp;
+    const ogpChanged = canUpdateOgp && extracted.ogpImageUrl !== targetPost.ogpImageUrl;
 
     if (!autoTagsChanged && !ogpChanged) {
       return null;
@@ -504,10 +517,10 @@ export const applyExtractedMetadataToPost = async (
     const postUpdates: Partial<typeof posts.$inferInsert> = {
       updatedAt: resolveMonotonicUpdatedAt(targetPost.updatedAt),
     };
-    if (autoTagsChanged) {
+    if (autoTagsChanged || ogpChanged) {
       postUpdates.tagVersion = currentTagVersion + 1;
     }
-    if (ogpChanged && extracted.ogpImageUrl !== null) {
+    if (ogpChanged) {
       postUpdates.ogpImageUrl = extracted.ogpImageUrl;
     }
 
@@ -542,10 +555,14 @@ export const enrichPostMetadataBestEffort = async (
     return post;
   }
 
+  const mayClearAutoTags =
+    options.allowClearAutoTags === true && !extracted.preserveExistingAutoTags;
+  const mayClearOgp = options.allowClearOgp === true && !extracted.preserveExistingOgp;
   if (
     extracted.tags.length === 0 &&
     extracted.ogpImageUrl === null &&
-    !options.allowClearAutoTags
+    !mayClearAutoTags &&
+    !mayClearOgp
   ) {
     return post;
   }
@@ -557,6 +574,7 @@ export const enrichPostMetadataBestEffort = async (
         expectedUrl: post.url,
         expectedTagVersion: options.expectedTagVersion,
         allowClearAutoTags: options.allowClearAutoTags,
+        allowClearOgp: options.allowClearOgp,
       }),
     );
     return enriched ?? post;
@@ -629,6 +647,7 @@ export const updatePost = async (
     extractMetadata: options.extractMetadata,
     expectedTagVersion: tagVersion,
     allowClearAutoTags: !urlChanged && committed.tags.length > 0,
+    allowClearOgp: !urlChanged && committed.ogpImageUrl !== null,
   });
 };
 

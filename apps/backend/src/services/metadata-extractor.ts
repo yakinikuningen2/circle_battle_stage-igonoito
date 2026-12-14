@@ -45,11 +45,14 @@ export interface ParsedGitHubRepo {
 export interface ExtractedMetadata {
   tags: string[];
   ogpImageUrl: string | null;
+  preserveExistingAutoTags?: boolean;
+  preserveExistingOgp?: boolean;
 }
 
 export interface ExtractMetadataOptions {
   fetchFn?: typeof fetch;
   githubToken?: string;
+  allowedWebHosts?: readonly string[];
   timeoutMs?: number;
   maxBytes?: number;
   maxTags?: number;
@@ -103,7 +106,7 @@ export const parseGitHubPagesUrl = (rawUrl: string): ParsedGitHubRepo | null => 
   let parsed: URL;
   try {
     parsed = validateSafeExternalUrl(rawUrl, {
-      allowAnyPublicHost: true,
+      skipAllowlistCheck: true,
       allowUserManagedSubdomains: true,
     });
   } catch {
@@ -255,10 +258,13 @@ const extractAttributeValue = (tagFragment: string, attrName: string): string | 
   return raw !== undefined ? decodeBasicHtmlEntities(raw.trim()) : null;
 };
 
+const stripHtmlComments = (html: string): string => html.replace(/<!--[\s\S]*?-->/g, "");
+
 const collectHtmlMetadataFallback = (html: string): HtmlCollectedMetadata => {
   const collected = createEmptyCollectedMetadata();
+  const uncommentedHtml = stripHtmlComments(html);
 
-  for (const match of html.matchAll(/<meta\b([^>]*)>/gi)) {
+  for (const match of uncommentedHtml.matchAll(/<meta\b([^>]*)>/gi)) {
     const attrs = match[1] ?? "";
     const content = extractAttributeValue(attrs, "content");
     if (!content) {
@@ -273,14 +279,14 @@ const collectHtmlMetadataFallback = (html: string): HtmlCollectedMetadata => {
     recordCollectedMetaTag(collected, key, content);
   }
 
-  for (const match of html.matchAll(/<script\b([^>]*)>/gi)) {
+  for (const match of uncommentedHtml.matchAll(/<script\b([^>]*)>/gi)) {
     const src = extractAttributeValue(match[1] ?? "", "src");
     if (src) {
       collected.scriptSrcs.push(src);
     }
   }
 
-  for (const match of html.matchAll(/<link\b([^>]*)>/gi)) {
+  for (const match of uncommentedHtml.matchAll(/<link\b([^>]*)>/gi)) {
     const href = extractAttributeValue(match[1] ?? "", "href");
     if (href) {
       collected.linkHrefs.push(href);
@@ -363,8 +369,9 @@ const resolveSafeOgpImageUrl = (rawImageUrl: string | null, baseUrl: string): st
   }
 
   try {
+    // OGP 画像 URL は DB に文字列保存してブラウザ側 <img> で参照するのみで、サーバーからフェッチしない
     validateSafeExternalUrl(schemaParsed.data, {
-      allowAnyPublicHost: true,
+      skipAllowlistCheck: true,
       allowUserManagedSubdomains: true,
       allowedProtocols: ["http:", "https:"],
     });
@@ -648,12 +655,13 @@ export const parseWebMetadataFromResponse = async (
   html: string,
   maxTags: number = MAX_AUTO_EXTRACTED_TAGS,
 ): Promise<ExtractedMetadata> => {
-  const collected = await collectHtmlMetadata(html);
+  const uncommentedHtml = stripHtmlComments(html);
+  const collected = await collectHtmlMetadata(uncommentedHtml);
   const ogpImageUrl = resolveFirstSafeOgpImageUrl(
     [...collected.ogImages, ...collected.twitterImages],
     pageUrl,
   );
-  const tags = detectTechTagsFromWebSignals(pageUrl, headers, html, collected, maxTags);
+  const tags = detectTechTagsFromWebSignals(pageUrl, headers, uncommentedHtml, collected, maxTags);
 
   return {
     tags,
@@ -661,8 +669,31 @@ export const parseWebMetadataFromResponse = async (
   };
 };
 
+const emptyHtmlCollectedMetadata = createEmptyCollectedMetadata();
+
+const canFetchWebHost = (
+  rawUrl: string,
+  allowedWebHosts: readonly string[] | undefined,
+): boolean => {
+  if (!allowedWebHosts || allowedWebHosts.length === 0) {
+    return false;
+  }
+  try {
+    validateSafeExternalUrl(rawUrl, {
+      allowedHosts: allowedWebHosts,
+      allowedProtocols: ["https:"],
+    });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /**
- * 作品 URL から公開メタデータ（GitHub 使用言語タグ、および一般 Web URL の OGP 画像・技術タグ）を抽出する。
+ * 作品 URL から公開メタデータ（GitHub 使用言語タグ、許可ホストの OGP 画像・技術タグ、および URL 由来のホスティングタグ）を抽出する。
+ *
+ * ※ 一般任意ドメインへの直接フェッチは DNS Rebinding 対策・実接続 IP 検証を完了するまで無効化し、
+ *    明示的に許可された非ユーザー管理ホスト（options.allowedWebHosts）のみ外部取得を行う。
  */
 export const extractMetadataFromUrl = async (
   rawUrl: string,
@@ -678,40 +709,82 @@ export const extractMetadataFromUrl = async (
     };
   }
 
-  const response = await safeFetchExternalResource(rawUrl, {
-    allowAnyPublicHost: true,
-    allowUserManagedSubdomains: true,
-    allowedProtocols: ["http:", "https:"],
-    allowedContentTypes: ["text/html", "application/xhtml+xml"],
-    truncateOnMaxBytes: true,
-    timeoutMs: options.timeoutMs,
-    maxBytes: options.maxBytes,
-    headers: {
-      Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
-      "User-Agent": "LoGeek-Gallery-Metadata/1.0",
-    },
-    fetchFn: options.fetchFn,
-  });
+  let webMetadata: ExtractedMetadata;
+  const htmlFetched = canFetchWebHost(rawUrl, options.allowedWebHosts);
+  if (htmlFetched) {
+    const response = await safeFetchExternalResource(rawUrl, {
+      allowedHosts: options.allowedWebHosts,
+      allowedProtocols: ["https:"],
+      allowedContentTypes: ["text/html", "application/xhtml+xml"],
+      truncateOnMaxBytes: true,
+      timeoutMs: options.timeoutMs,
+      maxBytes: options.maxBytes,
+      headers: {
+        Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+        "User-Agent": "LoGeek-Gallery-Metadata/1.0",
+      },
+      fetchFn: options.fetchFn,
+    });
+    const parsedWeb = await parseWebMetadataFromResponse(
+      response.url,
+      response.headers,
+      response.bodyText,
+      maxTags,
+    );
+    webMetadata = response.truncated
+      ? {
+          ...parsedWeb,
+          preserveExistingAutoTags: true,
+          preserveExistingOgp: true,
+        }
+      : parsedWeb;
+  } else {
+    // 未検証の一般サイトへは外部取得せず、URL 自体から確実に判別できるホスティングタグのみ抽出する
+    let urlOnlyTags: string[];
+    try {
+      validateSafeExternalUrl(rawUrl, {
+        skipAllowlistCheck: true,
+        allowUserManagedSubdomains: true,
+        allowedProtocols: ["http:", "https:"],
+      });
+      urlOnlyTags = detectTechTagsFromWebSignals(
+        rawUrl,
+        {},
+        "",
+        emptyHtmlCollectedMetadata,
+        maxTags,
+      );
+    } catch {
+      urlOnlyTags = [];
+    }
+    webMetadata = {
+      tags: urlOnlyTags,
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    };
+  }
 
-  const webMetadata = await parseWebMetadataFromResponse(
-    response.url,
-    response.headers,
-    response.bodyText,
-    maxTags,
-  );
-
-  const ghPagesRepo = parseGitHubPagesUrl(response.url);
+  const ghPagesRepo = parseGitHubPagesUrl(rawUrl);
   if (ghPagesRepo && maxTags > 0) {
     try {
       const ghLanguages = await fetchGitHubRepositoryLanguages(ghPagesRepo, options, maxTags);
-      if (ghLanguages.length > 0) {
-        return {
-          tags: mergePostTags(ghLanguages, webMetadata.tags, maxTags),
-          ogpImageUrl: webMetadata.ogpImageUrl,
-        };
-      }
+      return {
+        tags: mergePostTags(ghLanguages, webMetadata.tags, maxTags),
+        ogpImageUrl: webMetadata.ogpImageUrl,
+        ...(webMetadata.preserveExistingOgp ? { preserveExistingOgp: true } : {}),
+        ...(htmlFetched && webMetadata.preserveExistingAutoTags
+          ? { preserveExistingAutoTags: true }
+          : {}),
+      };
     } catch {
-      // GitHub Pages からのリポジトリ推定失敗・非公開・テスト単発モック時は HTML 抽出結果をそのまま使う
+      // GitHub Pages の言語 API 取得だけ失敗した場合は部分失敗として既存の言語タグを保持させる
+      return {
+        tags: webMetadata.tags,
+        ogpImageUrl: webMetadata.ogpImageUrl,
+        preserveExistingAutoTags: true,
+        ...(webMetadata.preserveExistingOgp ? { preserveExistingOgp: true } : {}),
+      };
     }
   }
 

@@ -97,22 +97,64 @@ describe("extractMetadataFromUrl / extractMetadataSafely", () => {
     expect(headers.get("authorization")).toBe("Bearer ghp_dummy_token_value");
   });
 
-  it("テスト・ドキュメント予約ドメイン（example.com 等）は外部取得せず空結果を返す", async () => {
+  it("一般の未許可 URL・ユーザー管理サブドメイン・予約ドメインには外部取得を行わず、安全な URL 判定のみ行う", async () => {
     const fetchFn = vi.fn<typeof fetch>();
 
-    const extracted = await extractMetadataSafely("https://example.com/my-app", {
-      fetchFn,
+    expect(
+      await extractMetadataSafely("https://example.com/my-app", {
+        fetchFn,
+      }),
+    ).toEqual({
+      tags: [],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
     });
 
-    expect(extracted).toEqual({ tags: [], ogpImageUrl: null });
+    expect(
+      await extractMetadataFromUrl("https://unlisted.logeek.dev/app", {
+        fetchFn,
+      }),
+    ).toEqual({
+      tags: [],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    });
+
+    expect(
+      await extractMetadataFromUrl("https://my-app.vercel.app/projects/1", {
+        allowedWebHosts: ["my-app.vercel.app"],
+        fetchFn,
+      }),
+    ).toEqual({
+      tags: ["Vercel"],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    });
+
+    expect(
+      await extractMetadataFromUrl("https://docs-site.pages.dev/", {
+        fetchFn,
+      }),
+    ).toEqual({
+      tags: ["Cloudflare Pages"],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    });
+
     expect(fetchFn).not.toHaveBeenCalled();
   });
 
-  it("公開 Web URL（Next.js + Vercel）から OGP 画像と技術タグを自動抽出し、相対パスの og:image を絶対 URL に解決する", async () => {
+  it("明示許可された Web ホスト（allowedWebHosts）からは OGP 画像と技術タグを抽出し、コメントアウト内の偽 OGP・技術タグは除外する", async () => {
     const html = `
       <!doctype html>
       <html>
         <head>
+          <!-- <meta property="og:image" content="https://cdn.logeek.dev/commented.png" /> -->
+          <!-- <script src="/_nuxt/commented.js"></script> -->
           <meta property="og:image" content="/og-image.png?v=1&amp;size=lg" />
           <script src="/_next/static/chunks/main.js"></script>
         </head>
@@ -129,18 +171,19 @@ describe("extractMetadataFromUrl / extractMetadataSafely", () => {
       }),
     );
 
-    const extracted = await extractMetadataFromUrl("https://my-app.vercel.app/projects/1", {
+    const extracted = await extractMetadataFromUrl("https://showcase.logeek.dev/projects/1", {
+      allowedWebHosts: ["showcase.logeek.dev"],
       fetchFn,
     });
 
     expect(extracted).toEqual({
       tags: ["Next.js", "Vercel"],
-      ogpImageUrl: "https://my-app.vercel.app/og-image.png?v=1&size=lg",
+      ogpImageUrl: "https://showcase.logeek.dev/og-image.png?v=1&size=lg",
     });
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
-  it("Streamlit / Astro+Cloudflare Pages / Vite+Netlify の特徴を判定し、危険な og:image URL は保存しない", async () => {
+  it("許可された Web ホストで Streamlit / Astro / Vite+Netlify の特徴を判定し、危険な og:image URL をスキップする", async () => {
     const streamlitFetch = vi.fn<typeof fetch>().mockResolvedValue(
       new Response(
         `<html><head><meta name="twitter:image" content="http://127.0.0.1/secret.png" /><title>Streamlit</title></head><body><div class="st-emotion-cache"></div></body></html>`,
@@ -154,7 +197,10 @@ describe("extractMetadataFromUrl / extractMetadataSafely", () => {
       ),
     );
     expect(
-      await extractMetadataFromUrl("https://ai-tool.onrender.com/", { fetchFn: streamlitFetch }),
+      await extractMetadataFromUrl("https://ai.logeek.dev/", {
+        allowedWebHosts: ["ai.logeek.dev"],
+        fetchFn: streamlitFetch,
+      }),
     ).toEqual({
       tags: ["Streamlit", "Python", "Render"],
       ogpImageUrl: null,
@@ -170,9 +216,12 @@ describe("extractMetadataFromUrl / extractMetadataSafely", () => {
       ),
     );
     expect(
-      await extractMetadataFromUrl("https://docs-site.pages.dev/", { fetchFn: astroFetch }),
+      await extractMetadataFromUrl("https://astro.logeek.dev/", {
+        allowedWebHosts: ["astro.logeek.dev"],
+        fetchFn: astroFetch,
+      }),
     ).toEqual({
-      tags: ["Astro", "Cloudflare Pages"],
+      tags: ["Astro"],
       ogpImageUrl: "https://cdn.logeek.dev/astro.png",
     });
 
@@ -189,7 +238,10 @@ describe("extractMetadataFromUrl / extractMetadataSafely", () => {
       ),
     );
     expect(
-      await extractMetadataFromUrl("https://demo.netlify.app/", { fetchFn: viteNetlifyFetch }),
+      await extractMetadataFromUrl("https://vite.logeek.dev/", {
+        allowedWebHosts: ["vite.logeek.dev"],
+        fetchFn: viteNetlifyFetch,
+      }),
     ).toEqual({
       tags: ["Vite", "Netlify"],
       ogpImageUrl: null,
@@ -205,7 +257,8 @@ describe("extractMetadataFromUrl / extractMetadataSafely", () => {
       ),
     );
     expect(
-      await extractMetadataFromUrl("https://my-app.vercel.app/", {
+      await extractMetadataFromUrl("https://showcase.logeek.dev/", {
+        allowedWebHosts: ["showcase.logeek.dev"],
         fetchFn: multiOgpFetch,
         maxTags: 0,
       }),
@@ -215,7 +268,7 @@ describe("extractMetadataFromUrl / extractMetadataSafely", () => {
     });
   });
 
-  it("GitHub Pages URL では HTML の OGP・技術タグに加え、推定リポジトリの言語タグも統合する", async () => {
+  it("GitHub Pages URL では api.github.com のみを使って言語タグと GitHub Pages タグを統合し、API 失敗時は部分失敗フラグを返す", async () => {
     expect(parseGitHubPagesUrl("https://alice.github.io/my-game/")).toEqual({
       owner: "alice",
       repo: "my-game",
@@ -225,35 +278,43 @@ describe("extractMetadataFromUrl / extractMetadataSafely", () => {
       repo: "alice.github.io",
     });
 
-    const fetchFn = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(
-        new Response(
-          `<html><head><meta property="og:image" content="https://alice.github.io/my-game/thumb.png" /></head><body><script>createUnityInstance()</script></body></html>`,
-          {
-            status: 200,
-            headers: { "Content-Type": "text/html" },
-          },
-        ),
-      )
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ "C#": 24000, HLSL: 3000 }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
-      );
+    const fetchOk = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(JSON.stringify({ "C#": 24000, HLSL: 3000 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
 
     const extracted = await extractMetadataFromUrl("https://alice.github.io/my-game/", {
-      fetchFn,
+      fetchFn: fetchOk,
     });
 
+    expect(fetchOk).toHaveBeenCalledTimes(1);
+    expect(fetchOk.mock.calls[0]?.[0]).toBe("https://api.github.com/repos/alice/my-game/languages");
     expect(extracted).toEqual({
-      tags: ["C#", "HLSL", "Unity", "GitHub Pages"],
-      ogpImageUrl: "https://alice.github.io/my-game/thumb.png",
+      tags: ["C#", "HLSL", "GitHub Pages"],
+      ogpImageUrl: null,
+      preserveExistingOgp: true,
+    });
+
+    const fetchFail = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response("Service Unavailable", {
+        status: 503,
+      }),
+    );
+    expect(
+      await extractMetadataFromUrl("https://alice.github.io/my-game/", {
+        fetchFn: fetchFail,
+      }),
+    ).toEqual({
+      tags: ["GitHub Pages"],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
     });
   });
 
-  it("HTMLRewriter が存在する Workers 環境では HTMLRewriter 経路で OGP と generator/script を抽出する", async () => {
+  it("HTMLRewriter が存在する Workers 環境では許可ホストに対して HTMLRewriter 経路で OGP と generator/script を抽出する", async () => {
     const originalHtmlRewriter = (globalThis as Record<string, unknown>).HTMLRewriter;
     const handlers: Array<{
       selector: string;
@@ -302,9 +363,12 @@ describe("extractMetadataFromUrl / extractMetadataSafely", () => {
           headers: { "Content-Type": "text/html" },
         }),
       );
-      const extracted = await extractMetadataFromUrl("https://docs.workers.dev/", { fetchFn });
+      const extracted = await extractMetadataFromUrl("https://docs.logeek.dev/", {
+        allowedWebHosts: ["docs.logeek.dev"],
+        fetchFn,
+      });
       expect(extracted).toEqual({
-        tags: ["VitePress", "Cloudflare Workers"],
+        tags: ["VitePress"],
         ogpImageUrl: "https://cdn.logeek.dev/workers-og.png",
       });
     } finally {
@@ -371,6 +435,7 @@ interface FakePostTagEntry {
 
 const createMinimalWriteFakeDb = (initial?: {
   url?: string;
+  ogpImageUrl?: string | null;
   tags?: Array<{ name: string; source: "manual" | "auto" }>;
 }) => {
   const postStore = new Map<
@@ -395,7 +460,7 @@ const createMinimalWriteFakeDb = (initial?: {
       url: initial.url ?? "https://example.com/old",
       comment: "",
       status: "wip",
-      ogpImageUrl: null,
+      ogpImageUrl: initial.ogpImageUrl ?? null,
       authorDiscordId: SAMPLE_OWNER_ID,
       tagVersion: 1,
       createdAt: FIXED_NOW,
@@ -1181,7 +1246,7 @@ describe("post-write-service とメタデータ抽出連携", () => {
     expect(titleUpdated.tags).toEqual(["Go", "Manual"]);
   });
 
-  it("一般 Web URL の createPost / updatePost で OGP 画像と自動技術タグを保存し、URL変更時に古い OGP をクリアする", async () => {
+  it("許可 Web ホストの createPost / updatePost で OGP 画像の保存・同一 URL 再取得での削除・通信失敗時の保持を行う", async () => {
     const fake = createMinimalWriteFakeDb();
     const fetchMock = vi
       .fn<typeof fetch>()
@@ -1207,7 +1272,7 @@ describe("post-write-service とメタデータ抽出連携", () => {
     const created = await createPost(
       {
         title: "公開サイト作品",
-        url: "https://my-app.vercel.app/",
+        url: "https://showcase.logeek.dev/",
         comment: "OGP とタグ自動抽出",
         status: "published",
         tags: ["Portfolio"],
@@ -1215,11 +1280,15 @@ describe("post-write-service とメタデータ抽出連携", () => {
       },
       fake.db,
       {
-        extractMetadata: (url) => extractMetadataFromUrl(url, { fetchFn: fetchMock }),
+        extractMetadata: (url) =>
+          extractMetadataFromUrl(url, {
+            allowedWebHosts: ["showcase.logeek.dev"],
+            fetchFn: fetchMock,
+          }),
       },
     );
 
-    expect(created.ogpImageUrl).toBe("https://my-app.vercel.app/cover.png");
+    expect(created.ogpImageUrl).toBe("https://showcase.logeek.dev/cover.png");
     expect(created.tags).toEqual(["Portfolio", "Next.js", "Vercel"]);
     expect(fake.getAttachedTagsWithSource()).toEqual([
       { name: "Portfolio", source: "manual" },
@@ -1227,23 +1296,224 @@ describe("post-write-service とメタデータ抽出連携", () => {
       { name: "Vercel", source: "auto" },
     ]);
 
-    const updated = await updatePost(
+    // 同一 URL の正常再取得で og:image が消えていたら古い ogpImageUrl と自動タグをクリアする
+    const clearedSameUrl = await updatePost(
       created.id,
       {
-        url: "https://plain-site.netlify.app/",
+        url: "https://showcase.logeek.dev/",
         authorDiscordId: SAMPLE_OWNER_ID,
       },
       fake.db,
       {
-        extractMetadata: (url) => extractMetadataFromUrl(url, { fetchFn: fetchMock }),
+        extractMetadata: (url) =>
+          extractMetadataFromUrl(url, {
+            allowedWebHosts: ["showcase.logeek.dev"],
+            fetchFn: fetchMock,
+          }),
       },
     );
 
-    expect(updated.ogpImageUrl).toBeNull();
-    expect(updated.tags).toEqual(["Portfolio", "Netlify"]);
-    expect(fake.getAttachedTagsWithSource()).toEqual([
-      { name: "Portfolio", source: "manual" },
-      { name: "Netlify", source: "auto" },
+    expect(clearedSameUrl.ogpImageUrl).toBeNull();
+    expect(clearedSameUrl.tags).toEqual(["Portfolio"]);
+
+    // 別の許可サイトで一度 OGP を設定したあと、通信失敗時は既存 OGP 画像を維持する
+    const reAdded = await updatePost(
+      created.id,
+      {
+        url: "https://showcase.logeek.dev/",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: vi.fn().mockResolvedValue({
+          tags: ["Astro"],
+          ogpImageUrl: "https://showcase.logeek.dev/new.png",
+        }),
+      },
+    );
+    expect(reAdded.ogpImageUrl).toBe("https://showcase.logeek.dev/new.png");
+
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const preservedOnFail = await updatePost(
+      created.id,
+      {
+        url: "https://showcase.logeek.dev/",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: vi.fn().mockRejectedValue(new Error("fetch timeout")),
+      },
+    );
+    expect(preservedOnFail.ogpImageUrl).toBe("https://showcase.logeek.dev/new.png");
+    expect(preservedOnFail.tags).toEqual(["Astro", "Portfolio"]);
+  });
+
+  it("同一 URL の並行 PATCH で再取得開始時に tagVersion を進め、遅延した古い OGP 画像で上書きしない", async () => {
+    const fake = createMinimalWriteFakeDb();
+    let resolveSlow!: (value: { tags: string[]; ogpImageUrl: string | null }) => void;
+    let markSlowStarted!: () => void;
+    const slowStarted = new Promise<void>((resolve) => {
+      markSlowStarted = resolve;
+    });
+
+    const slowExtract = vi.fn(() => {
+      markSlowStarted();
+      return new Promise<{ tags: string[]; ogpImageUrl: string | null }>((resolve) => {
+        resolveSlow = resolve;
+      });
+    });
+
+    const postPromise = createPost(
+      {
+        title: "OGP競合テスト",
+        url: "https://showcase.logeek.dev/",
+        comment: "",
+        status: "published",
+        tags: ["Portfolio"],
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      { extractMetadata: slowExtract },
+    );
+
+    await slowStarted;
+
+    const fasterUpdated = await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://showcase.logeek.dev/",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: vi.fn().mockResolvedValue({
+          tags: [],
+          ogpImageUrl: "https://showcase.logeek.dev/fresh.png",
+        }),
+      },
+    );
+    expect(fasterUpdated.ogpImageUrl).toBe("https://showcase.logeek.dev/fresh.png");
+
+    resolveSlow({
+      tags: ["Next.js"],
+      ogpImageUrl: "https://showcase.logeek.dev/stale.png",
+    });
+    await postPromise;
+
+    expect(fake.postStore.get(SAMPLE_POST_ID)?.ogpImageUrl).toBe(
+      "https://showcase.logeek.dev/fresh.png",
+    );
+    expect(fake.getAttachedTagsWithSource()).toEqual([{ name: "Portfolio", source: "manual" }]);
+  });
+
+  it("GitHub Pages URL の再取得で言語 API のみ失敗した場合は既存の自動言語タグを保持し、自動タグ上限5件を超えない", async () => {
+    const fake = createMinimalWriteFakeDb({
+      url: "https://alice.github.io/my-game/",
+      tags: [
+        { name: "Manual", source: "manual" },
+        { name: "TypeScript", source: "auto" },
+        { name: "JavaScript", source: "auto" },
+        { name: "CSS", source: "auto" },
+        { name: "HTML", source: "auto" },
+        { name: "Shell", source: "auto" },
+      ],
+    });
+
+    const fetchFail = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response("Service Unavailable", {
+        status: 503,
+      }),
+    );
+
+    const updated = await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://alice.github.io/my-game/",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: (url) => extractMetadataFromUrl(url, { fetchFn: fetchFail }),
+      },
+    );
+
+    expect(updated.tags).toEqual(["CSS", "HTML", "JavaScript", "Manual", "Shell", "TypeScript"]);
+    const attached = fake.getAttachedTagsWithSource();
+    expect(attached.filter((item) => item.source === "auto")).toEqual([
+      { name: "TypeScript", source: "auto" },
+      { name: "JavaScript", source: "auto" },
+      { name: "CSS", source: "auto" },
+      { name: "HTML", source: "auto" },
+      { name: "Shell", source: "auto" },
     ]);
+    expect(attached.some((item) => item.name === "GitHub Pages")).toBe(false);
+  });
+
+  it("HTML 未取得の URL や 64KB 打ち切りレスポンスの同一 URL 再取得では既存の OGP 画像と自動タグを消さない", async () => {
+    const unfetchedFake = createMinimalWriteFakeDb({
+      url: "https://unlisted.logeek.dev/",
+      ogpImageUrl: "https://cdn.logeek.dev/saved.png",
+      tags: [
+        { name: "Manual", source: "manual" },
+        { name: "Next.js", source: "auto" },
+      ],
+    });
+    const fetchSpy = vi.fn<typeof fetch>();
+
+    const afterUnfetched = await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://unlisted.logeek.dev/",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      unfetchedFake.db,
+      {
+        extractMetadata: (url) => extractMetadataFromUrl(url, { fetchFn: fetchSpy }),
+      },
+    );
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(afterUnfetched.ogpImageUrl).toBe("https://cdn.logeek.dev/saved.png");
+    expect(afterUnfetched.tags).toEqual(["Manual", "Next.js"]);
+
+    // 64KB（ここでは maxBytes: 40）で打ち切られたレスポンスでは og:image 等が後ろにあっても既存値を維持する
+    const truncatedFake = createMinimalWriteFakeDb({
+      url: "https://showcase.logeek.dev/",
+      ogpImageUrl: "https://cdn.logeek.dev/saved.png",
+      tags: [
+        { name: "Manual", source: "manual" },
+        { name: "Next.js", source: "auto" },
+      ],
+    });
+    const truncatedFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        `<html><head><style>${"x".repeat(100)}</style><meta property="og:image" content="https://cdn.logeek.dev/late.png" /></head></html>`,
+        {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        },
+      ),
+    );
+
+    const afterTruncated = await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://showcase.logeek.dev/",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      truncatedFake.db,
+      {
+        extractMetadata: (url) =>
+          extractMetadataFromUrl(url, {
+            allowedWebHosts: ["showcase.logeek.dev"],
+            maxBytes: 40,
+            fetchFn: truncatedFetch,
+          }),
+      },
+    );
+
+    expect(afterTruncated.ogpImageUrl).toBe("https://cdn.logeek.dev/saved.png");
+    expect(afterTruncated.tags).toEqual(["Manual", "Next.js"]);
   });
 });

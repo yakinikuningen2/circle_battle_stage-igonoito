@@ -41,7 +41,7 @@ export class SsrfGuardError extends Error {
 export interface ValidateSafeUrlOptions {
   allowedHosts?: readonly string[];
   allowedProtocols?: readonly ("http:" | "https:")[];
-  allowAnyPublicHost?: boolean;
+  skipAllowlistCheck?: boolean;
   allowUserManagedSubdomains?: boolean;
 }
 
@@ -49,8 +49,6 @@ export interface SafeFetchOptions {
   allowedHosts?: readonly string[];
   allowedProtocols?: readonly ("http:" | "https:")[];
   allowedContentTypes?: readonly string[];
-  allowAnyPublicHost?: boolean;
-  allowUserManagedSubdomains?: boolean;
   truncateOnMaxBytes?: boolean;
   timeoutMs?: number;
   maxBytes?: number;
@@ -65,6 +63,7 @@ export interface SafeFetchResult {
   contentType: string | null;
   headers: Record<string, string>;
   bodyText: string;
+  truncated: boolean;
 }
 
 const ipv4ToUint32 = (octets: readonly number[]): number =>
@@ -272,7 +271,7 @@ export const validateSafeExternalUrl = (
     throw new SsrfGuardError("ユーザー管理サブドメインは許可されていません");
   }
 
-  if (!options.allowAnyPublicHost) {
+  if (!options.skipAllowlistCheck) {
     const allowedHosts = (options.allowedHosts ?? ALLOWED_METADATA_API_HOSTS).map((item) =>
       normalizeHostname(item),
     );
@@ -303,7 +302,7 @@ const readBodyWithByteLimit = async (
   maxBytes: number,
   abortController: AbortController,
   truncateOnMaxBytes: boolean,
-): Promise<string> => {
+): Promise<{ bodyText: string; truncated: boolean }> => {
   const contentLengthHeader = response.headers.get("content-length");
   if (!truncateOnMaxBytes && contentLengthHeader !== null) {
     const parsedLength = Number(contentLengthHeader);
@@ -314,12 +313,13 @@ const readBodyWithByteLimit = async (
   }
 
   if (!response.body) {
-    return "";
+    return { bodyText: "", truncated: false };
   }
 
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let totalBytes = 0;
+  let truncated = false;
 
   try {
     while (true) {
@@ -330,16 +330,18 @@ const readBodyWithByteLimit = async (
       if (!value) {
         continue;
       }
-      if (totalBytes + value.byteLength > maxBytes) {
-        if (truncateOnMaxBytes) {
-          const remaining = maxBytes - totalBytes;
+      if (truncateOnMaxBytes) {
+        const remaining = maxBytes - totalBytes;
+        if (value.byteLength >= remaining) {
           if (remaining > 0) {
             chunks.push(value.subarray(0, remaining));
             totalBytes += remaining;
           }
+          truncated = true;
           await reader.cancel().catch(() => {});
           break;
         }
+      } else if (totalBytes + value.byteLength > maxBytes) {
         await reader.cancel().catch(() => {});
         abortController.abort();
         throw new SsrfGuardError("レスポンス読み取りサイズが上限を超えています");
@@ -358,7 +360,10 @@ const readBodyWithByteLimit = async (
     offset += chunk.byteLength;
   }
 
-  return new TextDecoder().decode(merged);
+  return {
+    bodyText: new TextDecoder().decode(merged),
+    truncated,
+  };
 };
 
 const normalizeResponseHeaders = (headers: Headers): Record<string, string> => {
@@ -383,15 +388,11 @@ export const safeFetchExternalResource = async (
   const fetchFn = options.fetchFn ?? fetch;
   const allowedHosts = options.allowedHosts ?? ALLOWED_METADATA_API_HOSTS;
   const allowedProtocols = options.allowedProtocols;
-  const allowAnyPublicHost = options.allowAnyPublicHost ?? false;
-  const allowUserManagedSubdomains = options.allowUserManagedSubdomains ?? false;
   const truncateOnMaxBytes = options.truncateOnMaxBytes ?? false;
 
   const urlValidationOptions: ValidateSafeUrlOptions = {
     allowedHosts,
     allowedProtocols,
-    allowAnyPublicHost,
-    allowUserManagedSubdomains,
   };
 
   const initialParsed = validateSafeExternalUrl(initialUrl, urlValidationOptions);
@@ -441,7 +442,7 @@ export const safeFetchExternalResource = async (
         throw new SsrfGuardError("許可されていない Content-Type です");
       }
 
-      const bodyText = await readBodyWithByteLimit(
+      const { bodyText, truncated } = await readBodyWithByteLimit(
         response,
         maxBytes,
         abortController,
@@ -453,6 +454,7 @@ export const safeFetchExternalResource = async (
         contentType,
         headers: normalizeResponseHeaders(response.headers),
         bodyText,
+        truncated,
       };
     }
 
