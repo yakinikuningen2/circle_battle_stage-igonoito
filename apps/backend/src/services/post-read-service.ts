@@ -1,7 +1,19 @@
-import { postsListResponseSchema, type PostStatus, type PostsListResponse } from "@logeek/shared";
+import {
+  authorPostsListResponseSchema,
+  ownedPostResponseSchema,
+  postsListResponseSchema,
+  type AuthorPostsListResponse,
+  type OwnedPostResponse,
+  type PostStatus,
+  type PostsListResponse,
+} from "@logeek/shared";
 import { asc, desc, eq } from "drizzle-orm";
 import { getDb, type Database } from "../db/client";
-import { postTags, posts, tags } from "../db/schema";
+import { postTags, posts, tags, type PostTagSource } from "../db/schema";
+import { AppError } from "../errors/app-error";
+
+export const DEFAULT_AUTHOR_POSTS_LIMIT = 25;
+export const MAX_AUTHOR_POSTS_LIMIT = 25;
 
 export interface JoinedPostTagRow {
   id: string;
@@ -15,13 +27,32 @@ export interface JoinedPostTagRow {
   tagName: string | null;
 }
 
+export interface JoinedOwnedPostTagRow extends JoinedPostTagRow {
+  authorDiscordId: string;
+  tagSource: PostTagSource | null;
+}
+
 export interface PostReadRepository {
   findLatestPostRows: () => Promise<JoinedPostTagRow[]>;
+  findAuthorPostRows?: (authorDiscordId: string, limit?: number) => Promise<JoinedPostTagRow[]>;
+  findPostRowsById?: (postId: string) => Promise<JoinedOwnedPostTagRow[]>;
 }
 
 export interface PostReadService {
   listPosts: () => Promise<PostsListResponse>;
+  listPostsByAuthor?: (authorDiscordId: string, limit?: number) => Promise<AuthorPostsListResponse>;
+  getOwnedPostById?: (postId: string, authorDiscordId: string) => Promise<OwnedPostResponse>;
 }
+
+export interface AuthorPostReadService {
+  listPostsByAuthor: (authorDiscordId: string, limit?: number) => Promise<AuthorPostsListResponse>;
+  getOwnedPostById: (postId: string, authorDiscordId: string) => Promise<OwnedPostResponse>;
+}
+
+const normalizeAuthorPostsLimit = (limit?: number): number => {
+  if (limit === undefined) return DEFAULT_AUTHOR_POSTS_LIMIT;
+  return Math.max(1, Math.min(Math.trunc(limit), MAX_AUTHOR_POSTS_LIMIT));
+};
 
 export const buildLatestPostsQuery = (db: Database) => {
   return db
@@ -42,12 +73,87 @@ export const buildLatestPostsQuery = (db: Database) => {
     .orderBy(desc(posts.createdAt), desc(posts.id), asc(tags.name));
 };
 
+/**
+ * 本人の作品を DB 側で作品単位に件数制限（limit + 1 で次ページ有無も判定）してから
+ * post_tags / tags を LEFT JOIN する。JOIN 後の単純 LIMIT によるタグ欠落を防ぐ。
+ */
+export const buildAuthorPostsQuery = (
+  db: Database,
+  authorDiscordId: string,
+  limit: number = DEFAULT_AUTHOR_POSTS_LIMIT,
+) => {
+  const safeLimit = normalizeAuthorPostsLimit(limit);
+  const limitedPosts = db
+    .select({
+      id: posts.id,
+      title: posts.title,
+      url: posts.url,
+      comment: posts.comment,
+      status: posts.status,
+      ogpImageUrl: posts.ogpImageUrl,
+      createdAt: posts.createdAt,
+      updatedAt: posts.updatedAt,
+    })
+    .from(posts)
+    .where(eq(posts.authorDiscordId, authorDiscordId))
+    .orderBy(desc(posts.createdAt), desc(posts.id))
+    .limit(safeLimit + 1)
+    .as("author_posts");
+
+  return db
+    .select({
+      id: limitedPosts.id,
+      title: limitedPosts.title,
+      url: limitedPosts.url,
+      comment: limitedPosts.comment,
+      status: limitedPosts.status,
+      ogpImageUrl: limitedPosts.ogpImageUrl,
+      createdAt: limitedPosts.createdAt,
+      updatedAt: limitedPosts.updatedAt,
+      tagName: tags.name,
+    })
+    .from(limitedPosts)
+    .leftJoin(postTags, eq(limitedPosts.id, postTags.postId))
+    .leftJoin(tags, eq(postTags.tagId, tags.id))
+    .orderBy(desc(limitedPosts.createdAt), desc(limitedPosts.id), asc(tags.name));
+};
+
+export const buildPostByIdWithAuthorQuery = (db: Database, postId: string) => {
+  return db
+    .select({
+      id: posts.id,
+      title: posts.title,
+      url: posts.url,
+      comment: posts.comment,
+      status: posts.status,
+      ogpImageUrl: posts.ogpImageUrl,
+      authorDiscordId: posts.authorDiscordId,
+      createdAt: posts.createdAt,
+      updatedAt: posts.updatedAt,
+      tagName: tags.name,
+      tagSource: postTags.source,
+    })
+    .from(posts)
+    .leftJoin(postTags, eq(posts.id, postTags.postId))
+    .leftJoin(tags, eq(postTags.tagId, tags.id))
+    .where(eq(posts.id, postId))
+    .orderBy(asc(tags.name));
+};
+
 export const createDrizzlePostReadRepository = (
   getDatabase: () => Database = getDb,
-): PostReadRepository => ({
+): Required<PostReadRepository> => ({
   findLatestPostRows: async () => {
     const db = getDatabase();
     return buildLatestPostsQuery(db);
+  },
+  findAuthorPostRows: async (authorDiscordId: string, limit?: number) => {
+    const db = getDatabase();
+    return buildAuthorPostsQuery(db, authorDiscordId, limit);
+  },
+  findPostRowsById: async (postId: string) => {
+    const db = getDatabase();
+    return buildPostByIdWithAuthorQuery(db, postId);
   },
 });
 
@@ -93,7 +199,7 @@ const groupJoinedPostRows = (rows: JoinedPostTagRow[]): GroupedPostAccumulator[]
 
 export const createPostReadService = (
   repository: PostReadRepository = createDrizzlePostReadRepository(),
-): PostReadService => ({
+): PostReadService & AuthorPostReadService => ({
   listPosts: async () => {
     const joinedRows = await repository.findLatestPostRows();
     if (joinedRows.length === 0) {
@@ -102,6 +208,64 @@ export const createPostReadService = (
 
     const mappedPosts = groupJoinedPostRows(joinedRows);
     return postsListResponseSchema.parse({ posts: mappedPosts });
+  },
+  listPostsByAuthor: async (authorDiscordId: string, limit?: number) => {
+    if (!repository.findAuthorPostRows) {
+      throw new AppError({
+        statusCode: 500,
+        code: "INTERNAL_SERVER_ERROR",
+        message: "投稿者別一覧の取得リポジトリが構成されていません",
+      });
+    }
+    const safeLimit = normalizeAuthorPostsLimit(limit);
+    const joinedRows = await repository.findAuthorPostRows(authorDiscordId, safeLimit);
+    if (joinedRows.length === 0) {
+      return { posts: [], hasMore: false };
+    }
+
+    const mappedPosts = groupJoinedPostRows(joinedRows);
+    const hasMore = mappedPosts.length > safeLimit;
+    return authorPostsListResponseSchema.parse({
+      posts: mappedPosts.slice(0, safeLimit),
+      hasMore,
+    });
+  },
+  getOwnedPostById: async (postId: string, authorDiscordId: string) => {
+    if (!repository.findPostRowsById) {
+      throw new AppError({
+        statusCode: 500,
+        code: "INTERNAL_SERVER_ERROR",
+        message: "所有作品取得リポジトリが構成されていません",
+      });
+    }
+    const joinedRows = await repository.findPostRowsById(postId);
+    if (joinedRows.length === 0) {
+      throw new AppError({
+        statusCode: 404,
+        code: "NOT_FOUND",
+        message: "指定された作品が見つかりません",
+      });
+    }
+    if (joinedRows[0]?.authorDiscordId !== authorDiscordId) {
+      throw new AppError({
+        statusCode: 403,
+        code: "FORBIDDEN",
+        message: "この作品を操作する権限がありません",
+      });
+    }
+
+    const mappedPosts = groupJoinedPostRows(joinedRows);
+    const manualTags: string[] = [];
+    for (const row of joinedRows) {
+      if (row.tagName !== null && row.tagSource === "manual" && !manualTags.includes(row.tagName)) {
+        manualTags.push(row.tagName);
+      }
+    }
+
+    return ownedPostResponseSchema.parse({
+      ...mappedPosts[0],
+      manualTags,
+    });
   },
 });
 

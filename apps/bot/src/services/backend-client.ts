@@ -1,15 +1,35 @@
 import {
   apiErrorResponseSchema,
+  authorPostsListResponseSchema,
+  ownedPostResponseSchema,
+  postIdSchema,
   postResponseSchema,
+  type AuthorPostsListResponse,
+  type AuthorPostsQueryInput,
   type CreatePostInput,
+  type DeletePostInput,
+  type OwnedPostResponse,
   type PostResponse,
+  type UpdatePostInput,
 } from "@logeek/shared";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 export const UNKNOWN_REGISTRATION_MESSAGE =
   "登録結果を確認できませんでした。すでに登録されている可能性があります。再送前に作品一覧を確認してください。";
+export const UNKNOWN_UPDATE_MESSAGE =
+  "更新結果を確認できませんでした。すでに反映されている可能性があります。再操作前に作品一覧を確認してください。";
+export const UNKNOWN_DELETE_MESSAGE =
+  "削除結果を確認できませんでした。すでに削除されている可能性があります。再操作前に作品一覧を確認してください。";
+export const UNKNOWN_FETCH_POSTS_MESSAGE =
+  "作品の取得に失敗しました。しばらく待ってから再度お試しください。";
 const REGISTERED_WITHOUT_DETAILS_MESSAGE =
   "作品は登録されました。詳細を表示できなかったため、作品一覧で確認してください。";
+const UPDATED_WITHOUT_DETAILS_MESSAGE =
+  "作品は更新されました。詳細を表示できなかったため、作品一覧で確認してください。";
+export const POST_NOT_FOUND_MESSAGE =
+  "指定された作品が見つかりません。すでに削除されている可能性があります。";
+export const POST_FORBIDDEN_MESSAGE = "この作品を操作する権限がありません。";
+const INTERNAL_AUTH_ERROR_SERVER_MESSAGE = "内部API認証に失敗しました";
 
 export class BackendApiError extends Error {
   readonly statusCode?: number;
@@ -30,8 +50,31 @@ export class BackendApiError extends Error {
   }
 }
 
+export interface BackendRequestOptions {
+  timeoutMs?: number;
+}
+
 export interface BackendClient {
   createPost: (input: CreatePostInput) => Promise<PostResponse>;
+  listAuthorPosts: (
+    input: AuthorPostsQueryInput,
+    requestOptions?: BackendRequestOptions,
+  ) => Promise<AuthorPostsListResponse>;
+  getOwnedPost: (
+    postId: string,
+    input: AuthorPostsQueryInput,
+    requestOptions?: BackendRequestOptions,
+  ) => Promise<OwnedPostResponse>;
+  updatePost: (
+    postId: string,
+    input: UpdatePostInput,
+    requestOptions?: BackendRequestOptions,
+  ) => Promise<PostResponse>;
+  deletePost: (
+    postId: string,
+    input: DeletePostInput,
+    requestOptions?: BackendRequestOptions,
+  ) => Promise<void>;
 }
 
 export interface CreateBackendClientOptions {
@@ -73,13 +116,30 @@ const raceWithAbort = async <T>(promise: Promise<T>, signal: AbortSignal): Promi
   }
 };
 
-export const buildPostsEndpointUrl = (baseUrl: string): string => {
+const buildEndpointUrl = (baseUrl: string, pathSuffix: string): string => {
   const url = new URL(baseUrl);
   url.search = "";
   url.hash = "";
   const normalizedPath = url.pathname.replace(/\/+$/, "");
-  url.pathname = `${normalizedPath}/api/posts`;
+  url.pathname = `${normalizedPath}${pathSuffix}`;
   return url.toString();
+};
+
+export const buildPostsEndpointUrl = (baseUrl: string): string => {
+  return buildEndpointUrl(baseUrl, "/api/posts");
+};
+
+const normalizeValidatedPostId = (postId: string): string => {
+  const parsed = postIdSchema.safeParse(postId);
+  if (!parsed.success) {
+    throw new BackendApiError({
+      message: "Invalid post ID",
+      userMessage: "指定された作品IDが不正です。",
+      statusCode: 400,
+      code: "VALIDATION_ERROR",
+    });
+  }
+  return encodeURIComponent(parsed.data.toLowerCase());
 };
 
 const parseErrorBody = async (
@@ -121,87 +181,144 @@ const buildBadRequestUserMessage = (
   return "入力内容に誤りがあります。入力項目を確認して再度お試しください。";
 };
 
+const drainResponseBody = async (response: Response): Promise<void> => {
+  try {
+    await response.arrayBuffer();
+  } catch {
+    // ignore body drain error
+  }
+};
+
 export const createBackendClient = (options: CreateBackendClientOptions): BackendClient => {
-  const endpointUrl = buildPostsEndpointUrl(options.baseUrl);
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const postsEndpointUrl = buildPostsEndpointUrl(options.baseUrl);
+  const internalAuthorPostsUrl = buildEndpointUrl(options.baseUrl, "/api/internal/posts/mine");
+  const defaultTimeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const fetchFn = options.fetchFn ?? fetch;
+
+  const sendJsonRequest = async (params: {
+    url: string;
+    method: "POST" | "PATCH" | "DELETE";
+    body: unknown;
+    timeoutMs?: number;
+    unknownMessage: string;
+    authErrorMessage: string;
+    treat403AsOwnershipError?: boolean;
+  }): Promise<{ response: Response; controller: AbortController; clearTimer: () => void }> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort();
+    }, params.timeoutMs ?? defaultTimeoutMs);
+    const clearTimer = () => clearTimeout(timer);
+
+    let response: Response;
+    try {
+      response = await raceWithAbort(
+        fetchFn(params.url, {
+          method: params.method,
+          redirect: "error",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Internal-Secret": options.internalApiSecret,
+          },
+          body: JSON.stringify(params.body),
+          signal: controller.signal,
+        }),
+        controller.signal,
+      );
+    } catch (error: unknown) {
+      clearTimer();
+      if (isAbortError(error, controller.signal)) {
+        throw new BackendApiError({
+          message: "Backend API request timed out",
+          userMessage: params.unknownMessage,
+        });
+      }
+      throw new BackendApiError({
+        message: "Backend API network error",
+        userMessage: params.unknownMessage,
+      });
+    }
+
+    if (!response.ok) {
+      let errorBody: {
+        code?: string;
+        message?: string;
+        details?: Record<string, string[]>;
+      } | null;
+      try {
+        errorBody = await parseErrorBody(response, controller.signal);
+      } catch {
+        // HTTP status is already known even if the error body cannot be read.
+        errorBody = null;
+      } finally {
+        clearTimer();
+      }
+
+      if (response.status === 400) {
+        throw new BackendApiError({
+          message: "Backend API rejected invalid input",
+          userMessage: buildBadRequestUserMessage(errorBody),
+          statusCode: response.status,
+          code: errorBody?.code,
+        });
+      }
+
+      if (response.status === 404) {
+        throw new BackendApiError({
+          message: "Backend API resource not found",
+          userMessage: POST_NOT_FOUND_MESSAGE,
+          statusCode: response.status,
+          code: errorBody?.code,
+        });
+      }
+
+      if (response.status === 401) {
+        throw new BackendApiError({
+          message: "Backend API authentication failed",
+          userMessage: params.authErrorMessage,
+          statusCode: response.status,
+          code: errorBody?.code,
+        });
+      }
+
+      if (response.status === 403) {
+        const isInternalAuthFailure =
+          !params.treat403AsOwnershipError ||
+          errorBody?.message === INTERNAL_AUTH_ERROR_SERVER_MESSAGE;
+        throw new BackendApiError({
+          message: isInternalAuthFailure
+            ? "Backend API authentication failed"
+            : "Backend API ownership check failed",
+          userMessage: isInternalAuthFailure ? params.authErrorMessage : POST_FORBIDDEN_MESSAGE,
+          statusCode: response.status,
+          code: errorBody?.code,
+        });
+      }
+
+      throw new BackendApiError({
+        message: `Backend API returned status ${response.status}`,
+        userMessage: params.unknownMessage,
+        statusCode: response.status,
+        code: errorBody?.code,
+      });
+    }
+
+    return { response, controller, clearTimer };
+  };
 
   return {
     createPost: async (input: CreatePostInput): Promise<PostResponse> => {
-      const controller = new AbortController();
-      const timer = setTimeout(() => {
-        controller.abort();
-      }, timeoutMs);
+      const { response, controller, clearTimer } = await sendJsonRequest({
+        url: postsEndpointUrl,
+        method: "POST",
+        body: input,
+        unknownMessage: UNKNOWN_REGISTRATION_MESSAGE,
+        authErrorMessage: "作品登録 API との認証に失敗しました。管理者に連絡してください。",
+      });
 
       try {
-        let response: Response;
-        try {
-          response = await raceWithAbort(
-            fetchFn(endpointUrl, {
-              method: "POST",
-              redirect: "error",
-              headers: {
-                "Content-Type": "application/json",
-                "X-Internal-Secret": options.internalApiSecret,
-              },
-              body: JSON.stringify(input),
-              signal: controller.signal,
-            }),
-            controller.signal,
-          );
-        } catch (error: unknown) {
-          if (isAbortError(error, controller.signal)) {
-            throw new BackendApiError({
-              message: "Backend API request timed out",
-              userMessage: UNKNOWN_REGISTRATION_MESSAGE,
-            });
-          }
-          throw new BackendApiError({
-            message: "Backend API network error",
-            userMessage: UNKNOWN_REGISTRATION_MESSAGE,
-          });
-        }
-
-        if (!response.ok) {
-          let errorBody: {
-            code?: string;
-            message?: string;
-            details?: Record<string, string[]>;
-          } | null;
-          try {
-            errorBody = await parseErrorBody(response, controller.signal);
-          } catch {
-            // HTTP status is already known even if the error body cannot be read.
-            errorBody = null;
-          }
-
-          if (response.status === 400) {
-            throw new BackendApiError({
-              message: "Backend API rejected invalid input",
-              userMessage: buildBadRequestUserMessage(errorBody),
-              statusCode: response.status,
-              code: errorBody?.code,
-            });
-          }
-
-          if (response.status === 401 || response.status === 403) {
-            throw new BackendApiError({
-              message: "Backend API authentication failed",
-              userMessage: "作品登録 API との認証に失敗しました。管理者に連絡してください。",
-              statusCode: response.status,
-              code: errorBody?.code,
-            });
-          }
-
-          throw new BackendApiError({
-            message: `Backend API returned status ${response.status}`,
-            userMessage: UNKNOWN_REGISTRATION_MESSAGE,
-            statusCode: response.status,
-            code: errorBody?.code,
-          });
-        }
-
         if (response.status !== 201) {
+          await drainResponseBody(response);
           throw new BackendApiError({
             message: `Backend API returned unexpected success status ${response.status}`,
             userMessage: UNKNOWN_REGISTRATION_MESSAGE,
@@ -238,7 +355,197 @@ export const createBackendClient = (options: CreateBackendClientOptions): Backen
 
         return parsed.data;
       } finally {
-        clearTimeout(timer);
+        clearTimer();
+      }
+    },
+
+    listAuthorPosts: async (
+      input: AuthorPostsQueryInput,
+      requestOptions?: BackendRequestOptions,
+    ): Promise<AuthorPostsListResponse> => {
+      const { response, controller, clearTimer } = await sendJsonRequest({
+        url: internalAuthorPostsUrl,
+        method: "POST",
+        body: input,
+        timeoutMs: requestOptions?.timeoutMs,
+        unknownMessage: UNKNOWN_FETCH_POSTS_MESSAGE,
+        authErrorMessage: "バックエンド API との認証に失敗しました。管理者に連絡してください。",
+      });
+
+      try {
+        if (response.status !== 200) {
+          await drainResponseBody(response);
+          throw new BackendApiError({
+            message: `Backend API returned unexpected success status ${response.status}`,
+            userMessage: UNKNOWN_FETCH_POSTS_MESSAGE,
+            statusCode: response.status,
+          });
+        }
+
+        let rawBody: unknown;
+        try {
+          rawBody = await raceWithAbort(response.json(), controller.signal);
+        } catch {
+          throw new BackendApiError({
+            message: "Backend API returned unreadable author posts response",
+            userMessage: UNKNOWN_FETCH_POSTS_MESSAGE,
+            statusCode: response.status,
+          });
+        }
+
+        const parsed = authorPostsListResponseSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          throw new BackendApiError({
+            message: "Backend API author posts response failed schema validation",
+            userMessage: UNKNOWN_FETCH_POSTS_MESSAGE,
+            statusCode: response.status,
+          });
+        }
+
+        return parsed.data;
+      } finally {
+        clearTimer();
+      }
+    },
+
+    getOwnedPost: async (
+      postId: string,
+      input: AuthorPostsQueryInput,
+      requestOptions?: BackendRequestOptions,
+    ): Promise<OwnedPostResponse> => {
+      const safePostId = normalizeValidatedPostId(postId);
+      const { response, controller, clearTimer } = await sendJsonRequest({
+        url: buildEndpointUrl(options.baseUrl, `/api/internal/posts/${safePostId}/owned`),
+        method: "POST",
+        body: input,
+        timeoutMs: requestOptions?.timeoutMs,
+        unknownMessage: UNKNOWN_FETCH_POSTS_MESSAGE,
+        authErrorMessage: "バックエンド API との認証に失敗しました。管理者に連絡してください。",
+        treat403AsOwnershipError: true,
+      });
+
+      try {
+        if (response.status !== 200) {
+          await drainResponseBody(response);
+          throw new BackendApiError({
+            message: `Backend API returned unexpected success status ${response.status}`,
+            userMessage: UNKNOWN_FETCH_POSTS_MESSAGE,
+            statusCode: response.status,
+          });
+        }
+
+        let rawBody: unknown;
+        try {
+          rawBody = await raceWithAbort(response.json(), controller.signal);
+        } catch {
+          throw new BackendApiError({
+            message: "Backend API returned unreadable owned post response",
+            userMessage: UNKNOWN_FETCH_POSTS_MESSAGE,
+            statusCode: response.status,
+          });
+        }
+
+        const parsed = ownedPostResponseSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          throw new BackendApiError({
+            message: "Backend API owned post response failed schema validation",
+            userMessage: UNKNOWN_FETCH_POSTS_MESSAGE,
+            statusCode: response.status,
+          });
+        }
+
+        return parsed.data;
+      } finally {
+        clearTimer();
+      }
+    },
+
+    updatePost: async (
+      postId: string,
+      input: UpdatePostInput,
+      requestOptions?: BackendRequestOptions,
+    ): Promise<PostResponse> => {
+      const safePostId = normalizeValidatedPostId(postId);
+      const { response, controller, clearTimer } = await sendJsonRequest({
+        url: buildEndpointUrl(options.baseUrl, `/api/posts/${safePostId}`),
+        method: "PATCH",
+        body: input,
+        timeoutMs: requestOptions?.timeoutMs,
+        unknownMessage: UNKNOWN_UPDATE_MESSAGE,
+        authErrorMessage: "バックエンド API との認証に失敗しました。管理者に連絡してください。",
+        treat403AsOwnershipError: true,
+      });
+
+      try {
+        if (response.status !== 200) {
+          await drainResponseBody(response);
+          throw new BackendApiError({
+            message: `Backend API returned unexpected success status ${response.status}`,
+            userMessage: UNKNOWN_UPDATE_MESSAGE,
+            statusCode: response.status,
+          });
+        }
+
+        let rawBody: unknown;
+        try {
+          rawBody = await raceWithAbort(response.json(), controller.signal);
+        } catch (error: unknown) {
+          if (isAbortError(error, controller.signal)) {
+            throw new BackendApiError({
+              message: "Backend API response body timed out",
+              userMessage: UPDATED_WITHOUT_DETAILS_MESSAGE,
+              statusCode: response.status,
+            });
+          }
+          throw new BackendApiError({
+            message: "Backend API returned non-JSON response",
+            userMessage: UPDATED_WITHOUT_DETAILS_MESSAGE,
+            statusCode: response.status,
+          });
+        }
+
+        const parsed = postResponseSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          throw new BackendApiError({
+            message: "Backend API update response failed schema validation",
+            userMessage: UPDATED_WITHOUT_DETAILS_MESSAGE,
+            statusCode: response.status,
+          });
+        }
+
+        return parsed.data;
+      } finally {
+        clearTimer();
+      }
+    },
+
+    deletePost: async (
+      postId: string,
+      input: DeletePostInput,
+      requestOptions?: BackendRequestOptions,
+    ): Promise<void> => {
+      const safePostId = normalizeValidatedPostId(postId);
+      const { response, clearTimer } = await sendJsonRequest({
+        url: buildEndpointUrl(options.baseUrl, `/api/posts/${safePostId}`),
+        method: "DELETE",
+        body: input,
+        timeoutMs: requestOptions?.timeoutMs,
+        unknownMessage: UNKNOWN_DELETE_MESSAGE,
+        authErrorMessage: "バックエンド API との認証に失敗しました。管理者に連絡してください。",
+        treat403AsOwnershipError: true,
+      });
+
+      try {
+        await drainResponseBody(response);
+        if (response.status !== 204) {
+          throw new BackendApiError({
+            message: `Backend API returned unexpected delete status ${response.status}`,
+            userMessage: UNKNOWN_DELETE_MESSAGE,
+            statusCode: response.status,
+          });
+        }
+      } finally {
+        clearTimer();
       }
     },
   };

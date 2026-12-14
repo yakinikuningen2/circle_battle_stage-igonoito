@@ -446,6 +446,11 @@ input::placeholder {
   font-size: 11px;
 }
 .card-bottom a {
+  display: inline-flex;
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  font-size: 13px;
   color: #dedee4;
 }
 .empty {
@@ -513,6 +518,10 @@ aside h2 {
   color: var(--muted);
 }
 .action-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-size: 14px;
   background: #e8e8ed;
   color: #17171a;
   border-radius: 4px;
@@ -822,7 +831,10 @@ aside h2 {
   margin-top: 20px;
 }
 .post-modal-link {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-size: 14px;
   margin-top: 24px;
   text-decoration: underline;
 }

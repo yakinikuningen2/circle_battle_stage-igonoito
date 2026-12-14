@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  authorPostsQueryInputSchema,
   createPostInputSchema,
   deletePostInputSchema,
   httpUrlSchema,
@@ -163,5 +164,12 @@ describe("postIdSchema / updatePostInputSchema / deletePostInputSchema", () => {
       authorDiscordId: "123456789",
     });
     expect(() => deletePostInputSchema.parse({ authorDiscordId: "   " })).toThrow();
+  });
+
+  it("authorPostsQueryInputSchema は authorDiscordId をトリムして検証する", () => {
+    expect(authorPostsQueryInputSchema.parse({ authorDiscordId: " 123456789 " })).toEqual({
+      authorDiscordId: "123456789",
+    });
+    expect(() => authorPostsQueryInputSchema.parse({ authorDiscordId: "   " })).toThrow();
   });
 });

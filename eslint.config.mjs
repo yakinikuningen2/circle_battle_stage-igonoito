@@ -9,6 +9,8 @@ export default tseslint.config(
       "**/node_modules/**",
       "**/.next/**",
       "**/.wrangler/**",
+      "**/.cloudflare/**",
+      "**/.vinext/**",
       "**/dist/**",
       "**/out/**",
       "**/next-env.d.ts",

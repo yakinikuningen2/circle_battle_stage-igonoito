@@ -26,12 +26,17 @@ export class DiscordRestError extends Error {
   }
 }
 
+export interface DiscordWebhookEditPayload {
+  content: string;
+  components?: readonly Record<string, unknown>[];
+}
+
 export interface DiscordInteractionRestClient {
   getOriginalContent: (applicationId: string, interactionToken: string) => Promise<string>;
   editOriginalResponse: (
     applicationId: string,
     interactionToken: string,
-    content: string,
+    contentOrPayload: string | DiscordWebhookEditPayload,
   ) => Promise<void>;
   sendPublicFollowUp: (
     applicationId: string,
@@ -131,16 +136,24 @@ export const createDiscordInteractionRestClient = (
         throw new DiscordRestError({ operation: "get_original", reason: "invalid_response" });
       return content;
     },
-    editOriginalResponse: async (applicationId, interactionToken, content) => {
+    editOriginalResponse: async (applicationId, interactionToken, contentOrPayload) => {
+      const body =
+        typeof contentOrPayload === "string"
+          ? { content: truncateDiscordMessage(contentOrPayload) }
+          : {
+              content: truncateDiscordMessage(contentOrPayload.content),
+              allowed_mentions: { parse: [] },
+              ...(contentOrPayload.components !== undefined
+                ? { components: contentOrPayload.components }
+                : {}),
+            };
       await sendWebhookRequest({
         fetchFn,
         timeoutMs,
         operation: "edit_original",
         method: "PATCH",
         url: originalUrl(applicationId, interactionToken),
-        body: {
-          content: truncateDiscordMessage(content),
-        },
+        body,
       });
     },
 
