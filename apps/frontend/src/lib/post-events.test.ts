@@ -141,6 +141,47 @@ describe("PostEvents", () => {
     client.stop();
   });
 
+  it("ignores delayed events for a known post removed by a full snapshot", async () => {
+    vi.mocked(fetchPosts).mockResolvedValueOnce([base]).mockResolvedValueOnce([]);
+    const publish = vi.fn();
+    const client = new PostEvents(publish);
+    client.start();
+    await flush();
+    const socket = FakeSocket.instances[0]!;
+    socket.message({ ...envelope, type: "connected" });
+    await flush();
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [] });
+    socket.message({ ...envelope, type: "post.updated", post: updated });
+    socket.message({ ...envelope, type: "post.created", post: base });
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [] });
+    client.stop();
+  });
+
+  it("drops buffered updates to missing posts but keeps new creations during sync", async () => {
+    const created = { ...base, id: "10000000-0000-4000-8000-000000000002" };
+    let finish!: (posts: PostResponse[]) => void;
+    vi.mocked(fetchPosts)
+      .mockResolvedValueOnce([base])
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+    const publish = vi.fn();
+    const client = new PostEvents(publish);
+    client.start();
+    await flush();
+    const socket = FakeSocket.instances[0]!;
+    socket.message({ ...envelope, type: "connected" });
+    socket.message({ ...envelope, type: "post.updated", post: updated });
+    socket.message({ ...envelope, type: "post.created", post: created });
+    finish([]);
+    await flush();
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [created] });
+    client.stop();
+  });
+
   it("does not replay events from an older request after a second tab-resume snapshot", async () => {
     let finishOld!: (posts: PostResponse[]) => void;
     vi.mocked(fetchPosts)

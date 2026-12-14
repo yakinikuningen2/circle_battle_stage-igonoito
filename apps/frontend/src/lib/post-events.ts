@@ -112,6 +112,13 @@ export class PostEvents {
     try {
       const snapshot = await fetchPosts(controller.signal);
       if (controller !== this.controller || this.stopped) return;
+      // A successful full snapshot also reveals deletions missed by the socket.
+      // Only previously known IDs are eligible: buffered creations may be newer.
+      const snapshotIds = new Set(snapshot.map((post) => post.id));
+      const now = Date.now();
+      for (const { id } of this.posts) {
+        if (!snapshotIds.has(id)) this.deleted.set(id, now);
+      }
       this.prune();
       this.posts = snapshot
         .filter((post) => !this.deleted.has(post.id))
