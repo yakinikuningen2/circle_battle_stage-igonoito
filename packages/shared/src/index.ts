@@ -25,6 +25,7 @@ export {
 } from "./error-schema";
 export {
   POST_STATUSES,
+  authorPostsQueryInputSchema,
   createPostInputSchema,
   deletePostInputSchema,
   httpUrlSchema,
@@ -34,6 +35,7 @@ export {
   postsListResponseSchema,
   tagNameSchema,
   updatePostInputSchema,
+  type AuthorPostsQueryInput,
   type CreatePostInput,
   type DeletePostInput,
   type PostResponse,

@@ -117,7 +117,7 @@ describe("register command & modal", () => {
           [REGISTER_FIELD_IDS.status]: selectedValues,
         },
       );
-      const backendClient: BackendClient = {
+      const backendClient: Pick<BackendClient, "createPost"> = {
         createPost: vi.fn().mockResolvedValue({
           id: "11111111-1111-4111-8111-111111111111",
           title: "LoGeek App",
@@ -182,7 +182,7 @@ describe("register command & modal", () => {
           [REGISTER_FIELD_IDS.status]: ["wip"],
         },
       );
-      const backendClient: BackendClient = {
+      const backendClient: Pick<BackendClient, "createPost"> = {
         createPost: vi.fn(),
       };
 
@@ -212,7 +212,7 @@ describe("register command & modal", () => {
         [REGISTER_FIELD_IDS.status]: ["draft"],
       },
     );
-    const backendClient: BackendClient = {
+    const backendClient: Pick<BackendClient, "createPost"> = {
       createPost: vi.fn(),
     };
 
@@ -267,7 +267,7 @@ describe("register command & modal", () => {
         [REGISTER_FIELD_IDS.status]: ["wip"],
       },
     );
-    const backendClient: BackendClient = {
+    const backendClient: Pick<BackendClient, "createPost"> = {
       createPost: vi.fn().mockRejectedValue(error),
     };
 
@@ -293,7 +293,7 @@ describe("register command & modal", () => {
         [REGISTER_FIELD_IDS.status]: ["wip"],
       },
     );
-    const backendClient: BackendClient = {
+    const backendClient: Pick<BackendClient, "createPost"> = {
       createPost: vi.fn().mockRejectedValue(new Error("unexpected failure")),
     };
 

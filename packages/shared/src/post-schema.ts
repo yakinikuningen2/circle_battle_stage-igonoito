@@ -75,6 +75,10 @@ export const deletePostInputSchema = z.object({
   authorDiscordId: authorDiscordIdSchema,
 });
 
+export const authorPostsQueryInputSchema = z.object({
+  authorDiscordId: authorDiscordIdSchema,
+});
+
 export const postResponseSchema = z.object({
   id: z.string().uuid(),
   title: z.string(),
@@ -95,5 +99,6 @@ export type PostStatus = z.infer<typeof postStatusSchema>;
 export type CreatePostInput = z.infer<typeof createPostInputSchema>;
 export type UpdatePostInput = z.infer<typeof updatePostInputSchema>;
 export type DeletePostInput = z.infer<typeof deletePostInputSchema>;
+export type AuthorPostsQueryInput = z.infer<typeof authorPostsQueryInputSchema>;
 export type PostResponse = z.infer<typeof postResponseSchema>;
 export type PostsListResponse = z.infer<typeof postsListResponseSchema>;
