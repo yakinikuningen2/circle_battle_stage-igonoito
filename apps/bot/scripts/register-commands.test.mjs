@@ -1,6 +1,7 @@
-﻿import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   EDIT_COMMAND,
+  PROFILE_COMMAND,
   REGISTER_COMMAND,
   registerCommand,
   registerCommands,
@@ -27,7 +28,7 @@ describe("registerCommand / registerCommands", () => {
     expect(JSON.parse(options.body)).toEqual(REGISTER_COMMAND);
   });
 
-  it("upserts /register and /edit individually with POST without bulk PUT replacement", async () => {
+  it("upserts /register, /edit, and /profile individually with POST without bulk PUT replacement", async () => {
     const fetchFn = vi
       .fn()
       .mockResolvedValueOnce(
@@ -35,17 +36,23 @@ describe("registerCommand / registerCommands", () => {
       )
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ id: "790", name: "edit", type: 1 }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: "791", name: "profile", type: 1 }), { status: 200 }),
       );
 
     await expect(registerCommands(env, fetchFn)).resolves.toEqual([
       { id: "789", name: "register", type: 1 },
       { id: "790", name: "edit", type: 1 },
+      { id: "791", name: "profile", type: 1 },
     ]);
-    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(fetchFn).toHaveBeenCalledTimes(3);
     expect(fetchFn.mock.calls[0][1].method).toBe("POST");
     expect(JSON.parse(fetchFn.mock.calls[0][1].body)).toEqual(REGISTER_COMMAND);
     expect(fetchFn.mock.calls[1][1].method).toBe("POST");
     expect(JSON.parse(fetchFn.mock.calls[1][1].body)).toEqual(EDIT_COMMAND);
+    expect(fetchFn.mock.calls[2][1].method).toBe("POST");
+    expect(JSON.parse(fetchFn.mock.calls[2][1].body)).toEqual(PROFILE_COMMAND);
   });
 
   it("rejects invalid configuration before a request", async () => {

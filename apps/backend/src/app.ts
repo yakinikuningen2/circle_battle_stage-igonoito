@@ -3,6 +3,10 @@ import { Hono } from "hono";
 import type { DbRunner } from "./db/client";
 import { createCorsMiddleware } from "./middleware/cors";
 import { handleError, handleNotFound } from "./middleware/error-handler";
+import {
+  createAuthorsInternalRoutes,
+  type AuthorsInternalRouteDeps,
+} from "./routes/authors-internal";
 import { createEventsRoutes, type EventsRouteDeps } from "./routes/events";
 import { healthRoutes } from "./routes/health";
 import {
@@ -22,6 +26,7 @@ import {
 export interface AppDependencies {
   postReadService?: PostReadService;
   postsInternalRead?: PostsInternalReadRouteDeps;
+  authorsInternal?: AuthorsInternalRouteDeps;
   postsWrite?: PostsWriteRouteDeps;
   events?: EventsRouteDeps;
   resolveDbRunner?: (env: BackendBindings | undefined) => DbRunner;
@@ -51,6 +56,14 @@ export const createApp = (deps?: AppDependencies): Hono<BackendAppEnv> => {
       ...deps?.postsInternalRead,
       resolveDbRunner: deps?.postsInternalRead?.resolveDbRunner ?? deps?.resolveDbRunner,
       envReader: deps?.postsInternalRead?.envReader ?? envReader,
+    }),
+  );
+  app.route(
+    "/api/internal/authors",
+    createAuthorsInternalRoutes({
+      ...deps?.authorsInternal,
+      resolveDbRunner: deps?.authorsInternal?.resolveDbRunner ?? deps?.resolveDbRunner,
+      envReader: deps?.authorsInternal?.envReader ?? envReader,
     }),
   );
   app.route(
