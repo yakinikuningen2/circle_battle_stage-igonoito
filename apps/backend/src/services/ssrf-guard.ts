@@ -32,9 +32,12 @@ const DOCUMENTATION_OR_TEST_SUFFIXES = [
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 
 export class SsrfGuardError extends Error {
-  constructor(message: string) {
+  readonly statusCode?: number;
+
+  constructor(message: string, options?: { statusCode?: number }) {
     super(message);
     this.name = "SsrfGuardError";
+    this.statusCode = options?.statusCode;
   }
 }
 
@@ -450,7 +453,9 @@ export const safeFetchExternalResource = async (
 
       if (!response.ok) {
         await cancelResponseBodySafely(response);
-        throw new SsrfGuardError(`外部リソース取得に失敗しました (status=${response.status})`);
+        throw new SsrfGuardError(`外部リソース取得に失敗しました (status=${response.status})`, {
+          statusCode: response.status,
+        });
       }
 
       const contentType = response.headers.get("content-type");
