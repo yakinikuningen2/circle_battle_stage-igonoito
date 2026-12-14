@@ -7,6 +7,7 @@
   - [`apps/backend/drizzle/0000_sad_joystick.sql`](../../apps/backend/drizzle/0000_sad_joystick.sql)
   - [`apps/backend/drizzle/0001_add_post_idempotency_keys.sql`](../../apps/backend/drizzle/0001_add_post_idempotency_keys.sql)
   - [`apps/backend/drizzle/0002_add_post_tags_source.sql`](../../apps/backend/drizzle/0002_add_post_tags_source.sql)
+  - [`apps/backend/drizzle/0003_add_authors.sql`](../../apps/backend/drizzle/0003_add_authors.sql)
 
 ---
 
@@ -50,9 +51,20 @@ erDiagram
     timestamptz expires_at "NOT NULL (作成から24時間後)"
   }
 
+  authors {
+    uuid id PK "NOT NULL, DEFAULT gen_random_uuid() (公開用作者ID)"
+    varchar(64) discord_user_id UK "NOT NULL, UNIQUE (非公開・API/URL非露出)"
+    varchar(50) display_name "NOT NULL"
+    varchar(39) github_username "NULL (自己申告・リンクはhttps://github.com/から組立)"
+    varchar(15) x_username "NULL (自己申告・リンクはhttps://x.com/から組立)"
+    timestamptz created_at "NOT NULL, DEFAULT now()"
+    timestamptz updated_at "NOT NULL, DEFAULT now()"
+  }
+
   posts ||--o{ post_tags : "has (ON DELETE CASCADE)"
   tags ||--o{ post_tags : "tagged by (ON DELETE CASCADE)"
   posts |o--o| post_idempotency_keys : "created via (ON DELETE SET NULL)"
+  authors |o..o{ posts : "linked via discord_user_id = author_discord_id (任意・FKなし)"
 ```
 
 ### カーディナリティ解説
@@ -62,6 +74,9 @@ erDiagram
 - **`posts |o--o| post_idempotency_keys`**:
   - 1 件の `posts` に対して `post_idempotency_keys` は 0 件（キーなしの Node.js Bot 経路等）または 1 件（`post_id` の `UNIQUE` 制約により最大 1 件）。
   - 1 件の `post_idempotency_keys` に対して `posts` は 1 件（登録完了後）または 0 件（予約中または作品削除後の `ON DELETE SET NULL`）。PostgreSQL の `UNIQUE` は `NULLS DISTINCT` のため、複数作品の削除後に `post_id = NULL` が複数行存在しても制約違反にならない。
+- **`authors |o..o{ posts`（論理関連・FK なし）**:
+  - プロフィール登録は任意であり、未登録者も従来どおり `/register`・`/edit` を利用できるため `posts.author_discord_id` に外部キー制約は張らない。
+  - `authors.discord_user_id = posts.author_discord_id` により、プロフィール登録前後の本人の作品が同じ公開 ID（`authors.id`）に紐づき、同じ `display_name` を持つ別ユーザーの作品とは混ざらない。
 
 ---
 
@@ -117,6 +132,18 @@ erDiagram
 | `created_at` | `timestamp with time zone` | NOT NULL | `now()` | — | 作成日時（UTC） |
 | `expires_at` | `timestamp with time zone` | NOT NULL | なし | — | 保持期限（作成から 24 時間後をアプリ側で明示設定） |
 
+### 3.5 `public.authors`（作者プロフィール）
+
+| カラム名 | PostgreSQL 型 | NULL 許容 | デフォルト値 | 制約 | 説明 |
+| :--- | :--- | :---: | :--- | :--- | :--- |
+| `id` | `uuid` | NOT NULL | `gen_random_uuid()` | `PRIMARY KEY` | 公開用作者 ID（UUID v4。表示名や SNS 名を変更しても不変） |
+| `discord_user_id` | `varchar(64)` | NOT NULL | なし | `UNIQUE` (`authors_discord_user_id_unique`) | Discord ユーザー ID（1 人 1 件保証・`posts.author_discord_id` と紐づけ・**外部 API / URL 非露出**） |
+| `display_name` | `varchar(50)` | NOT NULL | なし | — | LoGeek 上の表示名（1〜50 文字は API 検証） |
+| `github_username` | `varchar(39)` | NULL | なし | — | GitHub ユーザー名（任意・未設定時 `NULL`） |
+| `x_username` | `varchar(15)` | NULL | なし | — | X（旧 Twitter）ユーザー名（任意・未設定時 `NULL`） |
+| `created_at` | `timestamp with time zone` | NOT NULL | `now()` | — | 作成日時（UTC） |
+| `updated_at` | `timestamp with time zone` | NOT NULL | `now()` | — | 更新日時（UTC） |
+
 ---
 
 ## 4. 制約・インデックス一覧
@@ -150,6 +177,8 @@ erDiagram
 | `post_idempotency_keys` | `post_idempotency_keys_pkey` | PRIMARY KEY | `key` | 冪等性キーの一意性および `ON CONFLICT (key) DO NOTHING` |
 | `post_idempotency_keys` | `post_idempotency_keys_post_id_unique` | UNIQUE | `post_id` | 1 作品＝最大 1 キーの保証（`NULLS DISTINCT`）および `ON DELETE SET NULL` 時の親削除検索高速化 |
 | `post_idempotency_keys` | `post_idempotency_keys_expires_at_idx` | INDEX (B-tree) | `expires_at` | 期限切れレコードの手動／週次パージ高速化 |
+| `authors` | `authors_pkey` | PRIMARY KEY | `id` | 公開作者 ID による主キー検索 |
+| `authors` | `authors_discord_user_id_unique` | UNIQUE | `discord_user_id` | 1 Discord アカウント＝1 プロフィール保証および `ON CONFLICT (discord_user_id) DO UPDATE` |
 
 ---
 

@@ -1,16 +1,22 @@
 import {
   apiErrorResponseSchema,
   authorPostsListResponseSchema,
+  authorProfileLookupResponseSchema,
+  authorProfileResponseSchema,
   ownedPostResponseSchema,
   postIdSchema,
   postResponseSchema,
   type AuthorPostsListResponse,
   type AuthorPostsQueryInput,
+  type AuthorProfileLookupResponse,
+  type AuthorProfileQueryInput,
+  type AuthorProfileResponse,
   type CreatePostInput,
   type DeletePostInput,
   type OwnedPostResponse,
   type PostResponse,
   type UpdatePostInput,
+  type UpsertAuthorProfileInput,
 } from "@logeek/shared";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -22,6 +28,10 @@ export const UNKNOWN_DELETE_MESSAGE =
   "削除結果を確認できませんでした。すでに削除されている可能性があります。再操作前に作品一覧を確認してください。";
 export const UNKNOWN_FETCH_POSTS_MESSAGE =
   "作品の取得に失敗しました。しばらく待ってから再度お試しください。";
+export const UNKNOWN_PROFILE_FETCH_MESSAGE =
+  "プロフィールの取得に失敗しました。しばらく待ってから再度お試しください。";
+export const UNKNOWN_PROFILE_SAVE_MESSAGE =
+  "プロフィールの保存結果を確認できませんでした。すでに反映されている可能性があります。再度 `/profile` で現在の内容を確認してください。";
 const REGISTERED_WITHOUT_DETAILS_MESSAGE =
   "作品は登録されました。詳細を表示できなかったため、作品一覧で確認してください。";
 const UPDATED_WITHOUT_DETAILS_MESSAGE =
@@ -75,6 +85,14 @@ export interface BackendClient {
     input: DeletePostInput,
     requestOptions?: BackendRequestOptions,
   ) => Promise<void>;
+  getAuthorProfile: (
+    input: AuthorProfileQueryInput,
+    requestOptions?: BackendRequestOptions,
+  ) => Promise<AuthorProfileLookupResponse>;
+  upsertAuthorProfile: (
+    input: UpsertAuthorProfileInput,
+    requestOptions?: BackendRequestOptions,
+  ) => Promise<AuthorProfileResponse>;
 }
 
 export interface CreateBackendClientOptions {
@@ -192,12 +210,13 @@ const drainResponseBody = async (response: Response): Promise<void> => {
 export const createBackendClient = (options: CreateBackendClientOptions): BackendClient => {
   const postsEndpointUrl = buildPostsEndpointUrl(options.baseUrl);
   const internalAuthorPostsUrl = buildEndpointUrl(options.baseUrl, "/api/internal/posts/mine");
+  const internalAuthorProfileUrl = buildEndpointUrl(options.baseUrl, "/api/internal/authors/me");
   const defaultTimeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const fetchFn = options.fetchFn ?? fetch;
 
   const sendJsonRequest = async (params: {
     url: string;
-    method: "POST" | "PATCH" | "DELETE";
+    method: "POST" | "PUT" | "PATCH" | "DELETE";
     body: unknown;
     timeoutMs?: number;
     unknownMessage: string;
@@ -544,6 +563,104 @@ export const createBackendClient = (options: CreateBackendClientOptions): Backen
             statusCode: response.status,
           });
         }
+      } finally {
+        clearTimer();
+      }
+    },
+
+    getAuthorProfile: async (
+      input: AuthorProfileQueryInput,
+      requestOptions?: BackendRequestOptions,
+    ): Promise<AuthorProfileLookupResponse> => {
+      const { response, controller, clearTimer } = await sendJsonRequest({
+        url: internalAuthorProfileUrl,
+        method: "POST",
+        body: input,
+        timeoutMs: requestOptions?.timeoutMs,
+        unknownMessage: UNKNOWN_PROFILE_FETCH_MESSAGE,
+        authErrorMessage: "バックエンド API との認証に失敗しました。管理者に連絡してください。",
+      });
+
+      try {
+        if (response.status !== 200) {
+          await drainResponseBody(response);
+          throw new BackendApiError({
+            message: `Backend API returned unexpected profile lookup status ${response.status}`,
+            userMessage: UNKNOWN_PROFILE_FETCH_MESSAGE,
+            statusCode: response.status,
+          });
+        }
+
+        let rawBody: unknown;
+        try {
+          rawBody = await raceWithAbort(response.json(), controller.signal);
+        } catch {
+          throw new BackendApiError({
+            message: "Backend API returned unreadable author profile response",
+            userMessage: UNKNOWN_PROFILE_FETCH_MESSAGE,
+            statusCode: response.status,
+          });
+        }
+
+        const parsed = authorProfileLookupResponseSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          throw new BackendApiError({
+            message: "Backend API author profile lookup response failed schema validation",
+            userMessage: UNKNOWN_PROFILE_FETCH_MESSAGE,
+            statusCode: response.status,
+          });
+        }
+
+        return parsed.data;
+      } finally {
+        clearTimer();
+      }
+    },
+
+    upsertAuthorProfile: async (
+      input: UpsertAuthorProfileInput,
+      requestOptions?: BackendRequestOptions,
+    ): Promise<AuthorProfileResponse> => {
+      const { response, controller, clearTimer } = await sendJsonRequest({
+        url: internalAuthorProfileUrl,
+        method: "PUT",
+        body: input,
+        timeoutMs: requestOptions?.timeoutMs,
+        unknownMessage: UNKNOWN_PROFILE_SAVE_MESSAGE,
+        authErrorMessage: "バックエンド API との認証に失敗しました。管理者に連絡してください。",
+      });
+
+      try {
+        if (response.status !== 200) {
+          await drainResponseBody(response);
+          throw new BackendApiError({
+            message: `Backend API returned unexpected profile save status ${response.status}`,
+            userMessage: UNKNOWN_PROFILE_SAVE_MESSAGE,
+            statusCode: response.status,
+          });
+        }
+
+        let rawBody: unknown;
+        try {
+          rawBody = await raceWithAbort(response.json(), controller.signal);
+        } catch {
+          throw new BackendApiError({
+            message: "Backend API returned unreadable author profile save response",
+            userMessage: UNKNOWN_PROFILE_SAVE_MESSAGE,
+            statusCode: response.status,
+          });
+        }
+
+        const parsed = authorProfileResponseSchema.safeParse(rawBody);
+        if (!parsed.success) {
+          throw new BackendApiError({
+            message: "Backend API author profile save response failed schema validation",
+            userMessage: UNKNOWN_PROFILE_SAVE_MESSAGE,
+            statusCode: response.status,
+          });
+        }
+
+        return parsed.data;
       } finally {
         clearTimer();
       }

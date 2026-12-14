@@ -12,7 +12,13 @@ export const EDIT_COMMAND = {
   type: 1,
 };
 
-export const GUILD_COMMANDS = [REGISTER_COMMAND, EDIT_COMMAND];
+export const PROFILE_COMMAND = {
+  name: "profile",
+  description: "LoGeek の作者プロフィールを登録・編集します",
+  type: 1,
+};
+
+export const GUILD_COMMANDS = [REGISTER_COMMAND, EDIT_COMMAND, PROFILE_COMMAND];
 
 const requireSnowflake = (value, key) => {
   if (!value || !/^[1-9][0-9]{0,19}$/.test(value)) {
