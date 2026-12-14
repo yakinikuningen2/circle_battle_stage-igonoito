@@ -366,6 +366,14 @@ const readBodyWithByteLimit = async (
   };
 };
 
+const cancelResponseBodySafely = async (response: Response): Promise<void> => {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // ignore stream cancel error
+  }
+};
+
 const normalizeResponseHeaders = (headers: Headers): Record<string, string> => {
   const normalized: Record<string, string> = {};
   headers.forEach((value, key) => {
@@ -420,24 +428,34 @@ export const safeFetchExternalResource = async (
 
       if (REDIRECT_STATUS_CODES.has(response.status)) {
         if (redirectCount >= maxRedirects) {
+          await cancelResponseBodySafely(response);
           throw new SsrfGuardError("リダイレクト回数が上限を超えました");
         }
         const location = response.headers.get("location");
         if (!location) {
+          await cancelResponseBodySafely(response);
           throw new SsrfGuardError("リダイレクト先に Location ヘッダがありません");
         }
         const nextUrl = new URL(location, currentParsed).toString();
-        validateSafeExternalUrl(nextUrl, urlValidationOptions);
+        try {
+          validateSafeExternalUrl(nextUrl, urlValidationOptions);
+        } catch (error) {
+          await cancelResponseBodySafely(response);
+          throw error;
+        }
+        await cancelResponseBodySafely(response);
         currentUrl = nextUrl;
         continue;
       }
 
       if (!response.ok) {
+        await cancelResponseBodySafely(response);
         throw new SsrfGuardError(`外部リソース取得に失敗しました (status=${response.status})`);
       }
 
       const contentType = response.headers.get("content-type");
       if (!isAllowedContentType(contentType, options.allowedContentTypes)) {
+        await cancelResponseBodySafely(response);
         abortController.abort();
         throw new SsrfGuardError("許可されていない Content-Type です");
       }

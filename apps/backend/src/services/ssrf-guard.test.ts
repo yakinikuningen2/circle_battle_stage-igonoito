@@ -355,4 +355,82 @@ describe("safeFetchExternalResource", () => {
     });
     expect(completeResult.truncated).toBe(false);
   });
+
+  it("リダイレクト応答（302）およびエラー応答の未消費ボディストリームを確実にキャンセルする", async () => {
+    let redirectBodyCanceled = false;
+    let blockedRedirectBodyCanceled = false;
+    let errorBodyCanceled = false;
+
+    const redirectStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("redirecting..."));
+      },
+      cancel() {
+        redirectBodyCanceled = true;
+      },
+    });
+    const blockedRedirectStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("blocked redirect body"));
+      },
+      cancel() {
+        blockedRedirectBodyCanceled = true;
+      },
+    });
+    const errorStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("error body"));
+      },
+      cancel() {
+        errorBodyCanceled = true;
+      },
+    });
+
+    const fetchOkAfterRedirect = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(redirectStream, {
+          status: 302,
+          headers: { Location: "https://api.github.com/repos/logeek/gallery/languages" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ TypeScript: 100 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+
+    await safeFetchExternalResource("https://api.github.com/old", {
+      allowedHosts: ["api.github.com"],
+      allowedContentTypes: ["application/json"],
+      fetchFn: fetchOkAfterRedirect,
+    });
+    expect(redirectBodyCanceled).toBe(true);
+
+    const fetchBlockedRedirect = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(blockedRedirectStream, {
+        status: 302,
+        headers: { Location: "http://127.0.0.1/admin" },
+      }),
+    );
+    await expect(
+      safeFetchExternalResource("https://api.github.com/old", {
+        allowedHosts: ["api.github.com"],
+        fetchFn: fetchBlockedRedirect,
+      }),
+    ).rejects.toBeInstanceOf(SsrfGuardError);
+    expect(blockedRedirectBodyCanceled).toBe(true);
+
+    const fetchServerError = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(errorStream, { status: 502 }));
+    await expect(
+      safeFetchExternalResource("https://api.github.com/old", {
+        allowedHosts: ["api.github.com"],
+        fetchFn: fetchServerError,
+      }),
+    ).rejects.toBeInstanceOf(SsrfGuardError);
+    expect(errorBodyCanceled).toBe(true);
+  });
 });
