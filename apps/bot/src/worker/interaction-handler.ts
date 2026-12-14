@@ -1,10 +1,32 @@
-import type { CreatePostInput, PostResponse } from "@logeek/shared";
+import {
+  postIdSchema,
+  type CreatePostInput,
+  type OwnedPostResponse,
+  type PostResponse,
+  type UpdatePostInput,
+} from "@logeek/shared";
 import { Hono, type Context } from "hono";
+import {
+  buildAuthorPostSelectPayload,
+  buildDeleteConfirmationPayload,
+  buildEditPostModalData,
+  buildPostActionPanelPayload,
+  EDIT_COMMAND_NAME,
+  extractEditModalFields,
+  formatDeletedPostMessage,
+  formatUpdatedPostMessage,
+  parseEditComponentCustomId,
+  parseEditModalCustomId,
+  parseEditModalInput,
+} from "../commands/edit";
 import { hasInteractionPermission } from "../guards/permission-guard";
 import {
   BackendApiError,
   createBackendClient,
+  UNKNOWN_DELETE_MESSAGE,
+  UNKNOWN_FETCH_POSTS_MESSAGE,
   UNKNOWN_REGISTRATION_MESSAGE,
+  UNKNOWN_UPDATE_MESSAGE,
   type BackendClient,
 } from "../services/backend-client";
 import { readBotWorkerConfig, type BotWorkerRawBindings } from "./config";
@@ -12,6 +34,7 @@ import {
   createDiscordInteractionRestClient,
   DiscordRestError,
   type DiscordInteractionRestClient,
+  type DiscordWebhookEditPayload,
 } from "./discord-rest";
 import {
   APPLICATION_COMMAND_TYPE,
@@ -19,6 +42,8 @@ import {
   EPHEMERAL_FLAG,
   INTERACTION_RESPONSE_TYPE,
   INTERACTION_TYPE,
+  type ApplicationCommandInteractionPayload,
+  type MessageComponentInteractionPayload,
   type ModalSubmitInteractionPayload,
 } from "./discord-types";
 import {
@@ -42,7 +67,10 @@ export const REGISTERED_EDIT_SUCCESS_MESSAGE = "作品を登録しました。";
 
 const BACKEND_SERVICE_BASE_URL = "https://backend.internal";
 const DEFAULT_BACKEND_TIMEOUT_MS = 10_000;
+const DEFAULT_MODAL_PREFILL_TIMEOUT_MS = 1_800;
 export const MAX_INTERACTION_BYTES = 256 * 1024;
+export const INVALID_POST_ID_MESSAGE = "指定された作品IDが不正です。";
+export const EDIT_DELETE_CANCELLED_MESSAGE = "削除をキャンセルしました。";
 
 const readInteractionBody = async (request: Request): Promise<Uint8Array | null> => {
   const reader = request.body?.getReader();
@@ -96,6 +124,7 @@ export interface BotAppDependencies {
   nowMs?: () => number;
   maxTimestampSkewSeconds?: number;
   backendTimeoutMs?: number;
+  modalPrefillTimeoutMs?: number;
 }
 
 const buildEphemeralMessageResponse = (content: string) => ({
@@ -106,6 +135,25 @@ const buildEphemeralMessageResponse = (content: string) => ({
   },
 });
 
+const buildUpdateMessageResponse = (payload: DiscordWebhookEditPayload) => ({
+  type: INTERACTION_RESPONSE_TYPE.UPDATE_MESSAGE,
+  data: {
+    content: truncateDiscordMessage(payload.content),
+    components: payload.components ?? [],
+    allowed_mentions: { parse: [] },
+  },
+});
+
+const isCreatePostRequest = (input: RequestInfo | URL, init?: RequestInit): boolean => {
+  if ((init?.method ?? "GET").toUpperCase() !== "POST") return false;
+  const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  try {
+    return new URL(rawUrl).pathname.endsWith("/api/posts");
+  } catch {
+    return false;
+  }
+};
+
 const createServiceBindingBackendClient = (params: {
   backendBinding: ServiceBindingFetcher;
   internalApiSecret: string;
@@ -113,13 +161,15 @@ const createServiceBindingBackendClient = (params: {
   timeoutMs: number;
 }): BackendClient & { wasReplayed: () => boolean } => {
   let replayed = false;
-  // 既存 apps/bot/src/services/backend-client.ts を無改変で再利用しつつ、
-  // Service Binding 経由通信＋Idempotency-Key ヘッダ付与を行う。
+  // 既存 apps/bot/src/services/backend-client.ts を再利用しつつ、
+  // Service Binding 経由通信＋POST /api/posts への Idempotency-Key ヘッダ付与を行う。
   // ※ Cloudflare Workers (workerd) の fetch は redirect: "error" を未サポートのため
   //    redirect: "manual" へ変換し、3xx 応答を受けたら明示的に拒否して同等セキュリティを維持する。
   const fetchViaServiceBinding: typeof fetch = async (input, init) => {
     const headers = new Headers(init?.headers);
-    headers.set("Idempotency-Key", params.interactionId);
+    if (isCreatePostRequest(input, init)) {
+      headers.set("Idempotency-Key", params.interactionId);
+    }
     const workerSafeInit: RequestInit = {
       ...init,
       headers,
@@ -265,6 +315,221 @@ const processModalSubmissionAsync = async (params: {
   }
 };
 
+const safeLogEditFlowError = (
+  action:
+    "list_author_posts" | "get_owned_post" | "update_post" | "delete_post" | "edit_original_reply",
+  error: unknown,
+  startedAtMs: number,
+): void => {
+  if (error instanceof BackendApiError) {
+    console.error("Backend request failed during edit flow", {
+      action,
+      ...(error.statusCode !== undefined ? { statusCode: error.statusCode } : {}),
+      ...(error.code ? { code: error.code } : {}),
+      elapsedMs: Date.now() - startedAtMs,
+    });
+    return;
+  }
+  if (error instanceof DiscordRestError) {
+    console.error("Discord webhook edit failed during edit flow", {
+      action,
+      operation: error.operation,
+      reason: error.reason,
+      ...(error.statusCode !== undefined ? { statusCode: error.statusCode } : {}),
+      elapsedMs: Date.now() - startedAtMs,
+    });
+    return;
+  }
+  console.error("Unexpected error during edit flow", {
+    action,
+    name: error instanceof Error ? error.name : "UnknownError",
+    elapsedMs: Date.now() - startedAtMs,
+  });
+};
+
+const safeEditOriginalPayload = async (
+  discordRest: DiscordInteractionRestClient,
+  applicationId: string,
+  interactionToken: string,
+  payload: DiscordWebhookEditPayload,
+  startedAtMs: number,
+): Promise<void> => {
+  try {
+    await discordRest.editOriginalResponse(applicationId, interactionToken, payload);
+  } catch (error: unknown) {
+    safeLogEditFlowError("edit_original_reply", error, startedAtMs);
+  }
+};
+
+const processListAuthorPostsAsync = async (params: {
+  interaction: ApplicationCommandInteractionPayload | MessageComponentInteractionPayload;
+  userId: string;
+  backendClient: WorkerBackendClient;
+  discordRest: DiscordInteractionRestClient;
+  startedAtMs: number;
+}): Promise<void> => {
+  const { interaction, userId, backendClient, discordRest, startedAtMs } = params;
+  try {
+    const result = await backendClient.listAuthorPosts({ authorDiscordId: userId });
+    await safeEditOriginalPayload(
+      discordRest,
+      interaction.application_id,
+      interaction.token,
+      buildAuthorPostSelectPayload(result.posts, result.hasMore),
+      startedAtMs,
+    );
+  } catch (error: unknown) {
+    safeLogEditFlowError("list_author_posts", error, startedAtMs);
+    const userMessage =
+      error instanceof BackendApiError ? error.userMessage : UNKNOWN_FETCH_POSTS_MESSAGE;
+    await safeEditOriginalPayload(
+      discordRest,
+      interaction.application_id,
+      interaction.token,
+      { content: userMessage, components: [] },
+      startedAtMs,
+    );
+  }
+};
+
+const processShowOwnedPostPanelAsync = async (params: {
+  interaction: MessageComponentInteractionPayload;
+  postId: string;
+  userId: string;
+  backendClient: WorkerBackendClient;
+  discordRest: DiscordInteractionRestClient;
+  startedAtMs: number;
+  mode: "actions" | "delete_confirm";
+}): Promise<void> => {
+  const { interaction, postId, userId, backendClient, discordRest, startedAtMs, mode } = params;
+  try {
+    const post = await backendClient.getOwnedPost(postId, { authorDiscordId: userId });
+    const payload =
+      mode === "delete_confirm"
+        ? buildDeleteConfirmationPayload(post)
+        : buildPostActionPanelPayload(post);
+    await safeEditOriginalPayload(
+      discordRest,
+      interaction.application_id,
+      interaction.token,
+      payload,
+      startedAtMs,
+    );
+  } catch (error: unknown) {
+    safeLogEditFlowError("get_owned_post", error, startedAtMs);
+    const userMessage =
+      error instanceof BackendApiError ? error.userMessage : UNKNOWN_FETCH_POSTS_MESSAGE;
+    await safeEditOriginalPayload(
+      discordRest,
+      interaction.application_id,
+      interaction.token,
+      { content: userMessage, components: [] },
+      startedAtMs,
+    );
+  }
+};
+
+const processToggleStatusAsync = async (params: {
+  interaction: MessageComponentInteractionPayload;
+  postId: string;
+  nextStatus: "wip" | "published";
+  userId: string;
+  backendClient: WorkerBackendClient;
+  discordRest: DiscordInteractionRestClient;
+  startedAtMs: number;
+}): Promise<void> => {
+  const { interaction, postId, nextStatus, userId, backendClient, discordRest, startedAtMs } =
+    params;
+  try {
+    const updated = await backendClient.updatePost(postId, {
+      status: nextStatus,
+      authorDiscordId: userId,
+    });
+    await safeEditOriginalPayload(
+      discordRest,
+      interaction.application_id,
+      interaction.token,
+      buildPostActionPanelPayload(updated, "公開ステータスを更新しました。"),
+      startedAtMs,
+    );
+  } catch (error: unknown) {
+    safeLogEditFlowError("update_post", error, startedAtMs);
+    const userMessage =
+      error instanceof BackendApiError ? error.userMessage : UNKNOWN_UPDATE_MESSAGE;
+    await safeEditOriginalPayload(
+      discordRest,
+      interaction.application_id,
+      interaction.token,
+      { content: userMessage, components: [] },
+      startedAtMs,
+    );
+  }
+};
+
+const processDeletePostAsync = async (params: {
+  interaction: MessageComponentInteractionPayload;
+  postId: string;
+  userId: string;
+  backendClient: WorkerBackendClient;
+  discordRest: DiscordInteractionRestClient;
+  startedAtMs: number;
+}): Promise<void> => {
+  const { interaction, postId, userId, backendClient, discordRest, startedAtMs } = params;
+  try {
+    await backendClient.deletePost(postId, { authorDiscordId: userId });
+    await safeEditOriginalPayload(
+      discordRest,
+      interaction.application_id,
+      interaction.token,
+      { content: formatDeletedPostMessage(), components: [] },
+      startedAtMs,
+    );
+  } catch (error: unknown) {
+    safeLogEditFlowError("delete_post", error, startedAtMs);
+    const userMessage =
+      error instanceof BackendApiError ? error.userMessage : UNKNOWN_DELETE_MESSAGE;
+    await safeEditOriginalPayload(
+      discordRest,
+      interaction.application_id,
+      interaction.token,
+      { content: userMessage, components: [] },
+      startedAtMs,
+    );
+  }
+};
+
+const processEditModalSubmissionAsync = async (params: {
+  interaction: ModalSubmitInteractionPayload;
+  postId: string;
+  input: UpdatePostInput;
+  backendClient: WorkerBackendClient;
+  discordRest: DiscordInteractionRestClient;
+  startedAtMs: number;
+}): Promise<void> => {
+  const { interaction, postId, input, backendClient, discordRest, startedAtMs } = params;
+  try {
+    const updated = await backendClient.updatePost(postId, input);
+    await safeEditOriginalPayload(
+      discordRest,
+      interaction.application_id,
+      interaction.token,
+      { content: formatUpdatedPostMessage(updated) },
+      startedAtMs,
+    );
+  } catch (error: unknown) {
+    safeLogEditFlowError("update_post", error, startedAtMs);
+    const userMessage =
+      error instanceof BackendApiError ? error.userMessage : UNKNOWN_UPDATE_MESSAGE;
+    await safeEditOriginalPayload(
+      discordRest,
+      interaction.application_id,
+      interaction.token,
+      { content: userMessage },
+      startedAtMs,
+    );
+  }
+};
+
 const safeWaitUntil = (
   c: Context<{ Bindings: BotWorkerBindings }>,
   promise: Promise<void>,
@@ -285,6 +550,25 @@ export const createBotApp = (
   const nowMs = deps.nowMs ?? (() => Date.now());
   const maxSkew = deps.maxTimestampSkewSeconds ?? DEFAULT_MAX_TIMESTAMP_SKEW_SECONDS;
   const backendTimeoutMs = deps.backendTimeoutMs ?? DEFAULT_BACKEND_TIMEOUT_MS;
+  const modalPrefillTimeoutMs = deps.modalPrefillTimeoutMs ?? DEFAULT_MODAL_PREFILL_TIMEOUT_MS;
+
+  const resolveBackendClient = (
+    backendBinding: ServiceBindingFetcher,
+    internalApiSecret: string,
+    interactionId: string,
+  ): WorkerBackendClient =>
+    deps.createBackendClientFn
+      ? deps.createBackendClientFn({
+          backendBinding,
+          internalApiSecret,
+          interactionId,
+        })
+      : createServiceBindingBackendClient({
+          backendBinding,
+          internalApiSecret,
+          interactionId,
+          timeoutMs: backendTimeoutMs,
+        });
 
   app.get("/health", (c) => {
     return c.json({ ok: true, service: "logeek-bot" }, 200);
@@ -375,9 +659,10 @@ export const createBotApp = (
       return c.json({ type: INTERACTION_RESPONSE_TYPE.PONG }, 200);
     }
 
-    // 4. 権限チェック（コマンド実行時・モーダル送信時の双方で実施。DM は guild_id が null のため拒否）
+    // 4. 権限チェック（コマンド・コンポーネント・モーダル送信のすべてで実施。DM は guild_id が null のため拒否）
     if (
       interaction.type === INTERACTION_TYPE.APPLICATION_COMMAND ||
+      interaction.type === INTERACTION_TYPE.MESSAGE_COMPONENT ||
       interaction.type === INTERACTION_TYPE.MODAL_SUBMIT
     ) {
       const permitted = hasInteractionPermission(
@@ -398,77 +683,333 @@ export const createBotApp = (
       }
     }
 
-    // 5. /register スラッシュコマンド → 即時モーダル応答 (type: 9)
+    // 5. スラッシュコマンド (type: 2)
     if (
       interaction.type === INTERACTION_TYPE.APPLICATION_COMMAND &&
       "data" in interaction &&
       "name" in interaction.data &&
-      interaction.data.type === APPLICATION_COMMAND_TYPE.CHAT_INPUT &&
-      interaction.data.name === REGISTER_COMMAND_NAME
+      interaction.data.type === APPLICATION_COMMAND_TYPE.CHAT_INPUT
     ) {
-      return c.json(
-        {
-          type: INTERACTION_RESPONSE_TYPE.MODAL,
-          data: buildRegisterModalData(),
-        },
-        200,
-      );
+      if (interaction.data.name === REGISTER_COMMAND_NAME) {
+        return c.json(
+          {
+            type: INTERACTION_RESPONSE_TYPE.MODAL,
+            data: buildRegisterModalData(),
+          },
+          200,
+        );
+      }
+
+      if (interaction.data.name === EDIT_COMMAND_NAME) {
+        const userId = interaction.member?.user?.id ?? interaction.user?.id ?? "";
+        if (!userId) {
+          return c.json(buildEphemeralMessageResponse(PERMISSION_DENIED_MESSAGE), 200);
+        }
+
+        const backendBinding = c.env.BACKEND;
+        if (!backendBinding) {
+          console.error("BACKEND Service Binding is not configured");
+          return c.json(buildEphemeralMessageResponse(UNKNOWN_FETCH_POSTS_MESSAGE), 200);
+        }
+
+        const backendClient = resolveBackendClient(
+          backendBinding,
+          config.internalApiSecret,
+          interaction.id,
+        );
+        safeWaitUntil(
+          c,
+          processListAuthorPostsAsync({
+            interaction,
+            userId,
+            backendClient,
+            discordRest,
+            startedAtMs: requestStartedAtMs,
+          }),
+        );
+
+        return c.json(
+          {
+            type: INTERACTION_RESPONSE_TYPE.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+            data: {
+              flags: EPHEMERAL_FLAG,
+            },
+          },
+          200,
+        );
+      }
     }
 
-    // 6. モーダル送信 (type: 5)
+    // 6. コンポーネント操作 (type: 3: Select Menu / Buttons)
     if (
-      interaction.type === INTERACTION_TYPE.MODAL_SUBMIT &&
+      interaction.type === INTERACTION_TYPE.MESSAGE_COMPONENT &&
       "data" in interaction &&
-      "custom_id" in interaction.data &&
-      interaction.data.custom_id === REGISTER_MODAL_CUSTOM_ID
+      "custom_id" in interaction.data
     ) {
-      const userId = interaction.member?.user?.id ?? interaction.user?.id ?? "";
-      const rawFields = extractRegisterModalFields(interaction.data.components, userId);
-      const parsedInput = parseRegisterModalInput(rawFields);
+      const action = parseEditComponentCustomId(interaction.data.custom_id);
+      if (!action) {
+        if (interaction.data.custom_id.startsWith("edit-post-")) {
+          return c.json(buildEphemeralMessageResponse(INVALID_POST_ID_MESSAGE), 200);
+        }
+        return c.json(buildEphemeralMessageResponse("未対応のインタラクションです。"), 200);
+      }
 
-      // 入力バリデーション不正時は DB を呼ばず即時エフェメラル応答
-      if (!parsedInput.success) {
-        return c.json(buildEphemeralMessageResponse(parsedInput.errorMessage), 200);
+      if (action.kind === "cancel_delete") {
+        return c.json(
+          buildUpdateMessageResponse({
+            content: EDIT_DELETE_CANCELLED_MESSAGE,
+            components: [],
+          }),
+          200,
+        );
+      }
+
+      const userId = interaction.member?.user?.id ?? interaction.user?.id ?? "";
+      if (!userId) {
+        return c.json(buildEphemeralMessageResponse(PERMISSION_DENIED_MESSAGE), 200);
       }
 
       const backendBinding = c.env.BACKEND;
       if (!backendBinding) {
         console.error("BACKEND Service Binding is not configured");
-        return c.json(buildEphemeralMessageResponse(UNKNOWN_REGISTRATION_MESSAGE), 200);
+        const fallbackMessage =
+          action.kind === "confirm_delete"
+            ? UNKNOWN_DELETE_MESSAGE
+            : action.kind === "toggle_status"
+              ? UNKNOWN_UPDATE_MESSAGE
+              : UNKNOWN_FETCH_POSTS_MESSAGE;
+        return c.json(buildEphemeralMessageResponse(fallbackMessage), 200);
       }
 
-      const backendClient = deps.createBackendClientFn
-        ? deps.createBackendClientFn({
-            backendBinding,
-            internalApiSecret: config.internalApiSecret,
-            interactionId: interaction.id,
-          })
-        : createServiceBindingBackendClient({
-            backendBinding,
-            internalApiSecret: config.internalApiSecret,
-            interactionId: interaction.id,
-            timeoutMs: backendTimeoutMs,
-          });
-
-      // DB・Discord 通知処理を ctx.waitUntil へ委譲し、3 秒制限内にエフェメラル defer を即返す
-      const asyncWork = processModalSubmissionAsync({
-        interaction,
-        input: parsedInput.data,
-        backendClient,
-        discordRest,
-        startedAtMs: requestStartedAtMs,
-      });
-      safeWaitUntil(c, asyncWork);
-
-      return c.json(
-        {
-          type: INTERACTION_RESPONSE_TYPE.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
-          data: {
-            flags: EPHEMERAL_FLAG,
-          },
-        },
-        200,
+      const backendClient = resolveBackendClient(
+        backendBinding,
+        config.internalApiSecret,
+        interaction.id,
       );
+
+      if (action.kind === "back_to_list") {
+        safeWaitUntil(
+          c,
+          processListAuthorPostsAsync({
+            interaction,
+            userId,
+            backendClient,
+            discordRest,
+            startedAtMs: requestStartedAtMs,
+          }),
+        );
+        return c.json({ type: INTERACTION_RESPONSE_TYPE.DEFERRED_UPDATE_MESSAGE }, 200);
+      }
+
+      if (action.kind === "select_post") {
+        const selectedRaw = interaction.data.values?.[0] ?? "";
+        const parsedId = postIdSchema.safeParse(selectedRaw);
+        if (!parsedId.success) {
+          return c.json(
+            buildUpdateMessageResponse({
+              content: INVALID_POST_ID_MESSAGE,
+              components: [],
+            }),
+            200,
+          );
+        }
+        safeWaitUntil(
+          c,
+          processShowOwnedPostPanelAsync({
+            interaction,
+            postId: parsedId.data.toLowerCase(),
+            userId,
+            backendClient,
+            discordRest,
+            startedAtMs: requestStartedAtMs,
+            mode: "actions",
+          }),
+        );
+        return c.json({ type: INTERACTION_RESPONSE_TYPE.DEFERRED_UPDATE_MESSAGE }, 200);
+      }
+
+      if (action.kind === "open_modal") {
+        // MODAL 応答は defer 不可のため短いタイムアウトで所有確認＋現在値取得を行い、
+        // 403/404 等の明確な拒否は即返し、通信遅延時のみ部分更新モーダルへフォールバックして 3 秒制限を守る。
+        let existingPost: OwnedPostResponse | undefined;
+        try {
+          existingPost = await backendClient.getOwnedPost(
+            action.postId,
+            { authorDiscordId: userId },
+            { timeoutMs: modalPrefillTimeoutMs },
+          );
+        } catch (error: unknown) {
+          safeLogEditFlowError("get_owned_post", error, requestStartedAtMs);
+          if (
+            error instanceof BackendApiError &&
+            (error.statusCode === 400 ||
+              error.statusCode === 401 ||
+              error.statusCode === 403 ||
+              error.statusCode === 404)
+          ) {
+            return c.json(buildEphemeralMessageResponse(error.userMessage), 200);
+          }
+          existingPost = undefined;
+        }
+
+        return c.json(
+          {
+            type: INTERACTION_RESPONSE_TYPE.MODAL,
+            data: buildEditPostModalData(action.postId, existingPost),
+          },
+          200,
+        );
+      }
+
+      if (action.kind === "toggle_status") {
+        safeWaitUntil(
+          c,
+          processToggleStatusAsync({
+            interaction,
+            postId: action.postId,
+            nextStatus: action.nextStatus,
+            userId,
+            backendClient,
+            discordRest,
+            startedAtMs: requestStartedAtMs,
+          }),
+        );
+        return c.json({ type: INTERACTION_RESPONSE_TYPE.DEFERRED_UPDATE_MESSAGE }, 200);
+      }
+
+      if (action.kind === "ask_delete") {
+        safeWaitUntil(
+          c,
+          processShowOwnedPostPanelAsync({
+            interaction,
+            postId: action.postId,
+            userId,
+            backendClient,
+            discordRest,
+            startedAtMs: requestStartedAtMs,
+            mode: "delete_confirm",
+          }),
+        );
+        return c.json({ type: INTERACTION_RESPONSE_TYPE.DEFERRED_UPDATE_MESSAGE }, 200);
+      }
+
+      if (action.kind === "confirm_delete") {
+        safeWaitUntil(
+          c,
+          processDeletePostAsync({
+            interaction,
+            postId: action.postId,
+            userId,
+            backendClient,
+            discordRest,
+            startedAtMs: requestStartedAtMs,
+          }),
+        );
+        return c.json({ type: INTERACTION_RESPONSE_TYPE.DEFERRED_UPDATE_MESSAGE }, 200);
+      }
+    }
+
+    // 7. モーダル送信 (type: 5)
+    if (
+      interaction.type === INTERACTION_TYPE.MODAL_SUBMIT &&
+      "data" in interaction &&
+      "custom_id" in interaction.data
+    ) {
+      if (interaction.data.custom_id === REGISTER_MODAL_CUSTOM_ID) {
+        const userId = interaction.member?.user?.id ?? interaction.user?.id ?? "";
+        const rawFields = extractRegisterModalFields(interaction.data.components, userId);
+        const parsedInput = parseRegisterModalInput(rawFields);
+
+        // 入力バリデーション不正時は DB を呼ばず即時エフェメラル応答
+        if (!parsedInput.success) {
+          return c.json(buildEphemeralMessageResponse(parsedInput.errorMessage), 200);
+        }
+
+        const backendBinding = c.env.BACKEND;
+        if (!backendBinding) {
+          console.error("BACKEND Service Binding is not configured");
+          return c.json(buildEphemeralMessageResponse(UNKNOWN_REGISTRATION_MESSAGE), 200);
+        }
+
+        const backendClient = resolveBackendClient(
+          backendBinding,
+          config.internalApiSecret,
+          interaction.id,
+        );
+
+        // DB・Discord 通知処理を ctx.waitUntil へ委譲し、3 秒制限内にエフェメラル defer を即返す
+        const asyncWork = processModalSubmissionAsync({
+          interaction,
+          input: parsedInput.data,
+          backendClient,
+          discordRest,
+          startedAtMs: requestStartedAtMs,
+        });
+        safeWaitUntil(c, asyncWork);
+
+        return c.json(
+          {
+            type: INTERACTION_RESPONSE_TYPE.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+            data: {
+              flags: EPHEMERAL_FLAG,
+            },
+          },
+          200,
+        );
+      }
+
+      const editModalTarget = parseEditModalCustomId(interaction.data.custom_id);
+      if (editModalTarget) {
+        const userId = interaction.member?.user?.id ?? interaction.user?.id ?? "";
+        const rawFields = extractEditModalFields(interaction.data.components, userId);
+        const parsedInput = parseEditModalInput(
+          rawFields,
+          editModalTarget.mode,
+          editModalTarget.baseline,
+        );
+
+        if (!parsedInput.success) {
+          return c.json(buildEphemeralMessageResponse(parsedInput.errorMessage), 200);
+        }
+
+        const backendBinding = c.env.BACKEND;
+        if (!backendBinding) {
+          console.error("BACKEND Service Binding is not configured");
+          return c.json(buildEphemeralMessageResponse(UNKNOWN_UPDATE_MESSAGE), 200);
+        }
+
+        const backendClient = resolveBackendClient(
+          backendBinding,
+          config.internalApiSecret,
+          interaction.id,
+        );
+
+        safeWaitUntil(
+          c,
+          processEditModalSubmissionAsync({
+            interaction,
+            postId: editModalTarget.postId,
+            input: parsedInput.data,
+            backendClient,
+            discordRest,
+            startedAtMs: requestStartedAtMs,
+          }),
+        );
+
+        return c.json(
+          {
+            type: INTERACTION_RESPONSE_TYPE.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+            data: {
+              flags: EPHEMERAL_FLAG,
+            },
+          },
+          200,
+        );
+      }
+
+      if (interaction.data.custom_id.startsWith("edit-post-modal:")) {
+        return c.json(buildEphemeralMessageResponse(INVALID_POST_ID_MESSAGE), 200);
+      }
     }
 
     return c.json(buildEphemeralMessageResponse("未対応のインタラクションです。"), 200);

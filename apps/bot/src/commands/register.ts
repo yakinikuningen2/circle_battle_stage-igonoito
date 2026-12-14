@@ -213,7 +213,7 @@ export interface RegisterModalSubmitInteraction {
 
 export const handleRegisterModalSubmit = async (
   interaction: RegisterModalSubmitInteraction,
-  backendClient: BackendClient,
+  backendClient: Pick<BackendClient, "createPost">,
 ): Promise<void> => {
   const selectedStatuses = interaction.fields.getStringSelectValues(REGISTER_FIELD_IDS.status);
   const parsed = parseRegisterModalInput({

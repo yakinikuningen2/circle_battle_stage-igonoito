@@ -5,6 +5,10 @@ import { createCorsMiddleware } from "./middleware/cors";
 import { handleError, handleNotFound } from "./middleware/error-handler";
 import { createEventsRoutes, type EventsRouteDeps } from "./routes/events";
 import { healthRoutes } from "./routes/health";
+import {
+  createPostsInternalReadRoutes,
+  type PostsInternalReadRouteDeps,
+} from "./routes/posts-internal-read";
 import { createPostsReadRoutes } from "./routes/posts-read";
 import { createPostsWriteRoutes, type PostsWriteRouteDeps } from "./routes/posts-write";
 import type { PostReadService } from "./services/post-read-service";
@@ -17,6 +21,7 @@ import {
 
 export interface AppDependencies {
   postReadService?: PostReadService;
+  postsInternalRead?: PostsInternalReadRouteDeps;
   postsWrite?: PostsWriteRouteDeps;
   events?: EventsRouteDeps;
   resolveDbRunner?: (env: BackendBindings | undefined) => DbRunner;
@@ -38,6 +43,14 @@ export const createApp = (deps?: AppDependencies): Hono<BackendAppEnv> => {
     createPostsReadRoutes({
       postReadService: deps?.postReadService,
       resolveDbRunner: deps?.resolveDbRunner,
+    }),
+  );
+  app.route(
+    "/api/internal/posts",
+    createPostsInternalReadRoutes({
+      ...deps?.postsInternalRead,
+      resolveDbRunner: deps?.postsInternalRead?.resolveDbRunner ?? deps?.resolveDbRunner,
+      envReader: deps?.postsInternalRead?.envReader ?? envReader,
     }),
   );
   app.route(
