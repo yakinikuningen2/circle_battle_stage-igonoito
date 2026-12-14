@@ -57,7 +57,14 @@ describe("profile command helpers (#71)", () => {
       resolveDiscordDisplayName({
         member: { nick: "あ".repeat(60) },
       }),
-    ).toHaveLength(50);
+    ).toHaveLength(30);
+
+    // 29文字 + サロゲートペア絵文字(2コード単位) の場合、絵文字を途中で割らず 29 文字で止める
+    const emojiBoundary = resolveDiscordDisplayName({
+      member: { nick: `${"あ".repeat(29)}🚀太郎` },
+    });
+    expect(emojiBoundary).toBe("あ".repeat(29));
+    expect(/[\uD800-\uDFFF]/.test(emojiBoundary ?? "")).toBe(false);
 
     expect(resolveDiscordDisplayName({})).toBeUndefined();
   });

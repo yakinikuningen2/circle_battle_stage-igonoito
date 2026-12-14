@@ -44,9 +44,21 @@ export interface DiscordDisplayNameSource {
   } | null;
 }
 
+const truncateDisplayNameSafely = (value: string, maxUtf16Length: number): string => {
+  // サロゲートペア絵文字の途中で切断して不正な孤立サロゲートを作らないようコードポイント単位で切り詰める
+  let result = "";
+  for (const ch of value) {
+    if (result.length + ch.length > maxUtf16Length) {
+      break;
+    }
+    result += ch;
+  }
+  return result;
+};
+
 /**
  * Discord Interaction ペイロードから追加の REST 通信なしで表示名候補を取得する。
- * 優先順位: nick → global_name → username（空白のみは除外し 50 文字以内に収める）。
+ * 優先順位: nick → global_name → username（空白のみは除外し 30 文字以内に収める）。
  */
 export const resolveDiscordDisplayName = (source: DiscordDisplayNameSource): string | undefined => {
   const candidates = [
@@ -61,7 +73,7 @@ export const resolveDiscordDisplayName = (source: DiscordDisplayNameSource): str
     if (typeof candidate !== "string") continue;
     const trimmed = candidate.trim();
     if (trimmed.length > 0) {
-      return trimmed.slice(0, AUTHOR_DISPLAY_NAME_MAX_LENGTH);
+      return truncateDisplayNameSafely(trimmed, AUTHOR_DISPLAY_NAME_MAX_LENGTH);
     }
   }
 

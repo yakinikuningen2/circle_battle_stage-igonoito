@@ -8,6 +8,7 @@
   - [`apps/backend/drizzle/0001_add_post_idempotency_keys.sql`](../../apps/backend/drizzle/0001_add_post_idempotency_keys.sql)
   - [`apps/backend/drizzle/0002_add_post_tags_source.sql`](../../apps/backend/drizzle/0002_add_post_tags_source.sql)
   - [`apps/backend/drizzle/0003_add_authors.sql`](../../apps/backend/drizzle/0003_add_authors.sql)
+  - [`apps/backend/drizzle/0004_shorten_author_display_name.sql`](../../apps/backend/drizzle/0004_shorten_author_display_name.sql)
 
 ---
 
@@ -54,7 +55,7 @@ erDiagram
   authors {
     uuid id PK "NOT NULL, DEFAULT gen_random_uuid() (公開用作者ID)"
     varchar(64) discord_user_id UK "NOT NULL, UNIQUE (非公開・API/URL非露出)"
-    varchar(50) display_name "NOT NULL"
+    varchar(30) display_name "NOT NULL"
     varchar(39) github_username "NULL (自己申告・リンクはhttps://github.com/から組立)"
     varchar(15) x_username "NULL (自己申告・リンクはhttps://x.com/から組立)"
     timestamptz created_at "NOT NULL, DEFAULT now()"
@@ -138,7 +139,7 @@ erDiagram
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | `id` | `uuid` | NOT NULL | `gen_random_uuid()` | `PRIMARY KEY` | 公開用作者 ID（UUID v4。表示名や SNS 名を変更しても不変） |
 | `discord_user_id` | `varchar(64)` | NOT NULL | なし | `UNIQUE` (`authors_discord_user_id_unique`) | Discord ユーザー ID（1 人 1 件保証・`posts.author_discord_id` と紐づけ・**外部 API / URL 非露出**） |
-| `display_name` | `varchar(50)` | NOT NULL | なし | — | LoGeek 上の表示名（1〜50 文字は API 検証） |
+| `display_name` | `varchar(30)` | NOT NULL | なし | — | LoGeek 上の表示名（1〜30 文字は API 検証） |
 | `github_username` | `varchar(39)` | NULL | なし | — | GitHub ユーザー名（任意・未設定時 `NULL`） |
 | `x_username` | `varchar(15)` | NULL | なし | — | X（旧 Twitter）ユーザー名（任意・未設定時 `NULL`） |
 | `created_at` | `timestamp with time zone` | NOT NULL | `now()` | — | 作成日時（UTC） |
