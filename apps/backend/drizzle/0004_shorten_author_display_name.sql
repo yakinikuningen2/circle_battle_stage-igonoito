@@ -1,0 +1,1 @@
+ALTER TABLE "authors" ALTER COLUMN "display_name" SET DATA TYPE varchar(30);

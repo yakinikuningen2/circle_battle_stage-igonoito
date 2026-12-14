@@ -60,6 +60,34 @@ describe("author-schema", () => {
       }),
     ).toThrow();
 
+    expect(
+      upsertAuthorProfileInputSchema.parse({
+        discordUserId: "123",
+        displayName: "あ".repeat(30),
+      }).displayName,
+    ).toHaveLength(30);
+
+    expect(
+      upsertAuthorProfileInputSchema.parse({
+        discordUserId: "123",
+        displayName: "🚀".repeat(15),
+      }).displayName,
+    ).toHaveLength(30);
+
+    expect(() =>
+      upsertAuthorProfileInputSchema.parse({
+        discordUserId: "123",
+        displayName: "あ".repeat(31),
+      }),
+    ).toThrow();
+
+    expect(() =>
+      upsertAuthorProfileInputSchema.parse({
+        discordUserId: "123",
+        displayName: "🚀".repeat(16),
+      }),
+    ).toThrow();
+
     // GitHub: 先頭・末尾ハイフン、連続ハイフン、URL、@付き、40文字超は拒否
     for (const invalid of [
       "",
