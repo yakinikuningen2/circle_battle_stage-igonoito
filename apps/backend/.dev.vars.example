@@ -8,5 +8,10 @@ CORS_ORIGIN=http://localhost:3000
 # Bot Worker（#48）と同じ値を設定してください（未設定時は書き込み API を拒否します）
 INTERNAL_API_SECRET=change-me-to-a-strong-random-secret
 
+# 任意: GitHub API（公開リポジトリ言語・package.json 等の技術タグ抽出）のレート制限緩和用トークン
+# ※ 非公開リポジトリの言語情報を露出させないよう、必ず「Public Repositories (read-only)」相当の
+#    公開リポジトリ限定権限の Fine-grained PAT のみを設定してください
+# GITHUB_TOKEN=ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
 # wrangler dev で Hyperdrive バインディングをローカル検証する場合のみ、シェル環境変数として指定してください:
 # CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE=postgresql://user:password@localhost:5432/logeek

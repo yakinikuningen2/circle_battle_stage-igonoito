@@ -27,7 +27,12 @@ import {
   type DeletePostFn,
   type UpdatePostFn,
 } from "../services/post-write-service";
-import type { BackendAppEnv, BackendBindings, RuntimeEnvReader } from "../types/bindings";
+import {
+  nodeRuntimeEnvReader,
+  type BackendAppEnv,
+  type BackendBindings,
+  type RuntimeEnvReader,
+} from "../types/bindings";
 import {
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_REPLAYED_HEADER,
@@ -45,9 +50,11 @@ export interface PostsWriteRouteDeps {
   deletePost?: DeletePostFn;
   notifyPostEvent?: PostEventNotifier;
   extractMetadata?: ExtractMetadataFn;
+  githubToken?: string;
   internalApiSecret?: string;
   resolveDbRunner?: (env: BackendBindings | undefined) => DbRunner;
-  envReader?: Pick<RuntimeEnvReader, "getInternalApiSecret">;
+  envReader?: Pick<RuntimeEnvReader, "getInternalApiSecret"> &
+    Partial<Pick<RuntimeEnvReader, "getGithubToken">>;
 }
 
 const resolveWaitUntil = (
@@ -137,15 +144,21 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
     } else {
       // 作品登録と外部メタデータ抽出を別 DbRunner に分離し、GitHub 応答待ち中に Hyperdrive 接続を占有しない
       const runWithDb = deps.resolveDbRunner ? deps.resolveDbRunner(c.env) : runWithNodeDb;
-      const { result: committed, tagVersion } = await runWithDb((db) =>
-        commitPostCreationPhase1(input, db, { idempotencyKey }),
-      );
+      const githubToken =
+        deps.githubToken ?? (deps.envReader ?? nodeRuntimeEnvReader).getGithubToken?.(c.env);
+      const {
+        result: committed,
+        tagVersion,
+        authorGithubUsername,
+      } = await runWithDb((db) => commitPostCreationPhase1(input, db, { idempotencyKey }));
       if (committed.replayed) {
         result = committed;
       } else {
         const enrichedPost = await enrichPostMetadataBestEffort(committed.post, runWithDb, {
           extractMetadata: deps.extractMetadata,
           expectedTagVersion: tagVersion,
+          authorGithubUsername,
+          githubToken,
         });
         // Idempotency-Key 指定時は #47 の応答同一性を保つため確定済みレスポンスをそのまま返す
         result = idempotencyKey !== undefined ? committed : { post: enrichedPost, replayed: false };
@@ -175,11 +188,14 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
       updated = await deps.updatePost(id, input);
     } else {
       const runWithDb = deps.resolveDbRunner ? deps.resolveDbRunner(c.env) : runWithNodeDb;
+      const githubToken =
+        deps.githubToken ?? (deps.envReader ?? nodeRuntimeEnvReader).getGithubToken?.(c.env);
       // 404 / 403 所有者検証と本文更新・旧自動タグ除去を先に確定してから外部取得を行う
       const {
         post: committed,
         tagVersion,
         urlChanged,
+        authorGithubUsername,
       } = await runWithDb((db) => commitPostUpdatePhase1(id, input, db));
       updated =
         input.url !== undefined
@@ -188,6 +204,8 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
               expectedTagVersion: tagVersion,
               allowClearAutoTags: !urlChanged && committed.tags.length > 0,
               allowClearOgp: !urlChanged && committed.ogpImageUrl !== null,
+              authorGithubUsername,
+              githubToken,
             })
           : committed;
     }

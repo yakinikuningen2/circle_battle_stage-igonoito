@@ -7,7 +7,7 @@ import {
 import { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Database } from "../db/client";
-import { postIdempotencyKeys, postTags, posts, tags } from "../db/schema";
+import { authors, postIdempotencyKeys, postTags, posts, tags } from "../db/schema";
 import { handleError, handleNotFound } from "../middleware/error-handler";
 import { createPostsWriteRoutes } from "../routes/posts-write";
 import type { BackendAppEnv } from "../types/bindings";
@@ -351,6 +351,11 @@ const createTransactionalFakeDb = (options: FakeIdempotencyDbOptions = {}) => {
                 for: () => resolveRows(),
               };
             },
+          };
+        }
+        if (table === authors) {
+          return {
+            where: async () => [],
           };
         }
         throw new Error("Unexpected select table");
