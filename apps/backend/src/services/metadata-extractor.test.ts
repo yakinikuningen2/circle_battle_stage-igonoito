@@ -376,6 +376,60 @@ describe("extractMetadataFromUrl / extractMetadataSafely", () => {
     }
   });
 
+  it("Vite と Godot は誤検知しやすい汎用パターンを除外し、固有シグナルのみ検出する", async () => {
+    // 記事本文に Godot や new Engine( が登場し、汎用 /assets/app.js を読み込むだけでは誤検知しない
+    const blogHtml = `
+      <html>
+        <head>
+          <script type="module" src="/assets/app.js"></script>
+        </head>
+        <body>
+          <article>Godot の解説記事: サンプルでは new Engine() を呼び出します。</article>
+        </body>
+      </html>
+    `;
+    const blogFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(blogHtml, {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      }),
+    );
+    expect(
+      await extractMetadataFromUrl("https://blog.logeek.dev/godot-intro", {
+        allowedWebHosts: ["blog.logeek.dev"],
+        fetchFn: blogFetch,
+      }),
+    ).toEqual({
+      tags: [],
+      ogpImageUrl: null,
+    });
+
+    // 実際の Godot Web Export (GODOT_CONFIG) は正しく検出する
+    const godotHtml = `
+      <html>
+        <head><script src="index.js"></script></head>
+        <body>
+          <script>const GODOT_CONFIG = {}; const engine = new Engine(GODOT_CONFIG);</script>
+        </body>
+      </html>
+    `;
+    const godotFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(godotHtml, {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      }),
+    );
+    expect(
+      await extractMetadataFromUrl("https://game.logeek.dev/", {
+        allowedWebHosts: ["game.logeek.dev"],
+        fetchFn: godotFetch,
+      }),
+    ).toEqual({
+      tags: ["Godot"],
+      ogpImageUrl: null,
+    });
+  });
+
   it("GitHub API の障害・不正 JSON・タイムアウト時も例外を投げず空結果にフォールバックし、トークンをログに出さない", async () => {
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const fetchFn = vi

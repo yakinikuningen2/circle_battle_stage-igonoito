@@ -479,7 +479,9 @@ const TECH_DETECTION_RULES: readonly TechRule[] = [
     tags: ["Godot"],
     matches: (ctx) =>
       ctx.htmlLower.includes("godot_config") ||
-      (ctx.htmlLower.includes("new engine(") && ctx.htmlLower.includes("godot")),
+      ctx.htmlLower.includes("godot_threads_enabled") ||
+      /new\s+engine\(\s*godot_config\b/.test(ctx.htmlLower) ||
+      ctx.scriptSrcsLower.some((src) => /(?:^|\/)godot(?:\.editor)?\.js(?:$|\?)/.test(src)),
   },
   {
     tags: ["Docusaurus"],
@@ -499,9 +501,12 @@ const TECH_DETECTION_RULES: readonly TechRule[] = [
   {
     tags: ["Vite"],
     matches: (ctx) =>
-      hasAnySubstring(ctx.scriptSrcsLower, ["/@vite/client"]) ||
+      hasAnySubstring(ctx.generatorsLower, ["vite"]) ||
+      hasAnySubstring(ctx.scriptSrcsLower, ["/@vite/client", "/@vite/env"]) ||
       (ctx.htmlLower.includes('type="module"') &&
-        ctx.scriptSrcsLower.some((src) => src.includes("/assets/") && src.endsWith(".js"))),
+        ctx.scriptSrcsLower.some((src) =>
+          /\/assets\/[^/?#]+-[a-z0-9_-]{6,}\.(?:js|mjs)(?:$|\?)/i.test(src),
+        )),
   },
   {
     tags: ["Vercel"],
