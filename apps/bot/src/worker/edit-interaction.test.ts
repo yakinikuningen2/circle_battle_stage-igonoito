@@ -1,4 +1,4 @@
-import type { PostResponse } from "@logeek/shared";
+import type { OwnedPostResponse, PostResponse } from "@logeek/shared";
 import type { ExecutionContext as HonoExecutionContext } from "hono";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
@@ -7,6 +7,7 @@ import {
   buildEditModalCustomId,
   buildEditOpenModalCustomId,
   buildEditStatusCustomId,
+  computeEditModalBaseline,
   EDIT_COMMAND_NAME,
   EDIT_DELETE_CANCEL_CUSTOM_ID,
   EDIT_SELECT_POST_CUSTOM_ID,
@@ -58,10 +59,15 @@ const samplePost: PostResponse = {
   url: "https://example.com/wip",
   comment: "あとでデプロイします",
   status: "wip",
-  tags: ["TypeScript"],
+  tags: ["Hono", "TypeScript"],
   ogpImageUrl: null,
   createdAt: "2026-12-14T00:00:00.000Z",
   updatedAt: "2026-12-14T00:00:00.000Z",
+};
+
+const sampleOwnedPost: OwnedPostResponse = {
+  ...samplePost,
+  manualTags: ["TypeScript"],
 };
 
 beforeAll(async () => {
@@ -141,7 +147,7 @@ const sendSignedInteraction = async (
 describe("/edit HTTP Interaction フロー (#15)", () => {
   it("/edit コマンドで即時エフェメラル defer し、本人の作品一覧セレクトメニューを返す", async () => {
     const backendFetch = vi.fn<ServiceBindingFetcher["fetch"]>().mockResolvedValue(
-      new Response(JSON.stringify({ posts: [samplePost] }), {
+      new Response(JSON.stringify({ posts: [samplePost], hasMore: false }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       }),
@@ -296,9 +302,9 @@ describe("/edit HTTP Interaction フロー (#15)", () => {
 
     const backendFetch = vi
       .fn<ServiceBindingFetcher["fetch"]>()
-      // 1. 編集ボタン押下 → 所有確認＆現在値取得
+      // 1. 編集ボタン押下 → 所有確認＆現在値取得（手動タグ・自動タグ分離済み）
       .mockResolvedValueOnce(
-        new Response(JSON.stringify(samplePost), {
+        new Response(JSON.stringify(sampleOwnedPost), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         }),
@@ -314,7 +320,7 @@ describe("/edit HTTP Interaction フロー (#15)", () => {
       )
       // 3. 通信エラー時の部分更新モーダルフォールバック
       .mockRejectedValueOnce(new TypeError("network timeout"))
-      // 4. モーダル送信 → PATCH /api/posts/:id
+      // 4. モーダル送信（コメントのみ変更） → PATCH /api/posts/:id
       .mockResolvedValueOnce(
         new Response(JSON.stringify(updatedPost), {
           status: 200,
@@ -330,7 +336,7 @@ describe("/edit HTTP Interaction フロー (#15)", () => {
       nowMs: () => FIXED_NOW_MS,
     });
 
-    // 1. プリフィル済みモーダル起動
+    // 1. プリフィル済みモーダル起動（手動タグのみプリフィルされ、自動タグ Hono は入らない）
     const openModalRes = await sendSignedInteraction(app, makeEnv(backendFetch), {
       id: "edit-modal-open-1",
       application_id: TEST_CLIENT_ID,
@@ -346,8 +352,11 @@ describe("/edit HTTP Interaction フロー (#15)", () => {
     });
     const openModalBody = await openModalRes.json();
     expect(openModalBody.type).toBe(INTERACTION_RESPONSE_TYPE.MODAL);
-    expect(openModalBody.data.custom_id).toBe(buildEditModalCustomId("full", POST_ID));
-    expect(openModalBody.data.components[0].component.value).toBe(samplePost.title);
+    expect(openModalBody.data.custom_id).toBe(
+      buildEditModalCustomId("full", POST_ID, computeEditModalBaseline(sampleOwnedPost)),
+    );
+    expect(openModalBody.data.components[0].component.value).toBe(sampleOwnedPost.title);
+    expect(openModalBody.data.components[4].component.value).toBe("TypeScript");
 
     // 2. 他人の作品はモーダルを開かず即拒否
     const forbiddenModalRes = await sendSignedInteraction(app, makeEnv(backendFetch), {
@@ -386,7 +395,7 @@ describe("/edit HTTP Interaction フロー (#15)", () => {
     expect(fallbackModalBody.type).toBe(INTERACTION_RESPONSE_TYPE.MODAL);
     expect(fallbackModalBody.data.custom_id).toBe(buildEditModalCustomId("partial", POST_ID));
 
-    // 4. モーダル送信 → PATCH 実行＆メンション抑止付き返信
+    // 4. モーダル送信（コメントのみ変更）→ PATCH には変更項目のみ送信し、未変更タグ・自動タグを上書きしない
     const submitRes = await sendSignedInteraction(app, makeEnv(backendFetch), {
       id: "edit-modal-submit-1",
       application_id: TEST_CLIENT_ID,
@@ -396,14 +405,14 @@ describe("/edit HTTP Interaction フロー (#15)", () => {
       channel_id: TEST_CHANNEL_ID,
       member: { user: { id: TEST_USER_ID }, roles: [TEST_ROLE_ID] },
       data: {
-        custom_id: buildEditModalCustomId("full", POST_ID),
+        custom_id: openModalBody.data.custom_id,
         components: [
           {
             type: DISCORD_COMPONENT_TYPE.LABEL,
             component: {
               type: DISCORD_COMPONENT_TYPE.TEXT_INPUT,
               custom_id: REGISTER_FIELD_IDS.title,
-              value: "@everyone 完成版アプリ",
+              value: sampleOwnedPost.title,
             },
           },
           {
@@ -411,7 +420,7 @@ describe("/edit HTTP Interaction フロー (#15)", () => {
             component: {
               type: DISCORD_COMPONENT_TYPE.TEXT_INPUT,
               custom_id: REGISTER_FIELD_IDS.url,
-              value: "https://example.com/deployed",
+              value: sampleOwnedPost.url,
             },
           },
           {
@@ -427,7 +436,7 @@ describe("/edit HTTP Interaction フロー (#15)", () => {
             component: {
               type: DISCORD_COMPONENT_TYPE.STRING_SELECT,
               custom_id: REGISTER_FIELD_IDS.status,
-              values: ["published"],
+              values: [],
             },
           },
           {
@@ -435,7 +444,7 @@ describe("/edit HTTP Interaction フロー (#15)", () => {
             component: {
               type: DISCORD_COMPONENT_TYPE.TEXT_INPUT,
               custom_id: REGISTER_FIELD_IDS.tags,
-              value: "TypeScript, Cloudflare",
+              value: "TypeScript",
             },
           },
         ],
@@ -451,11 +460,7 @@ describe("/edit HTTP Interaction フロー (#15)", () => {
     expect(String(patchUrl)).toBe(`https://backend.internal/api/posts/${POST_ID}`);
     expect(patchInit?.method).toBe("PATCH");
     expect(JSON.parse(String(patchInit?.body))).toEqual({
-      title: "@everyone 完成版アプリ",
-      url: "https://example.com/deployed",
       comment: "公開しました",
-      status: "published",
-      tags: ["TypeScript", "Cloudflare"],
       authorDiscordId: TEST_USER_ID,
     });
 
@@ -551,6 +556,7 @@ describe("/edit HTTP Interaction フロー (#15)", () => {
 
   it("ワンクリック WIP → 公開済み切替・削除確認・キャンセル・削除確定・通信失敗時の結果不明案内が動作する", async () => {
     const publishedPost: PostResponse = { ...samplePost, status: "published" };
+    const publishedOwnedPost: OwnedPostResponse = { ...sampleOwnedPost, status: "published" };
     const backendFetch = vi
       .fn<ServiceBindingFetcher["fetch"]>()
       // 1. ステータス切替 PATCH
@@ -562,7 +568,7 @@ describe("/edit HTTP Interaction フロー (#15)", () => {
       )
       // 2. 削除ボタン → 所有確認して確認 UI を表示
       .mockResolvedValueOnce(
-        new Response(JSON.stringify(publishedPost), {
+        new Response(JSON.stringify(publishedOwnedPost), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         }),

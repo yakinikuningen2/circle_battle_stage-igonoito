@@ -1,4 +1,4 @@
-import type { PostResponse } from "@logeek/shared";
+import type { OwnedPostResponse } from "@logeek/shared";
 import { describe, expect, it } from "vitest";
 import {
   buildAuthorPostSelectPayload,
@@ -10,6 +10,7 @@ import {
   buildEditPostModalData,
   buildEditStatusCustomId,
   buildPostActionPanelPayload,
+  computeEditModalBaseline,
   EDIT_BACK_TO_LIST_CUSTOM_ID,
   EDIT_DELETE_CANCEL_CUSTOM_ID,
   EDIT_SELECT_POST_CUSTOM_ID,
@@ -20,13 +21,14 @@ import {
 
 const POST_ID = "550e8400-e29b-41d4-a716-446655440001";
 
-const samplePost: PostResponse = {
+const samplePost: OwnedPostResponse = {
   id: POST_ID,
   title: "LoGeek WIP アプリ",
   url: "https://example.com/wip-app",
   comment: "開発中です",
   status: "wip",
-  tags: ["TypeScript", "Hono"],
+  tags: ["Hono", "TypeScript"],
+  manualTags: ["TypeScript"],
   ogpImageUrl: null,
   createdAt: "2026-12-14T00:00:00.000Z",
   updatedAt: "2026-12-14T00:00:00.000Z",
@@ -67,15 +69,20 @@ describe("edit command helpers", () => {
     expect(parseEditComponentCustomId(`edit-post-status:archived:${POST_ID}`)).toBeNull();
     expect(parseEditComponentCustomId("edit-post-delete-confirm:12345")).toBeNull();
 
-    expect(parseEditModalCustomId(buildEditModalCustomId("full", POST_ID))).toEqual({
+    const baseline = computeEditModalBaseline(samplePost);
+    const fullCustomId = buildEditModalCustomId("full", POST_ID, baseline);
+    expect(fullCustomId.length).toBeLessThanOrEqual(100);
+    expect(parseEditModalCustomId(fullCustomId)).toEqual({
       mode: "full",
       postId: POST_ID,
+      baseline,
     });
     expect(parseEditModalCustomId(buildEditModalCustomId("partial", POST_ID))).toEqual({
       mode: "partial",
       postId: POST_ID,
     });
-    expect(parseEditModalCustomId("edit-post-modal:full:not-a-uuid")).toBeNull();
+    expect(parseEditModalCustomId("edit-post-modal:f:not-a-uuid:" + "0".repeat(40))).toBeNull();
+    expect(parseEditModalCustomId(`edit-post-modal:f:${POST_ID}:invalid-hash`)).toBeNull();
     expect(parseEditModalCustomId("edit-post-modal:unknown:" + POST_ID)).toBeNull();
   });
 
@@ -131,12 +138,61 @@ describe("edit command helpers", () => {
     ]);
   });
 
-  it("編集モーダル入力を full / partial の両モードで正しく検証する", () => {
+  it("編集モーダルは手動タグのみをプリフィルし、full モードでは変更項目だけを PATCH 対象にする", () => {
     const prefilledModal = buildEditPostModalData(POST_ID, samplePost);
-    expect(prefilledModal.custom_id).toBe(buildEditModalCustomId("full", POST_ID));
+    const parsedCustomId = parseEditModalCustomId(prefilledModal.custom_id);
+    expect(parsedCustomId?.mode).toBe("full");
+    expect(parsedCustomId?.baseline).toBeDefined();
+    // 自動タグ("Hono")は含まれず、手動タグ("TypeScript")のみプリフィルされる
+    expect(prefilledModal.components[4]?.component).toMatchObject({ value: "TypeScript" });
 
-    // full モードではコメント空欄・タグ空欄でクリア可能、未選択ステータスは省略（現在値維持）
-    const fullParsed = parseEditModalInput(
+    // コメントだけ変更した場合：title / url / status / tags は未変更のため送信対象から除外される
+    const commentOnly = parseEditModalInput(
+      {
+        title: samplePost.title,
+        url: samplePost.url,
+        comment: "コメントだけ修正しました",
+        status: "",
+        tags: "TypeScript",
+        authorDiscordId: "12345",
+      },
+      "full",
+      parsedCustomId?.baseline,
+    );
+    expect(commentOnly).toEqual({
+      success: true,
+      data: {
+        comment: "コメントだけ修正しました",
+        authorDiscordId: "12345",
+      },
+    });
+    if (commentOnly.success) {
+      expect("title" in commentOnly.data).toBe(false);
+      expect("url" in commentOnly.data).toBe(false);
+      expect("status" in commentOnly.data).toBe(false);
+      expect("tags" in commentOnly.data).toBe(false);
+    }
+
+    // 変更なしのまま送信した場合はエラーにして不要な PATCH を防ぐ
+    const unchanged = parseEditModalInput(
+      {
+        title: samplePost.title,
+        url: samplePost.url,
+        comment: samplePost.comment,
+        status: "wip",
+        tags: "TypeScript",
+        authorDiscordId: "12345",
+      },
+      "full",
+      parsedCustomId?.baseline,
+    );
+    expect(unchanged.success).toBe(false);
+    if (!unchanged.success) {
+      expect(unchanged.errorMessage).toContain("更新する項目を1つ以上指定してください");
+    }
+
+    // full モードでコメント・手動タグを空欄にすれば明示的にクリアできる
+    const cleared = parseEditModalInput(
       {
         title: "更新後タイトル",
         url: "https://example.com/deployed",
@@ -146,8 +202,9 @@ describe("edit command helpers", () => {
         authorDiscordId: "12345",
       },
       "full",
+      parsedCustomId?.baseline,
     );
-    expect(fullParsed).toEqual({
+    expect(cleared).toEqual({
       success: true,
       data: {
         title: "更新後タイトル",
@@ -169,6 +226,7 @@ describe("edit command helpers", () => {
         authorDiscordId: "12345",
       },
       "full",
+      parsedCustomId?.baseline,
     );
     expect(invalidUrl.success).toBe(false);
     if (!invalidUrl.success) {

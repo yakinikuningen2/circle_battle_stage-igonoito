@@ -36,7 +36,10 @@ export const createPostsInternalReadRoutes = (
     const input = validateInput(authorPostsQueryInputSchema, rawBody);
 
     if (deps.authorPostReadService) {
-      const payload = await deps.authorPostReadService.listPostsByAuthor(input.authorDiscordId);
+      const payload = await deps.authorPostReadService.listPostsByAuthor(
+        input.authorDiscordId,
+        input.limit,
+      );
       return c.json(payload, 200);
     }
 
@@ -44,6 +47,7 @@ export const createPostsInternalReadRoutes = (
     const payload = await runWithDb((db) =>
       createPostReadService(createDrizzlePostReadRepository(() => db)).listPostsByAuthor(
         input.authorDiscordId,
+        input.limit,
       ),
     );
     return c.json(payload, 200);

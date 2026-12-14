@@ -1,13 +1,15 @@
 import {
   apiErrorResponseSchema,
+  authorPostsListResponseSchema,
+  ownedPostResponseSchema,
   postIdSchema,
   postResponseSchema,
-  postsListResponseSchema,
+  type AuthorPostsListResponse,
   type AuthorPostsQueryInput,
   type CreatePostInput,
   type DeletePostInput,
+  type OwnedPostResponse,
   type PostResponse,
-  type PostsListResponse,
   type UpdatePostInput,
 } from "@logeek/shared";
 
@@ -57,12 +59,12 @@ export interface BackendClient {
   listAuthorPosts: (
     input: AuthorPostsQueryInput,
     requestOptions?: BackendRequestOptions,
-  ) => Promise<PostsListResponse>;
+  ) => Promise<AuthorPostsListResponse>;
   getOwnedPost: (
     postId: string,
     input: AuthorPostsQueryInput,
     requestOptions?: BackendRequestOptions,
-  ) => Promise<PostResponse>;
+  ) => Promise<OwnedPostResponse>;
   updatePost: (
     postId: string,
     input: UpdatePostInput,
@@ -360,7 +362,7 @@ export const createBackendClient = (options: CreateBackendClientOptions): Backen
     listAuthorPosts: async (
       input: AuthorPostsQueryInput,
       requestOptions?: BackendRequestOptions,
-    ): Promise<PostsListResponse> => {
+    ): Promise<AuthorPostsListResponse> => {
       const { response, controller, clearTimer } = await sendJsonRequest({
         url: internalAuthorPostsUrl,
         method: "POST",
@@ -391,7 +393,7 @@ export const createBackendClient = (options: CreateBackendClientOptions): Backen
           });
         }
 
-        const parsed = postsListResponseSchema.safeParse(rawBody);
+        const parsed = authorPostsListResponseSchema.safeParse(rawBody);
         if (!parsed.success) {
           throw new BackendApiError({
             message: "Backend API author posts response failed schema validation",
@@ -410,7 +412,7 @@ export const createBackendClient = (options: CreateBackendClientOptions): Backen
       postId: string,
       input: AuthorPostsQueryInput,
       requestOptions?: BackendRequestOptions,
-    ): Promise<PostResponse> => {
+    ): Promise<OwnedPostResponse> => {
       const safePostId = normalizeValidatedPostId(postId);
       const { response, controller, clearTimer } = await sendJsonRequest({
         url: buildEndpointUrl(options.baseUrl, `/api/internal/posts/${safePostId}/owned`),
@@ -443,7 +445,7 @@ export const createBackendClient = (options: CreateBackendClientOptions): Backen
           });
         }
 
-        const parsed = postResponseSchema.safeParse(rawBody);
+        const parsed = ownedPostResponseSchema.safeParse(rawBody);
         if (!parsed.success) {
           throw new BackendApiError({
             message: "Backend API owned post response failed schema validation",

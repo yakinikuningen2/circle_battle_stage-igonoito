@@ -77,6 +77,7 @@ export const deletePostInputSchema = z.object({
 
 export const authorPostsQueryInputSchema = z.object({
   authorDiscordId: authorDiscordIdSchema,
+  limit: z.number().int().min(1).max(25).optional(),
 });
 
 export const postResponseSchema = z.object({
@@ -95,10 +96,20 @@ export const postsListResponseSchema = z.object({
   posts: z.array(postResponseSchema),
 });
 
+export const ownedPostResponseSchema = postResponseSchema.extend({
+  manualTags: z.array(tagNameSchema),
+});
+
+export const authorPostsListResponseSchema = postsListResponseSchema.extend({
+  hasMore: z.boolean(),
+});
+
 export type PostStatus = z.infer<typeof postStatusSchema>;
 export type CreatePostInput = z.infer<typeof createPostInputSchema>;
 export type UpdatePostInput = z.infer<typeof updatePostInputSchema>;
 export type DeletePostInput = z.infer<typeof deletePostInputSchema>;
 export type AuthorPostsQueryInput = z.infer<typeof authorPostsQueryInputSchema>;
 export type PostResponse = z.infer<typeof postResponseSchema>;
+export type OwnedPostResponse = z.infer<typeof ownedPostResponseSchema>;
 export type PostsListResponse = z.infer<typeof postsListResponseSchema>;
+export type AuthorPostsListResponse = z.infer<typeof authorPostsListResponseSchema>;

@@ -1,6 +1,7 @@
 import {
   postIdSchema,
   updatePostInputSchema,
+  type OwnedPostResponse,
   type PostResponse,
   type PostStatus,
   type UpdatePostInput,
@@ -27,8 +28,10 @@ const EDIT_OPEN_MODAL_PREFIX = "edit-post-open-modal:";
 const EDIT_STATUS_PREFIX = "edit-post-status:";
 const EDIT_DELETE_ASK_PREFIX = "edit-post-delete-ask:";
 const EDIT_DELETE_CONFIRM_PREFIX = "edit-post-delete-confirm:";
-const EDIT_MODAL_FULL_PREFIX = "edit-post-modal:full:";
+const EDIT_MODAL_FULL_PREFIX = "edit-post-modal:f:";
 const EDIT_MODAL_PARTIAL_PREFIX = "edit-post-modal:partial:";
+const BASELINE_HEX_PATTERN = /^[0-9a-f]{40}$/;
+const textEncoder = new TextEncoder();
 
 const DISCORD_SELECT_MAX_OPTIONS = 25;
 const DISCORD_SELECT_LABEL_MAX_LENGTH = 100;
@@ -51,10 +54,57 @@ export type ParsedEditComponentAction =
   | { kind: "ask_delete"; postId: string }
   | { kind: "confirm_delete"; postId: string };
 
+export interface EditModalBaseline {
+  title: string;
+  url: string;
+  comment: string;
+  status: string;
+  tags: string;
+}
+
 export interface ParsedEditModalCustomId {
   mode: EditModalMode;
   postId: string;
+  baseline?: EditModalBaseline;
 }
+
+const hashFieldValue = (value: string): string => {
+  const bytes = textEncoder.encode(value);
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i += 1) {
+    hash ^= bytes[i]!;
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+};
+
+const canonicalManualTagsKey = (tags: readonly string[]): string => {
+  const unique = Array.from(new Set(tags.map((tag) => tag.trim()).filter((tag) => tag.length > 0)));
+  unique.sort((a, b) => a.localeCompare(b));
+  return unique.join("\u0000");
+};
+
+export const computeEditModalBaseline = (post: OwnedPostResponse): EditModalBaseline => ({
+  title: hashFieldValue(post.title.trim()),
+  url: hashFieldValue(post.url.trim()),
+  comment: hashFieldValue(post.comment.trim()),
+  status: hashFieldValue(post.status),
+  tags: hashFieldValue(canonicalManualTagsKey(post.manualTags)),
+});
+
+const serializeBaseline = (baseline: EditModalBaseline): string =>
+  `${baseline.title}${baseline.url}${baseline.comment}${baseline.status}${baseline.tags}`;
+
+const deserializeBaseline = (raw: string): EditModalBaseline | null => {
+  if (!BASELINE_HEX_PATTERN.test(raw)) return null;
+  return {
+    title: raw.slice(0, 8),
+    url: raw.slice(8, 16),
+    comment: raw.slice(16, 24),
+    status: raw.slice(24, 32),
+    tags: raw.slice(32, 40),
+  };
+};
 
 const parseValidatedPostId = (rawId: string): string | null => {
   const parsed = postIdSchema.safeParse(rawId);
@@ -73,8 +123,16 @@ export const buildEditDeleteAskCustomId = (postId: string): string =>
 export const buildEditDeleteConfirmCustomId = (postId: string): string =>
   `${EDIT_DELETE_CONFIRM_PREFIX}${postId}`;
 
-export const buildEditModalCustomId = (mode: EditModalMode, postId: string): string =>
-  `${mode === "full" ? EDIT_MODAL_FULL_PREFIX : EDIT_MODAL_PARTIAL_PREFIX}${postId}`;
+export const buildEditModalCustomId = (
+  mode: EditModalMode,
+  postId: string,
+  baseline?: EditModalBaseline,
+): string => {
+  if (mode === "full" && baseline) {
+    return `${EDIT_MODAL_FULL_PREFIX}${postId}:${serializeBaseline(baseline)}`;
+  }
+  return `${EDIT_MODAL_PARTIAL_PREFIX}${postId}`;
+};
 
 export const parseEditComponentCustomId = (customId: string): ParsedEditComponentAction | null => {
   if (customId === EDIT_SELECT_POST_CUSTOM_ID) {
@@ -112,8 +170,12 @@ export const parseEditComponentCustomId = (customId: string): ParsedEditComponen
 
 export const parseEditModalCustomId = (customId: string): ParsedEditModalCustomId | null => {
   if (customId.startsWith(EDIT_MODAL_FULL_PREFIX)) {
-    const postId = parseValidatedPostId(customId.slice(EDIT_MODAL_FULL_PREFIX.length));
-    return postId ? { mode: "full", postId } : null;
+    const rest = customId.slice(EDIT_MODAL_FULL_PREFIX.length);
+    const sep = rest.indexOf(":");
+    if (sep <= 0) return null;
+    const postId = parseValidatedPostId(rest.slice(0, sep));
+    const baseline = deserializeBaseline(rest.slice(sep + 1));
+    return postId && baseline ? { mode: "full", postId, baseline } : null;
   }
   if (customId.startsWith(EDIT_MODAL_PARTIAL_PREFIX)) {
     const postId = parseValidatedPostId(customId.slice(EDIT_MODAL_PARTIAL_PREFIX.length));
@@ -125,7 +187,10 @@ export const parseEditModalCustomId = (customId: string): ParsedEditModalCustomI
 const statusLabel = (status: PostStatus): string =>
   status === "published" ? "公開済み" : "開発中";
 
-export const buildAuthorPostSelectPayload = (posts: readonly PostResponse[]) => {
+export const buildAuthorPostSelectPayload = (
+  posts: readonly PostResponse[],
+  hasMore: boolean = false,
+) => {
   if (posts.length === 0) {
     return {
       content:
@@ -145,7 +210,7 @@ export const buildAuthorPostSelectPayload = (posts: readonly PostResponse[]) => 
   }));
 
   const lines = ["編集または削除したい自分の作品を選択してください。"];
-  if (posts.length > DISCORD_SELECT_MAX_OPTIONS) {
+  if (hasMore || posts.length > DISCORD_SELECT_MAX_OPTIONS) {
     lines.push(`※ 直近 ${DISCORD_SELECT_MAX_OPTIONS} 件の作品を表示しています。`);
   }
 
@@ -251,14 +316,16 @@ export const buildDeleteConfirmationPayload = (post: PostResponse) => ({
 
 /**
  * 作品編集モーダルを構築する。
- * existingPost が取得できた場合は現在値をプリフィル（full モード）し、
+ * existingPost が取得できた場合は現在値（手動タグのみ）をプリフィルし、
+ * 初期値のフィンガープリントを custom_id に埋め込んで送信時に変更項目のみ PATCH する（full モード）。
  * 3 秒制限保護のため取得を打ち切った場合は変更したい項目のみ入力する partial モードへフォールバックする。
  */
-export const buildEditPostModalData = (postId: string, existingPost?: PostResponse) => {
+export const buildEditPostModalData = (postId: string, existingPost?: OwnedPostResponse) => {
   const mode: EditModalMode = existingPost ? "full" : "partial";
+  const baseline = existingPost ? computeEditModalBaseline(existingPost) : undefined;
 
   return {
-    custom_id: buildEditModalCustomId(mode, postId),
+    custom_id: buildEditModalCustomId(mode, postId, baseline),
     title: "作品を編集",
     components: [
       {
@@ -334,8 +401,8 @@ export const buildEditPostModalData = (postId: string, existingPost?: PostRespon
           style: TEXT_INPUT_STYLE.SHORT,
           required: false,
           placeholder: "例: TypeScript, Hono, Next.js",
-          ...(existingPost && existingPost.tags.length > 0
-            ? { value: existingPost.tags.join(", ") }
+          ...(existingPost && existingPost.manualTags.length > 0
+            ? { value: existingPost.manualTags.join(", ") }
             : {}),
         },
       },
@@ -360,6 +427,7 @@ const parseTagList = (rawTags: string): string[] =>
 export const parseEditModalInput = (
   fields: RawRegisterModalFields,
   mode: EditModalMode,
+  baseline?: EditModalBaseline,
 ): ParseEditModalResult => {
   const normalizedStatus = fields.status.trim().toLowerCase();
   const statusValue = normalizedStatus.length > 0 ? normalizedStatus : undefined;
@@ -368,13 +436,22 @@ export const parseEditModalInput = (
     authorDiscordId: fields.authorDiscordId,
   };
 
-  if (mode === "full") {
-    candidate.title = fields.title;
-    candidate.url = fields.url;
-    candidate.comment = fields.comment;
-    candidate.tags = parseTagList(fields.tags);
-    if (statusValue !== undefined) {
+  if (mode === "full" && baseline) {
+    if (hashFieldValue(fields.title.trim()) !== baseline.title) {
+      candidate.title = fields.title;
+    }
+    if (hashFieldValue(fields.url.trim()) !== baseline.url) {
+      candidate.url = fields.url;
+    }
+    if (hashFieldValue(fields.comment.trim()) !== baseline.comment) {
+      candidate.comment = fields.comment;
+    }
+    if (statusValue !== undefined && hashFieldValue(statusValue) !== baseline.status) {
       candidate.status = statusValue;
+    }
+    const parsedTags = parseTagList(fields.tags);
+    if (hashFieldValue(canonicalManualTagsKey(parsedTags)) !== baseline.tags) {
+      candidate.tags = parsedTags;
     }
   } else {
     if (fields.title.trim().length > 0) candidate.title = fields.title;

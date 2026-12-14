@@ -307,16 +307,17 @@ describe("createBackendClient", () => {
   });
 
   it("listAuthorPosts / getOwnedPost / updatePost / deletePost が適切なメソッド・URL・エラー分類で動作する", async () => {
+    const ownedSampleResponse = { ...sampleResponse, manualTags: ["TypeScript"] };
     const fetchFn = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ posts: [sampleResponse] }), {
+        new Response(JSON.stringify({ posts: [sampleResponse], hasMore: false }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         }),
       )
       .mockResolvedValueOnce(
-        new Response(JSON.stringify(sampleResponse), {
+        new Response(JSON.stringify(ownedSampleResponse), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         }),
@@ -337,14 +338,14 @@ describe("createBackendClient", () => {
 
     await expect(
       client.listAuthorPosts({ authorDiscordId: sampleInput.authorDiscordId }),
-    ).resolves.toEqual({ posts: [sampleResponse] });
+    ).resolves.toEqual({ posts: [sampleResponse], hasMore: false });
     expect(fetchFn.mock.calls[0]?.[0]).toBe("https://example.com/gallery/api/internal/posts/mine");
 
     await expect(
       client.getOwnedPost(sampleResponse.id.toUpperCase(), {
         authorDiscordId: sampleInput.authorDiscordId,
       }),
-    ).resolves.toEqual(sampleResponse);
+    ).resolves.toEqual(ownedSampleResponse);
     expect(fetchFn.mock.calls[1]?.[0]).toBe(
       `https://example.com/gallery/api/internal/posts/${sampleResponse.id}/owned`,
     );

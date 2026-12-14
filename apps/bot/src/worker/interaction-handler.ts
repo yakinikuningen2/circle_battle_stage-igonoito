@@ -1,6 +1,7 @@
 import {
   postIdSchema,
   type CreatePostInput,
+  type OwnedPostResponse,
   type PostResponse,
   type UpdatePostInput,
 } from "@logeek/shared";
@@ -374,7 +375,7 @@ const processListAuthorPostsAsync = async (params: {
       discordRest,
       interaction.application_id,
       interaction.token,
-      buildAuthorPostSelectPayload(result.posts),
+      buildAuthorPostSelectPayload(result.posts, result.hasMore),
       startedAtMs,
     );
   } catch (error: unknown) {
@@ -830,7 +831,7 @@ export const createBotApp = (
       if (action.kind === "open_modal") {
         // MODAL 応答は defer 不可のため短いタイムアウトで所有確認＋現在値取得を行い、
         // 403/404 等の明確な拒否は即返し、通信遅延時のみ部分更新モーダルへフォールバックして 3 秒制限を守る。
-        let existingPost: PostResponse | undefined;
+        let existingPost: OwnedPostResponse | undefined;
         try {
           existingPost = await backendClient.getOwnedPost(
             action.postId,
@@ -961,7 +962,11 @@ export const createBotApp = (
       if (editModalTarget) {
         const userId = interaction.member?.user?.id ?? interaction.user?.id ?? "";
         const rawFields = extractEditModalFields(interaction.data.components, userId);
-        const parsedInput = parseEditModalInput(rawFields, editModalTarget.mode);
+        const parsedInput = parseEditModalInput(
+          rawFields,
+          editModalTarget.mode,
+          editModalTarget.baseline,
+        );
 
         if (!parsedInput.success) {
           return c.json(buildEphemeralMessageResponse(parsedInput.errorMessage), 200);

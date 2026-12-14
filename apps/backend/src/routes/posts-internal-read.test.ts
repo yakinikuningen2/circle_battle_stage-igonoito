@@ -1,6 +1,8 @@
+import { drizzle } from "drizzle-orm/node-postgres";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../app";
 import {
+  buildAuthorPostsQuery,
   createPostReadService,
   type JoinedOwnedPostTagRow,
   type JoinedPostTagRow,
@@ -25,6 +27,7 @@ const ownedRows: JoinedOwnedPostTagRow[] = [
     createdAt: TIMESTAMP,
     updatedAt: TIMESTAMP,
     tagName: "Hono",
+    tagSource: "auto",
   },
   {
     id: POST_ID_A,
@@ -37,6 +40,7 @@ const ownedRows: JoinedOwnedPostTagRow[] = [
     createdAt: TIMESTAMP,
     updatedAt: TIMESTAMP,
     tagName: "TypeScript",
+    tagSource: "manual",
   },
   {
     id: POST_ID_B,
@@ -49,11 +53,12 @@ const ownedRows: JoinedOwnedPostTagRow[] = [
     createdAt: TIMESTAMP,
     updatedAt: TIMESTAMP,
     tagName: null,
+    tagSource: null,
   },
 ];
 
 const stripAuthor = (row: JoinedOwnedPostTagRow): JoinedPostTagRow => {
-  const { authorDiscordId: _ignored, ...publicRow } = row;
+  const { authorDiscordId: _ignored, tagSource: _ignoredSource, ...publicRow } = row;
   return publicRow;
 };
 
@@ -136,10 +141,43 @@ describe("認証付き内部 API (/api/internal/posts/*)", () => {
       body: JSON.stringify({ authorDiscordId: "999999999999999999" }),
     });
     expect(emptyRes.status).toBe(200);
-    await expect(emptyRes.json()).resolves.toEqual({ posts: [] });
+    await expect(emptyRes.json()).resolves.toEqual({ posts: [], hasMore: false });
   });
 
-  it("POST /api/internal/posts/:id/owned は所有者を再検証し、他人の作品や存在しない作品を拒否する", async () => {
+  it("buildAuthorPostsQuery は LEFT JOIN 前のサブクエリで作品単位の LIMIT (limit+1) を適用し、hasMore を正しく判定する", async () => {
+    const db = drizzle.mock();
+    const { sql, params } = buildAuthorPostsQuery(db, AUTHOR_A, 25).toSQL();
+    // posts サブクエリ内に limit が含まれ、その外側から post_tags を LEFT JOIN する構造を検証
+    expect(sql).toMatch(
+      /from \(select .* from "posts" where .* order by .* limit \$2\) "author_posts" left join "post_tags"/i,
+    );
+    expect(params).toEqual([AUTHOR_A, 26]);
+
+    // 26件返却時は 25件 + hasMore: true に収める
+    const manyRows: JoinedPostTagRow[] = Array.from({ length: 26 }, (_, i) => ({
+      id: `550e8400-e29b-41d4-a716-${String(i + 1).padStart(12, "0")}`,
+      title: `作品 ${i + 1}`,
+      url: `https://example.com/posts/${i + 1}`,
+      comment: "",
+      status: "wip",
+      ogpImageUrl: null,
+      createdAt: TIMESTAMP,
+      updatedAt: TIMESTAMP,
+      tagName: "TypeScript",
+    }));
+    const service = createPostReadService({
+      findLatestPostRows: async () => [],
+      findAuthorPostRows: async (_authorId, limit) => {
+        expect(limit).toBe(25);
+        return manyRows;
+      },
+    });
+    const list = await service.listPostsByAuthor(AUTHOR_A);
+    expect(list.posts).toHaveLength(25);
+    expect(list.hasMore).toBe(true);
+  });
+
+  it("POST /api/internal/posts/:id/owned は所有者を再検証し、manualTags に手動タグのみを返し他人の作品を拒否する", async () => {
     const app = createTestApp();
 
     const ownRes = await app.request(`/api/internal/posts/${POST_ID_A.toUpperCase()}/owned`, {
@@ -153,6 +191,8 @@ describe("認証付き内部 API (/api/internal/posts/*)", () => {
     expect(ownRes.status).toBe(200);
     const ownBody = (await ownRes.json()) as Record<string, unknown>;
     expect(ownBody.id).toBe(POST_ID_A);
+    expect(ownBody.tags).toEqual(["Hono", "TypeScript"]);
+    expect(ownBody.manualTags).toEqual(["TypeScript"]);
     expect("authorDiscordId" in ownBody).toBe(false);
 
     // 他人の作品IDを指定した場合は 403
