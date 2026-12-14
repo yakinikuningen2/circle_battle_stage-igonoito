@@ -1,9 +1,11 @@
 import {
   authorPostsListResponseSchema,
   ownedPostResponseSchema,
+  postResponseSchema,
   postsListResponseSchema,
   type AuthorPostsListResponse,
   type OwnedPostResponse,
+  type PostResponse,
   type PostStatus,
   type PostsListResponse,
 } from "@logeek/shared";
@@ -33,12 +35,14 @@ export interface JoinedOwnedPostTagRow extends JoinedPostTagRow {
 }
 
 export interface PostReadRepository {
+  findPublicPostRowsById?: (postId: string) => Promise<JoinedPostTagRow[]>;
   findLatestPostRows: () => Promise<JoinedPostTagRow[]>;
   findAuthorPostRows?: (authorDiscordId: string, limit?: number) => Promise<JoinedPostTagRow[]>;
   findPostRowsById?: (postId: string) => Promise<JoinedOwnedPostTagRow[]>;
 }
 
 export interface PostReadService {
+  getPublicPostById?: (postId: string) => Promise<PostResponse>;
   listPosts: () => Promise<PostsListResponse>;
   listPostsByAuthor?: (authorDiscordId: string, limit?: number) => Promise<AuthorPostsListResponse>;
   getOwnedPostById?: (postId: string, authorDiscordId: string) => Promise<OwnedPostResponse>;
@@ -143,6 +147,8 @@ export const buildPostByIdWithAuthorQuery = (db: Database, postId: string) => {
 export const createDrizzlePostReadRepository = (
   getDatabase: () => Database = getDb,
 ): Required<PostReadRepository> => ({
+  findPublicPostRowsById: async (postId) =>
+    buildLatestPostsQuery(getDatabase()).where(eq(posts.id, postId)),
   findLatestPostRows: async () => {
     const db = getDatabase();
     return buildLatestPostsQuery(db);
@@ -199,7 +205,21 @@ const groupJoinedPostRows = (rows: JoinedPostTagRow[]): GroupedPostAccumulator[]
 
 export const createPostReadService = (
   repository: PostReadRepository = createDrizzlePostReadRepository(),
-): PostReadService & AuthorPostReadService => ({
+): Required<PostReadService> => ({
+  getPublicPostById: async (postId) => {
+    if (!repository.findPublicPostRowsById) {
+      throw new Error("公開作品取得リポジトリが構成されていません");
+    }
+    const rows = await repository.findPublicPostRowsById(postId);
+    if (rows.length === 0) {
+      throw new AppError({
+        statusCode: 404,
+        code: "NOT_FOUND",
+        message: "指定された作品が見つかりません",
+      });
+    }
+    return postResponseSchema.parse(groupJoinedPostRows(rows)[0]);
+  },
   listPosts: async () => {
     const joinedRows = await repository.findLatestPostRows();
     if (joinedRows.length === 0) {
