@@ -187,6 +187,7 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
               extractMetadata: deps.extractMetadata,
               expectedTagVersion: tagVersion,
               allowClearAutoTags: !urlChanged && committed.tags.length > 0,
+              allowClearOgp: !urlChanged && committed.ogpImageUrl !== null,
             })
           : committed;
     }

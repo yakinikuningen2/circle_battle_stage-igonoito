@@ -18,6 +18,17 @@ const USER_MANAGED_SUBDOMAIN_SUFFIXES = [
 
 const BLOCKED_HOSTNAMES = new Set(["localhost", "localhost.localdomain", "ip6-localhost"]);
 
+const DOCUMENTATION_OR_TEST_HOSTS = new Set(["example.com", "example.org", "example.net"]);
+
+const DOCUMENTATION_OR_TEST_SUFFIXES = [
+  ".example.com",
+  ".example.org",
+  ".example.net",
+  ".example",
+  ".test",
+  ".invalid",
+] as const;
+
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 
 export class SsrfGuardError extends Error {
@@ -30,12 +41,15 @@ export class SsrfGuardError extends Error {
 export interface ValidateSafeUrlOptions {
   allowedHosts?: readonly string[];
   allowedProtocols?: readonly ("http:" | "https:")[];
+  skipAllowlistCheck?: boolean;
+  allowUserManagedSubdomains?: boolean;
 }
 
 export interface SafeFetchOptions {
   allowedHosts?: readonly string[];
   allowedProtocols?: readonly ("http:" | "https:")[];
   allowedContentTypes?: readonly string[];
+  truncateOnMaxBytes?: boolean;
   timeoutMs?: number;
   maxBytes?: number;
   maxRedirects?: number;
@@ -47,7 +61,9 @@ export interface SafeFetchResult {
   status: number;
   url: string;
   contentType: string | null;
+  headers: Record<string, string>;
   bodyText: string;
+  truncated: boolean;
 }
 
 const ipv4ToUint32 = (octets: readonly number[]): number =>
@@ -178,6 +194,13 @@ const isUserManagedSubdomain = (host: string): boolean => {
   );
 };
 
+const isDocumentationOrTestHost = (host: string): boolean => {
+  return (
+    DOCUMENTATION_OR_TEST_HOSTS.has(host) ||
+    DOCUMENTATION_OR_TEST_SUFFIXES.some((suffix) => host.endsWith(suffix))
+  );
+};
+
 const normalizeHostname = (hostname: string): string => {
   return hostname.replace(/\.+$/, "").toLowerCase();
 };
@@ -236,19 +259,25 @@ export const validateSafeExternalUrl = (
     throw new SsrfGuardError("内部ネットワーク向けホスト名は許可されていません");
   }
 
+  if (isDocumentationOrTestHost(host)) {
+    throw new SsrfGuardError("テスト・ドキュメント予約ドメインへのアクセスは許可されていません");
+  }
+
   if (isBlockedIpv4(host) || isBlockedIpv6(host) || isNumericOrLiteralIpHostname(host)) {
     throw new SsrfGuardError("IP リテラルアドレスへのアクセスは許可されていません");
   }
 
-  if (isUserManagedSubdomain(host)) {
+  if (!options.allowUserManagedSubdomains && isUserManagedSubdomain(host)) {
     throw new SsrfGuardError("ユーザー管理サブドメインは許可されていません");
   }
 
-  const allowedHosts = (options.allowedHosts ?? ALLOWED_METADATA_API_HOSTS).map((item) =>
-    normalizeHostname(item),
-  );
-  if (!allowedHosts.includes(host)) {
-    throw new SsrfGuardError("許可リスト外のホストへのアクセスは許可されていません");
+  if (!options.skipAllowlistCheck) {
+    const allowedHosts = (options.allowedHosts ?? ALLOWED_METADATA_API_HOSTS).map((item) =>
+      normalizeHostname(item),
+    );
+    if (!allowedHosts.includes(host)) {
+      throw new SsrfGuardError("許可リスト外のホストへのアクセスは許可されていません");
+    }
   }
 
   return parsed;
@@ -272,9 +301,10 @@ const readBodyWithByteLimit = async (
   response: Response,
   maxBytes: number,
   abortController: AbortController,
-): Promise<string> => {
+  truncateOnMaxBytes: boolean,
+): Promise<{ bodyText: string; truncated: boolean }> => {
   const contentLengthHeader = response.headers.get("content-length");
-  if (contentLengthHeader !== null) {
+  if (!truncateOnMaxBytes && contentLengthHeader !== null) {
     const parsedLength = Number(contentLengthHeader);
     if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
       abortController.abort();
@@ -283,12 +313,13 @@ const readBodyWithByteLimit = async (
   }
 
   if (!response.body) {
-    return "";
+    return { bodyText: "", truncated: false };
   }
 
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let totalBytes = 0;
+  let truncated = false;
 
   try {
     while (true) {
@@ -299,12 +330,23 @@ const readBodyWithByteLimit = async (
       if (!value) {
         continue;
       }
-      totalBytes += value.byteLength;
-      if (totalBytes > maxBytes) {
+      if (truncateOnMaxBytes) {
+        const remaining = maxBytes - totalBytes;
+        if (value.byteLength >= remaining) {
+          if (remaining > 0) {
+            chunks.push(value.subarray(0, remaining));
+            totalBytes += remaining;
+          }
+          truncated = true;
+          await reader.cancel().catch(() => {});
+          break;
+        }
+      } else if (totalBytes + value.byteLength > maxBytes) {
         await reader.cancel().catch(() => {});
         abortController.abort();
         throw new SsrfGuardError("レスポンス読み取りサイズが上限を超えています");
       }
+      totalBytes += value.byteLength;
       chunks.push(value);
     }
   } finally {
@@ -318,7 +360,18 @@ const readBodyWithByteLimit = async (
     offset += chunk.byteLength;
   }
 
-  return new TextDecoder().decode(merged);
+  return {
+    bodyText: new TextDecoder().decode(merged),
+    truncated,
+  };
+};
+
+const normalizeResponseHeaders = (headers: Headers): Record<string, string> => {
+  const normalized: Record<string, string> = {};
+  headers.forEach((value, key) => {
+    normalized[key.toLowerCase()] = value;
+  });
+  return normalized;
 };
 
 /**
@@ -335,8 +388,14 @@ export const safeFetchExternalResource = async (
   const fetchFn = options.fetchFn ?? fetch;
   const allowedHosts = options.allowedHosts ?? ALLOWED_METADATA_API_HOSTS;
   const allowedProtocols = options.allowedProtocols;
+  const truncateOnMaxBytes = options.truncateOnMaxBytes ?? false;
 
-  const initialParsed = validateSafeExternalUrl(initialUrl, { allowedHosts, allowedProtocols });
+  const urlValidationOptions: ValidateSafeUrlOptions = {
+    allowedHosts,
+    allowedProtocols,
+  };
+
+  const initialParsed = validateSafeExternalUrl(initialUrl, urlValidationOptions);
   let currentUrl = initialParsed.toString();
 
   const abortController = new AbortController();
@@ -344,7 +403,7 @@ export const safeFetchExternalResource = async (
 
   try {
     for (let redirectCount = 0; redirectCount <= maxRedirects; redirectCount += 1) {
-      const currentParsed = validateSafeExternalUrl(currentUrl, { allowedHosts, allowedProtocols });
+      const currentParsed = validateSafeExternalUrl(currentUrl, urlValidationOptions);
       const headers = new Headers(options.headers);
       // 初期オリジン（スキーム＋ホスト＋ポート）以外や非 HTTPS へ Authorization 等の認証ヘッダを転送しない
       if (currentParsed.origin !== initialParsed.origin || currentParsed.protocol !== "https:") {
@@ -368,7 +427,7 @@ export const safeFetchExternalResource = async (
           throw new SsrfGuardError("リダイレクト先に Location ヘッダがありません");
         }
         const nextUrl = new URL(location, currentParsed).toString();
-        validateSafeExternalUrl(nextUrl, { allowedHosts, allowedProtocols });
+        validateSafeExternalUrl(nextUrl, urlValidationOptions);
         currentUrl = nextUrl;
         continue;
       }
@@ -383,12 +442,19 @@ export const safeFetchExternalResource = async (
         throw new SsrfGuardError("許可されていない Content-Type です");
       }
 
-      const bodyText = await readBodyWithByteLimit(response, maxBytes, abortController);
+      const { bodyText, truncated } = await readBodyWithByteLimit(
+        response,
+        maxBytes,
+        abortController,
+        truncateOnMaxBytes,
+      );
       return {
         status: response.status,
         url: currentParsed.toString(),
         contentType,
+        headers: normalizeResponseHeaders(response.headers),
         bodyText,
+        truncated,
       };
     }
 
