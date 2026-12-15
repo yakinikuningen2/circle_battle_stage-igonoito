@@ -354,20 +354,35 @@ input[type="search"]::-webkit-search-cancel-button {
   min-width: 0;
 }
 
+.work-excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
 .card-side,
+.work-card button,
 .work-card button > div,
 .byline,
 .credit,
 .project-destination {
   min-width: 0;
+  max-width: 100%;
 }
 
 .work-card h2,
 .work-card p,
 .node-info,
 .tag-chip,
-.detail-desc {
+.detail-desc,
+.detail-panel h3,
+.detail-address,
+.detail-title h1 {
+  min-width: 0;
+  max-width: 100%;
   overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .work-card p,
@@ -491,6 +506,9 @@ input[type="search"]::-webkit-search-cancel-button {
 }
 
 .card-bottom-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
   color: #9fb6d8;
   transition: color 0.15s;
 }
@@ -609,20 +627,30 @@ input[type="search"]::-webkit-search-cancel-button {
   position: relative;
   height: 100%;
   width: 100%;
-  max-width: 32rem;
+  max-width: min(32rem, 100%);
+  min-width: 0;
   background: #0e192d;
   border-left: 1px solid #1e3354;
-  padding: max(24px, env(safe-area-inset-top)) 24px max(24px, env(safe-area-inset-bottom));
+  padding: max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
   gap: 16px;
   overflow-y: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
   box-shadow: -15px 0 60px rgba(3, 6, 18, 0.45);
 }
 
+@media (min-width: 640px) {
+  .detail-panel {
+    padding-inline: 24px;
+  }
+}
+
 .detail-panel > * {
   flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .detail-head {
@@ -721,6 +749,8 @@ input[type="search"]::-webkit-search-cancel-button {
   text-decoration: none;
   gap: 12px;
   background: #102942;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .project-link:hover {

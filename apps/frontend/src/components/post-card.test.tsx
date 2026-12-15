@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { PostResponse } from "@logeek/shared";
+import { FallbackArtwork } from "./fallback-art";
 import { PostCard } from "./post-card";
 
 const post: PostResponse = {
@@ -116,5 +117,15 @@ describe("PostCard", () => {
     expect(html).not.toContain("<img");
     expect(html).toContain("&lt;script&gt;");
     expect(html).toContain("&lt;img src=x&gt;");
+    expect(html).toContain("work-excerpt");
+  });
+
+  it("renders non-negative SVG dimensions across diverse FallbackArtwork seeds", () => {
+    for (let i = 0; i < 32; i++) {
+      const svg = renderToStaticMarkup(
+        <FallbackArtwork seed={`00000000-0000-4000-8000-${String(i).padStart(12, "0")}`} />,
+      );
+      expect(svg).not.toMatch(/\b(?:height|width)="-/);
+    }
   });
 });

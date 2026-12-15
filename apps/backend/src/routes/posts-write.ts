@@ -151,6 +151,7 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
         tagVersion,
         authorGithubUsername,
         publicAuthor,
+        authorLookupFailed,
       } = await runWithDb((db) => commitPostCreationPhase1(input, db, { idempotencyKey }));
       if (committed.replayed) {
         result = committed;
@@ -158,8 +159,10 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
         const enrichedPost = await enrichPostMetadataBestEffort(committed.post, runWithDb, {
           extractMetadata: deps.extractMetadata,
           expectedTagVersion: tagVersion,
+          authorDiscordId: input.authorDiscordId,
           authorGithubUsername,
           publicAuthor,
+          authorLookupFailed,
           githubToken,
         });
         // Idempotency-Key 指定時は #47 の応答同一性を保つため確定済みレスポンスをそのまま返す
@@ -198,6 +201,8 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
         tagVersion,
         urlChanged,
         authorGithubUsername,
+        publicAuthor,
+        authorLookupFailed,
       } = await runWithDb((db) => commitPostUpdatePhase1(id, input, db));
       updated =
         input.url !== undefined
@@ -206,7 +211,10 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
               expectedTagVersion: tagVersion,
               allowClearAutoTags: !urlChanged && committed.tags.length > 0,
               allowClearOgp: !urlChanged && committed.ogpImageUrl !== null,
+              authorDiscordId: input.authorDiscordId,
               authorGithubUsername,
+              publicAuthor,
+              authorLookupFailed,
               githubToken,
             })
           : committed;

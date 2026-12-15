@@ -1635,4 +1635,96 @@ describe("メタデータ抽出の接続分離・冪等性スキップ・403/404
       githubToken: "ghp_route_token_value",
     });
   });
+
+  it("メタデータ解析中に /profile で X 連携を解除した場合、WebSocket へ古い X リンクを配信しない", async () => {
+    const fake = createFakeDb();
+    let currentAuthor: {
+      displayName: string;
+      githubUsername: string | null;
+      xUsername: string | null;
+    } | null = {
+      displayName: "Kento",
+      githubUsername: "kento-dev",
+      xUsername: "old_x_handle",
+    };
+
+    const dbWithDirectSelect = {
+      transaction: fake.db.transaction,
+      select: () => ({
+        from: () => ({
+          where: async () => (currentAuthor ? [currentAuthor] : []),
+        }),
+      }),
+    } as unknown as Database;
+
+    let releaseExtract!: () => void;
+    const extractMetadata = vi.fn().mockImplementation(
+      () =>
+        new Promise<{
+          tags: string[];
+          ogpImageUrl: null;
+          preserveExistingAutoTags: boolean;
+          preserveExistingOgp: boolean;
+        }>((resolve) => {
+          releaseExtract = () =>
+            resolve({
+              tags: ["TypeScript"],
+              ogpImageUrl: null,
+              preserveExistingAutoTags: false,
+              preserveExistingOgp: true,
+            });
+        }),
+    );
+
+    const emittedEvents: PostDiffEvent[] = [];
+    const testApp = createTestApp({
+      internalApiSecret: TEST_SECRET,
+      resolveDbRunner: () => async (operation) => operation(dbWithDirectSelect),
+      extractMetadata,
+      notifyPostEvent: (event) => {
+        emittedEvents.push(event);
+      },
+    });
+
+    const responsePromise = testApp.request("/api/posts", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        title: "解析中プロフィール変更作品",
+        url: "https://example.com/profile-race",
+        comment: "",
+        status: "published",
+        tags: [],
+        authorDiscordId: OWNER_ID,
+      }),
+    });
+
+    await vi.waitFor(() => {
+      expect(typeof releaseExtract).toBe("function");
+    });
+
+    // 解析中に /profile で X 連携が解除される
+    currentAuthor = {
+      displayName: "Kento",
+      githubUsername: "kento-dev",
+      xUsername: null,
+    };
+    releaseExtract();
+
+    const res = await responsePromise;
+    expect(res.status).toBe(201);
+    expect(emittedEvents).toHaveLength(1);
+    const createdEvent = emittedEvents[0];
+    expect(createdEvent?.type).toBe("post.created");
+    if (createdEvent?.type === "post.created") {
+      expect(createdEvent.post.author).toEqual({
+        displayName: "Kento",
+        githubUrl: "https://github.com/kento-dev",
+        xUrl: null,
+      });
+    }
+  });
 });

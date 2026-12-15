@@ -110,7 +110,7 @@ export function PostCard({
             </h2>
             <StatusBadge status={post.status} />
           </div>
-          <p className="text-[13px] text-starlight-muted leading-snug">
+          <p className="work-excerpt text-[13px] text-starlight-muted leading-snug">
             {post.comment || "この作品の紹介文はまだありません。"}
           </p>
         </button>
@@ -146,7 +146,7 @@ export function PostCard({
             </h2>
             <StatusBadge status={post.status} />
           </div>
-          <p className="text-[13px] text-starlight-muted leading-snug">
+          <p className="work-excerpt text-[13px] text-starlight-muted leading-snug">
             {post.comment || "この作品の紹介文はまだありません。"}
           </p>
         </div>

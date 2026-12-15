@@ -64,7 +64,11 @@ function getQuickFilterTags(posts: PostResponse[]): string[] {
 }
 
 export function PostGrid({ posts }: { posts: PostResponse[] }) {
-  const [selectedPost, setSelectedPost] = useState<PostResponse | null>(null);
+  const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
+  const selectedPost = useMemo(
+    () => (selectedPostId ? (posts.find((post) => post.id === selectedPostId) ?? null) : null),
+    [posts, selectedPostId],
+  );
   return (
     <>
       <div className="relative py-2 flex flex-col gap-8 md:gap-5">
@@ -95,12 +99,12 @@ export function PostGrid({ posts }: { posts: PostResponse[] }) {
             post={post}
             index={index}
             showDetail
-            onOpen={() => setSelectedPost(post)}
+            onOpen={() => setSelectedPostId(post.id)}
           />
         ))}
       </div>
       {selectedPost && (
-        <PostDetailModal post={selectedPost} onClose={() => setSelectedPost(null)} />
+        <PostDetailModal post={selectedPost} onClose={() => setSelectedPostId(null)} />
       )}
     </>
   );

@@ -82,7 +82,10 @@ export function FallbackArtwork({ seed, accent = "cyan" }: FallbackArtworkProps)
       {variant === 1 && (
         <g>
           {Array.from({ length: 18 }, (_, i) => {
-            const barH = 38 + ((h >> (i % 12)) % 150) + Math.round(40 * Math.sin(i * 0.6));
+            const barH = Math.max(
+              16,
+              44 + ((h >> (i % 12)) % 140) + Math.round(40 * Math.sin(i * 0.6)),
+            );
             return (
               <rect
                 key={i}
