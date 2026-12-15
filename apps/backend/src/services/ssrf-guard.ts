@@ -356,6 +356,16 @@ const readBodyWithByteLimit = async (
     reader.releaseLock();
   }
 
+  if (chunks.length === 0) {
+    return { bodyText: "", truncated };
+  }
+  if (chunks.length === 1) {
+    return {
+      bodyText: new TextDecoder().decode(chunks[0]),
+      truncated,
+    };
+  }
+
   const merged = new Uint8Array(totalBytes);
   let offset = 0;
   for (const chunk of chunks) {
