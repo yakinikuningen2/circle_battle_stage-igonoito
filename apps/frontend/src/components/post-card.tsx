@@ -217,18 +217,13 @@ export function PostCard({
         <time dateTime={post.createdAt} className="font-mono text-[11px] text-starlight-muted">
           投稿日 {date}
         </time>
-        <div className="flex items-center gap-3">
-          {safeUrl.success && (
+        {safeUrl.success && (
+          <div className="flex items-center gap-3">
             <a href={safeUrl.data} target="_blank" rel="noopener noreferrer">
               作品を見る ↗<span className="sr-only">（外部サイト・新しいタブで開く）</span>
             </a>
-          )}
-          {showDetail && (
-            <Link href={`/posts/${post.id}`} prefetch={false}>
-              詳細を見る →
-            </Link>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     </div>
   );

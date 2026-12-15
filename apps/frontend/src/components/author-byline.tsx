@@ -26,23 +26,13 @@ export function XIcon({ size = 14 }: { size?: number }) {
   );
 }
 
-export function AuthorByline({
-  author,
-  accent = "cyan",
-  compact = true,
-  extraLinks,
-}: AuthorBylineProps) {
-  const initial = ([...author.displayName.replace(/^@/, "")][0] || "•").toUpperCase();
+export function AuthorByline({ author, compact = true, extraLinks }: AuthorBylineProps) {
   const safeGitHub = author.githubUrl ? httpUrlSchema.safeParse(author.githubUrl) : null;
   const safeX = author.xUrl ? httpUrlSchema.safeParse(author.xUrl) : null;
-  const tone = accent === "coral" ? "#ff724d" : "#38bdf8";
 
   return (
     <div className="byline">
       <span className="credit">
-        <span className="avatar" aria-hidden="true" style={{ ["--tone" as string]: tone }}>
-          {initial}
-        </span>
         <span className="credit-name font-mono">{author.displayName}</span>
       </span>
       {(safeGitHub?.success || safeX?.success || extraLinks) && (
