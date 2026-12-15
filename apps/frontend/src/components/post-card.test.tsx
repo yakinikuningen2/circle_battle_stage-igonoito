@@ -86,6 +86,7 @@ describe("PostCard", () => {
     expect(html).toContain(">#React</span>");
     expect(html).not.toContain("/?tag=");
     expect(html).toContain(`href="/posts/${post.id}"`);
+    expect(html).not.toContain("詳細を見る");
     expect(html).toContain("NODE 01");
   });
 
@@ -103,6 +104,7 @@ describe("PostCard", () => {
       />,
     );
     expect(html).toContain("Kento");
+    expect(html).not.toContain('class="avatar"');
     expect(html).toContain('href="https://github.com/kento-dev"');
     expect(html).toContain('href="https://x.com/kento_x"');
   });

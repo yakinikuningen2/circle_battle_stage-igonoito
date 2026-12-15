@@ -19,7 +19,7 @@ export function SiteHeader() {
             />
             <circle cx="14" cy="14" r="4" fill="#FF5E3A" />
           </svg>
-          <span>LoGeek</span>
+          <span>LOG</span>
         </Link>
         <nav className="header-nav" aria-label="メインナビゲーション">
           <Link href="/" aria-current={pathname === "/" ? "page" : undefined}>
