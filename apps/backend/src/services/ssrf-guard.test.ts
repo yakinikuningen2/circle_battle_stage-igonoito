@@ -4,6 +4,7 @@ import {
   isBlockedIpv4,
   isBlockedIpv6,
   safeFetchExternalResource,
+  validateResolvedIpAddresses,
   validateSafeExternalUrl,
 } from "./ssrf-guard";
 
@@ -432,5 +433,74 @@ describe("safeFetchExternalResource", () => {
       }),
     ).rejects.toBeInstanceOf(SsrfGuardError);
     expect(errorBodyCanceled).toBe(true);
+  });
+
+  it("validateResolvedIpAddresses と enforcePublicDns で公開 IP を許可し、内部 IP・DNS Rebinding を初段・リダイレクト段ともに拒否する", async () => {
+    expect(() => validateResolvedIpAddresses([])).toThrow(SsrfGuardError);
+    expect(() => validateResolvedIpAddresses(["93.184.216.34", "127.0.0.1"])).toThrow(
+      SsrfGuardError,
+    );
+    expect(() => validateResolvedIpAddresses(["::ffff:10.0.0.1"])).toThrow(SsrfGuardError);
+    expect(() =>
+      validateResolvedIpAddresses(["93.184.216.34", "2606:4700:4700::1111"]),
+    ).not.toThrow();
+
+    const blockedInitFetch = vi.fn<typeof fetch>();
+    await expect(
+      safeFetchExternalResource("https://my-app.vercel.app/", {
+        skipAllowlistCheck: true,
+        allowUserManagedSubdomains: true,
+        allowedProtocols: ["https:"],
+        enforcePublicDns: true,
+        resolveDnsIps: async () => ["169.254.169.254"],
+        fetchFn: blockedInitFetch,
+      }),
+    ).rejects.toBeInstanceOf(SsrfGuardError);
+    expect(blockedInitFetch).not.toHaveBeenCalled();
+
+    const redirectFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 302,
+          headers: { Location: "https://internal-hop.dev/secret" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response("<html></html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        }),
+      );
+
+    await expect(
+      safeFetchExternalResource("https://my-app.vercel.app/", {
+        skipAllowlistCheck: true,
+        allowUserManagedSubdomains: true,
+        allowedProtocols: ["https:"],
+        enforcePublicDns: true,
+        resolveDnsIps: async (host) =>
+          host === "my-app.vercel.app" ? ["76.76.21.21"] : ["10.0.0.8"],
+        fetchFn: redirectFetch,
+      }),
+    ).rejects.toBeInstanceOf(SsrfGuardError);
+    expect(redirectFetch).toHaveBeenCalledTimes(1);
+
+    const okFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response("<html><meta property='og:image' content='/og.png' /></html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      }),
+    );
+    const result = await safeFetchExternalResource("https://my-app.vercel.app/", {
+      skipAllowlistCheck: true,
+      allowUserManagedSubdomains: true,
+      allowedProtocols: ["https:"],
+      enforcePublicDns: true,
+      resolveDnsIps: async () => ["76.76.21.21"],
+      fetchFn: okFetch,
+    });
+    expect(result.status).toBe(200);
+    expect(result.bodyText).toContain("og:image");
   });
 });

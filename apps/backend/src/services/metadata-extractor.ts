@@ -5,6 +5,7 @@ import {
   safeFetchExternalResource,
   SsrfGuardError,
   validateSafeExternalUrl,
+  type DnsResolveFn,
 } from "./ssrf-guard";
 
 export const GITHUB_REPO_HOSTS = ["github.com", "www.github.com"] as const;
@@ -60,6 +61,8 @@ export interface ExtractMetadataOptions {
   githubToken?: string;
   authorGithubUsername?: string | null;
   allowedWebHosts?: readonly string[];
+  allowPublicWebFetch?: boolean;
+  resolveDnsIps?: DnsResolveFn;
   timeoutMs?: number;
   totalTimeoutMs?: number;
   maxBytes?: number;
@@ -1922,27 +1925,59 @@ const emptyHtmlCollectedMetadata = createEmptyCollectedMetadata();
 
 const canFetchWebHost = (
   rawUrl: string,
-  allowedWebHosts: readonly string[] | undefined,
+  options: Pick<ExtractMetadataOptions, "allowedWebHosts" | "allowPublicWebFetch">,
 ): boolean => {
-  if (!allowedWebHosts || allowedWebHosts.length === 0) {
+  const hasExplicitAllowlist = Boolean(
+    options.allowedWebHosts && options.allowedWebHosts.length > 0,
+  );
+  if (!hasExplicitAllowlist && !options.allowPublicWebFetch) {
     return false;
   }
   try {
-    validateSafeExternalUrl(rawUrl, {
-      allowedHosts: allowedWebHosts,
-      allowedProtocols: ["https:"],
-    });
+    validateSafeExternalUrl(
+      rawUrl,
+      hasExplicitAllowlist
+        ? {
+            allowedHosts: options.allowedWebHosts,
+            allowedProtocols: ["https:"],
+          }
+        : {
+            skipAllowlistCheck: true,
+            allowUserManagedSubdomains: true,
+            allowedProtocols: ["https:"],
+          },
+    );
     return true;
   } catch {
     return false;
   }
 };
 
+const buildUrlOnlyWebMetadata = (rawUrl: string, maxTags: number): ExtractedMetadata => {
+  let urlOnlyTags: string[];
+  try {
+    validateSafeExternalUrl(rawUrl, {
+      skipAllowlistCheck: true,
+      allowUserManagedSubdomains: true,
+      allowedProtocols: ["http:", "https:"],
+    });
+    urlOnlyTags = detectTechTagsFromWebSignals(rawUrl, {}, "", emptyHtmlCollectedMetadata, maxTags);
+  } catch {
+    urlOnlyTags = [];
+  }
+  return {
+    tags: urlOnlyTags,
+    ogpImageUrl: null,
+    preserveExistingAutoTags: true,
+    preserveExistingOgp: true,
+  };
+};
+
 /**
- * 作品 URL から公開メタデータ（GitHub 使用言語タグ、許可ホストの OGP 画像・技術タグ、および URL 由来のホスティングタグ）を抽出する。
+ * 作品 URL から公開メタデータ（GitHub 使用言語タグ、許可ホスト・公開 HTTPS サイトの OGP 画像・技術タグ、および URL 由来のホスティングタグ）を抽出する。
  *
- * ※ 一般任意ドメインへの直接フェッチは DNS Rebinding 対策・実接続 IP 検証を完了するまで無効化し、
- *    明示的に許可された非ユーザー管理ホスト（options.allowedWebHosts）のみ外部取得を行う。
+ * ※ 一般 HTTPS サイトへのアクセス（allowPublicWebFetch）時は SSRF ガード（HTTPS 限定・プライベート IP/ローカルホスト禁止・
+ *    リダイレクト再検証・64KB 上限・タイムアウト、Node.js 時は接続先 IP 固定）を適用する。
  */
 export const extractMetadataFromUrl = async (
   rawUrl: string,
@@ -1966,59 +2001,68 @@ export const extractMetadataFromUrl = async (
   }
 
   let webMetadata: ExtractedMetadata;
-  const htmlFetched = canFetchWebHost(rawUrl, options.allowedWebHosts);
+  const hasExplicitAllowlist = Boolean(
+    options.allowedWebHosts && options.allowedWebHosts.length > 0,
+  );
+  const htmlFetched = canFetchWebHost(rawUrl, options);
   if (htmlFetched) {
-    const response = await safeFetchExternalResource(rawUrl, {
-      allowedHosts: options.allowedWebHosts,
-      allowedProtocols: ["https:"],
-      allowedContentTypes: ["text/html", "application/xhtml+xml"],
-      truncateOnMaxBytes: true,
-      timeoutMs: resolveEffectiveTimeoutMs(runtimeOptions),
-      maxBytes: options.maxBytes,
-      headers: {
-        Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
-        "User-Agent": "LoGeek-Gallery-Metadata/1.0",
-      },
-      fetchFn: options.fetchFn,
-    });
-    const parsedWeb = await parseWebMetadataFromResponse(
-      response.url,
-      response.headers,
-      response.bodyText,
-      maxTags,
-    );
-    webMetadata = response.truncated
-      ? {
-          ...parsedWeb,
-          preserveExistingAutoTags: true,
-          preserveExistingOgp: true,
-        }
-      : parsedWeb;
-  } else {
-    // 未検証の一般サイトへは外部取得せず、URL 自体から確実に判別できるホスティングタグのみ抽出する
-    let urlOnlyTags: string[];
     try {
-      validateSafeExternalUrl(rawUrl, {
-        skipAllowlistCheck: true,
-        allowUserManagedSubdomains: true,
-        allowedProtocols: ["http:", "https:"],
-      });
-      urlOnlyTags = detectTechTagsFromWebSignals(
+      const response = await safeFetchExternalResource(
         rawUrl,
-        {},
-        "",
-        emptyHtmlCollectedMetadata,
+        hasExplicitAllowlist
+          ? {
+              allowedHosts: options.allowedWebHosts,
+              allowedProtocols: ["https:"],
+              allowedContentTypes: ["text/html", "application/xhtml+xml"],
+              truncateOnMaxBytes: true,
+              timeoutMs: resolveEffectiveTimeoutMs(runtimeOptions),
+              maxBytes: options.maxBytes,
+              headers: {
+                Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+                "User-Agent": "LoGeek-Gallery-Metadata/1.0",
+              },
+              fetchFn: options.fetchFn,
+            }
+          : {
+              skipAllowlistCheck: true,
+              allowUserManagedSubdomains: true,
+              allowedProtocols: ["https:"],
+              enforcePublicDns: true,
+              resolveDnsIps: options.resolveDnsIps,
+              allowedContentTypes: ["text/html", "application/xhtml+xml"],
+              truncateOnMaxBytes: true,
+              timeoutMs: resolveEffectiveTimeoutMs(runtimeOptions),
+              maxBytes: options.maxBytes,
+              headers: {
+                Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+                "User-Agent": "LoGeek-Gallery-Metadata/1.0",
+              },
+              fetchFn: options.fetchFn,
+            },
+      );
+      const parsedWeb = await parseWebMetadataFromResponse(
+        response.url,
+        response.headers,
+        response.bodyText,
         maxTags,
       );
-    } catch {
-      urlOnlyTags = [];
+      webMetadata = response.truncated
+        ? {
+            ...parsedWeb,
+            preserveExistingAutoTags: true,
+            preserveExistingOgp: true,
+          }
+        : parsedWeb;
+    } catch (error: unknown) {
+      if (hasExplicitAllowlist) {
+        throw error;
+      }
+      // 一般公開サイトの取得失敗時は、URL から判定可能なホスティングタグと既存 OGP/タグを維持して後続の GitHub 解析へ進む
+      webMetadata = buildUrlOnlyWebMetadata(rawUrl, maxTags);
     }
-    webMetadata = {
-      tags: urlOnlyTags,
-      ogpImageUrl: null,
-      preserveExistingAutoTags: true,
-      preserveExistingOgp: true,
-    };
+  } else {
+    // HTML 未取得の URL からは URL 自体で確実に判別できるホスティングタグのみ抽出する
+    webMetadata = buildUrlOnlyWebMetadata(rawUrl, maxTags);
   }
 
   const ghPagesRepo = parseGitHubPagesUrl(rawUrl);
