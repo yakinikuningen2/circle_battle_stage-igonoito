@@ -44,9 +44,23 @@ const startBot = async (): Promise<void> => {
     }
 
     try {
-      if (interaction.isChatInputCommand() && interaction.commandName === REGISTER_COMMAND_NAME) {
-        await handleRegisterCommand(interaction);
-        return;
+      if (interaction.isChatInputCommand()) {
+        const isUnsupported =
+          ["gacha", "challenge"].includes(interaction.commandName) ||
+          (interaction.commandName === REGISTER_COMMAND_NAME &&
+            interaction.options.getBoolean("challenge") === true);
+        if (isUnsupported) {
+          await interaction.reply({
+            content:
+              "挑戦機能は現在利用できません。通常の作品登録は /register をオプションなしで実行してください。",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        if (interaction.commandName === REGISTER_COMMAND_NAME) {
+          await handleRegisterCommand(interaction);
+          return;
+        }
       }
 
       if (interaction.isModalSubmit() && interaction.customId === REGISTER_MODAL_CUSTOM_ID) {

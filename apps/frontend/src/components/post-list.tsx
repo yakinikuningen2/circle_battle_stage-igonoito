@@ -74,7 +74,9 @@ export function PostList() {
   const retry = useRef<() => void>(() => {});
   useEffect(() => {
     if (!finished) return;
-    const timeout = setTimeout(() => setCompletions((items) => items.slice(1)), 5000);
+    const timeout = setTimeout(() => {
+      setCompletions((items) => items.filter(({ id }) => id !== finished.id));
+    }, 5000);
     return () => clearTimeout(timeout);
   }, [finished]);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -114,7 +116,9 @@ export function PostList() {
       }
     };
     retry.current = refresh;
-    const client = new PostEvents(setState, refresh);
+    const client = new PostEvents(setState, refresh, (postId) => {
+      setCompletions((items) => items.filter(({ post }) => post.id !== postId));
+    });
     events.current = client;
     client.start();
     return () => {

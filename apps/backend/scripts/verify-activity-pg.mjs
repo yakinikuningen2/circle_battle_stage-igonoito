@@ -4,21 +4,13 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Client } from "pg";
+import { initializeActivityTestDb, readActivityTestUrl } from "./activity-test-db.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BACKEND_ROOT = path.resolve(__dirname, "..");
 const MIGRATIONS_DIR = path.join(BACKEND_ROOT, "drizzle");
 
-const connStr = process.env.LOCAL_PG_TEST_URL;
-if (!connStr) {
-  console.error("LOCAL_PG_TEST_URL is required (localhost only)");
-  process.exit(1);
-}
-const parsedUrl = new URL(connStr);
-if (!["127.0.0.1", "localhost", "::1"].includes(parsedUrl.hostname)) {
-  console.error("Refusing non-local PostgreSQL host:", parsedUrl.hostname);
-  process.exit(1);
-}
+const connStr = readActivityTestUrl(process.env.LOCAL_PG_TEST_URL);
 
 const { readGacha, listChallenges } = await import(
   pathToFileURL(path.join(BACKEND_ROOT, "src/services/gacha.ts")).href
@@ -44,12 +36,8 @@ const files = fs
   .sort();
 assert.equal(files.length, 8, `Expected 8 migrations (0000-0007), got ${files.length}`);
 
-await withDb(async (_db, client) => {
-  await client.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
-  for (const file of files) {
-    await client.query(fs.readFileSync(path.join(MIGRATIONS_DIR, file), "utf8"));
-  }
-});
+const migrations = files.map((file) => fs.readFileSync(path.join(MIGRATIONS_DIR, file), "utf8"));
+await withDb((_db, client) => initializeActivityTestDb(client, migrations));
 
 const DISCORD_ID = "123456789012345678";
 const drawn = await withDb((db) =>

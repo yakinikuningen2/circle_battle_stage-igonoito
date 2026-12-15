@@ -38,6 +38,7 @@ export class PostEvents {
   constructor(
     private readonly publish: (state: State) => void,
     private readonly refreshChallenges?: (completed?: { id: string; post: PostResponse }) => void,
+    private readonly removeCompletion?: (postId: string) => void,
   ) {}
 
   start() {
@@ -92,6 +93,8 @@ export class PostEvents {
       return posts.filter((post) => post.id !== event.postId);
     }
     if (this.deleted.has(event.post.id)) return posts;
+    if (event.type === "post.created" && event.completedChallengeId)
+      this.refreshChallenges?.({ id: event.completedChallengeId, post: event.post });
     const previous = posts.find((post) => post.id === event.post.id);
     if (previous && Date.parse(previous.updatedAt) >= Date.parse(event.post.updatedAt))
       return posts;
@@ -123,7 +126,10 @@ export class PostEvents {
       const snapshotIds = new Set(snapshot.map((post) => post.id));
       const now = Date.now();
       for (const { id } of this.posts) {
-        if (!snapshotIds.has(id)) this.deleted.set(id, now);
+        if (!snapshotIds.has(id)) {
+          this.deleted.set(id, now);
+          this.removeCompletion?.(id);
+        }
       }
       this.prune();
       this.posts = snapshot
@@ -205,8 +211,7 @@ export class PostEvents {
           else this.refreshChallenges?.();
           return;
         }
-        if (event.type === "post.created" && event.completedChallengeId)
-          this.refreshChallenges?.({ id: event.completedChallengeId, post: event.post });
+        if (event.type === "post.deleted") this.removeCompletion?.(event.postId);
         if (event.type === "connected") {
           if (acknowledged) return;
           acknowledged = true;

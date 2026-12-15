@@ -112,6 +112,38 @@ describe("PostEvents", () => {
     expect(refresh.mock.calls.every((args) => args.length === 0)).toBe(true);
     client.stop();
   });
+  it("clears a deleted completion and ignores a delayed copy of the completion event", async () => {
+    vi.mocked(fetchPosts).mockResolvedValue([]);
+    const refresh = vi.fn();
+    const removeCompletion = vi.fn();
+    const client = new PostEvents(vi.fn(), refresh, removeCompletion);
+    client.start();
+    await flush();
+    const socket = FakeSocket.instances[0]!;
+    const completedChallengeId = "30000000-0000-4000-8000-000000000001";
+    const created = { ...envelope, type: "post.created", completedChallengeId, post: base };
+    refresh.mockClear();
+    socket.message(created);
+    expect(refresh).toHaveBeenCalledExactlyOnceWith({ id: completedChallengeId, post: base });
+    socket.message({ ...envelope, type: "post.deleted", postId: id });
+    expect(removeCompletion).toHaveBeenCalledExactlyOnceWith(id);
+    socket.message(created);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    client.stop();
+  });
+
+  it("removes a completion when the next snapshot no longer contains its post", async () => {
+    vi.mocked(fetchPosts).mockResolvedValueOnce([base]).mockResolvedValueOnce([]);
+    const removeCompletion = vi.fn();
+    const client = new PostEvents(vi.fn(), vi.fn(), removeCompletion);
+    client.start();
+    await flush();
+    FakeSocket.instances[0]!.message({ ...envelope, type: "connected" });
+    await flush();
+    expect(removeCompletion).toHaveBeenCalledExactlyOnceWith(id);
+    client.stop();
+  });
+
   it("reconnects, refreshes the snapshot, and stops reconnecting after unmount", async () => {
     vi.mocked(fetchPosts)
       .mockResolvedValueOnce([base])

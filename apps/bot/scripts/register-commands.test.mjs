@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   EDIT_COMMAND,
   GACHA_COMMAND,
+  GATEWAY_REGISTER_COMMAND,
   CHALLENGE_COMMAND,
   PROFILE_COMMAND,
   REGISTER_COMMAND,
@@ -65,6 +66,17 @@ describe("registerCommand / registerCommands", () => {
     expect(JSON.parse(fetchFn.mock.calls[1][1].body)).toEqual(EDIT_COMMAND);
     expect(fetchFn.mock.calls[2][1].method).toBe("POST");
     expect(JSON.parse(fetchFn.mock.calls[2][1].body)).toEqual(PROFILE_COMMAND);
+  });
+
+  it("registers only the regular register command in gateway mode", async () => {
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValue(Response.json({ id: "789", name: "register", type: 1 }));
+    await registerCommands(env, fetchFn, "gateway");
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    const payload = JSON.parse(fetchFn.mock.calls[0][1].body);
+    expect(payload).toEqual(GATEWAY_REGISTER_COMMAND);
+    expect(payload).not.toHaveProperty("options");
   });
 
   it("rejects invalid configuration before a request", async () => {
