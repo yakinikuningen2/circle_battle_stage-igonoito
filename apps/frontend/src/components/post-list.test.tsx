@@ -2,6 +2,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { PostResponse } from "@logeek/shared";
 import { filterPosts, getPostTags, PostGrid } from "./post-list";
+import { PostCard } from "./post-card";
+import { PostDetail } from "./post-detail";
+import { PostDetailModal } from "./post-detail-modal";
+import { ChallengeRail, elapsed } from "./challenge-rail";
 import { TagFilter } from "./tag-filter";
 
 function makePosts(count: number): PostResponse[] {
@@ -30,6 +34,21 @@ describe("PostGrid", () => {
 });
 
 describe("filterPosts", () => {
+  it("お題付きの作品を絞り込み、カード・モーダル・詳細に反映する", () => {
+    const posts = makePosts(2);
+    const post = posts[0]!;
+    post.prompt = { theme: "猫", format: "日記", rule: "音が鳴る", level: "easy" };
+    expect(filterPosts(posts, "type", "wip", "", true)).toEqual([post]);
+    expect(filterPosts(posts, "", "published", "", true)).toEqual([]);
+    const cardHtml = renderToStaticMarkup(<PostCard post={post} />);
+    expect(cardHtml).toContain("お題ガチャ作品");
+    const modalHtml = renderToStaticMarkup(<PostDetailModal post={post} onClose={() => {}} />);
+    const detailHtml = renderToStaticMarkup(<PostDetail post={post} />);
+    for (const part of ["猫", "日記", "音が鳴る", "ゆるめ"]) {
+      expect(modalHtml).toContain(part);
+      expect(detailHtml).toContain(part);
+    }
+  });
   it("filters by title or tag and status without changing the input order", () => {
     const posts = makePosts(3);
     expect(filterPosts(posts, "typescript", "all")).toEqual(posts);
@@ -75,5 +94,35 @@ describe("tag selection", () => {
     );
     expect(html).toContain('for="gallery-tag"');
     expect(html).toContain('<option value="React" selected="">React</option>');
+  });
+});
+describe("開発中の挑戦", () => {
+  it("0件なら場所を取らず、挑戦を作品件数と分けて表示する", () => {
+    expect(renderToStaticMarkup(<ChallengeRail items={[]} finished={null} />)).toBe("");
+    const item = {
+      id: crypto.randomUUID(),
+      displayName: "りん",
+      theme: "宇宙",
+      format: "ゲーム",
+      rule: "音が鳴る",
+      startedAt: "2026-12-14T15:25:00.000Z",
+      level: "easy" as const,
+    };
+    const html = renderToStaticMarkup(<ChallengeRail items={[item]} finished={null} />);
+    for (const value of ["開発中の挑戦", "りん", "宇宙", "ゲーム", "音が鳴る", "2026/12/15 00:25"])
+      expect(html).toContain(value);
+    expect(elapsed(item.startedAt, Date.parse(item.startedAt) + 3660000)).toBe("1時間1分経過");
+  });
+  it("完了した作品だけを強調し、詳細にリンクする", () => {
+    const posts = makePosts(2);
+    const post = posts[0]!;
+    const html = renderToStaticMarkup(<ChallengeRail items={[]} finished={{ id: "test", post }} />);
+    expect(html).toContain("/posts/" + post.id);
+    expect(html).not.toContain("開発中の挑戦");
+    expect(
+      renderToStaticMarkup(<PostGrid posts={posts} finishedId={post.id} />).match(
+        /challenge-result/g,
+      ),
+    ).toHaveLength(1);
   });
 });

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { promptSchema } from "./activity-schema";
 
 export const POST_STATUSES = ["wip", "published"] as const;
 
@@ -57,14 +58,20 @@ const postTagsSchema = z.array(tagNameSchema).max(10, "タグは10個以内で�
 
 const authorDiscordIdSchema = z.string().trim().min(1, "投稿者IDは必須です").max(64);
 
-export const createPostInputSchema = z.object({
-  title: postTitleSchema,
-  url: httpUrlSchema,
-  comment: postCommentSchema.default(""),
-  status: postStatusSchema.default("wip"),
-  tags: postTagsSchema.default([]),
-  authorDiscordId: authorDiscordIdSchema,
-});
+export const createPostInputSchema = z
+  .object({
+    challengeId: z.string().uuid().optional(),
+    title: postTitleSchema,
+    url: httpUrlSchema,
+    comment: postCommentSchema.default(""),
+    status: postStatusSchema.default("wip"),
+    tags: postTagsSchema.default([]),
+    authorDiscordId: authorDiscordIdSchema,
+  })
+  .refine((value) => value.challengeId === undefined || value.status === "published", {
+    path: ["status"],
+    message: "挑戦を完了する作品は公開済み（published）で登録してください",
+  });
 
 export const updatePostInputSchema = z
   .object({
@@ -103,6 +110,7 @@ export const publicPostAuthorSchema = z.object({
 });
 
 export const postResponseSchema = z.object({
+  prompt: promptSchema.optional(),
   id: z.string().uuid(),
   title: z.string(),
   url: httpUrlSchema,

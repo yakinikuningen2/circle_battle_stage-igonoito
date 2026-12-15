@@ -73,7 +73,7 @@ describe("Discord Bot の起動と応答", () => {
     expect(process.exitCode).toBe(1);
   });
 
-  it("ClientReady 時に /register コマンドをギルド登録する", async () => {
+  it("ClientReady 時にギルドコマンドを変更しない", async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     await import("./index");
 
@@ -83,15 +83,8 @@ describe("Discord Bot の起動と応答", () => {
     expect(readyHandler).toBeTypeOf("function");
 
     readyHandler();
-    await vi.waitFor(() => {
-      expect(restPut).toHaveBeenCalledTimes(1);
-    });
-    expect(restSetToken).toHaveBeenCalledWith(testToken);
-    const [route, options] = restPut.mock.calls[0]!;
-    expect(route).toBe(Discord.Routes.applicationGuildCommands("100", "111"));
-    expect((options as { body: Array<{ name: string }> }).body[0]?.name).toBe(
-      REGISTER_COMMAND_NAME,
-    );
+    expect(restPut).not.toHaveBeenCalled();
+    expect(restSetToken).not.toHaveBeenCalled();
   });
 
   it.each(["command", "modal"])("不許可の %s に本人だけが見える拒否応答を返す", async (kind) => {
@@ -131,6 +124,7 @@ describe("Discord Bot の起動と応答", () => {
       isChatInputCommand: () => true,
       isModalSubmit: () => false,
       commandName: REGISTER_COMMAND_NAME,
+      options: { getBoolean: () => null },
       guildId: "111",
       channelId: "222",
       member: null,
@@ -140,6 +134,35 @@ describe("Discord Bot の起動と応答", () => {
     expect(showModal).toHaveBeenCalledTimes(1);
     expect(showModal.mock.calls[0]?.[0].toJSON().custom_id).toBe(REGISTER_MODAL_CUSTOM_ID);
   });
+
+  it.each([REGISTER_COMMAND_NAME, "gacha", "challenge"])(
+    "未対応の挑戦操作 %s を通常登録へ進めず本人に案内する",
+    async (commandName) => {
+      await import("./index");
+      const handler = client.on.mock.calls.find(
+        ([event]) => event === Discord.Events.InteractionCreate,
+      )?.[1];
+      const showModal = vi.fn();
+      const reply = vi.fn();
+      await handler({
+        isCommand: () => true,
+        isChatInputCommand: () => true,
+        isModalSubmit: () => false,
+        commandName,
+        options: { getBoolean: () => true },
+        guildId: "111",
+        channelId: "222",
+        member: null,
+        reply,
+        showModal,
+      });
+      expect(reply).toHaveBeenCalledExactlyOnceWith({
+        content: expect.stringContaining("挑戦機能は現在利用できません"),
+        flags: Discord.MessageFlags.Ephemeral,
+      });
+      expect(showModal).not.toHaveBeenCalled();
+    },
+  );
 
   it("許可されたチャンネルのモーダル送信で登録 API を呼び出し完了メッセージを返す", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(

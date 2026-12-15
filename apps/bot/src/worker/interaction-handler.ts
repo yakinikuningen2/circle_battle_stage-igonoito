@@ -8,6 +8,13 @@ import {
 } from "@logeek/shared";
 import { Hono, type Context } from "hono";
 import {
+  GACHA_COMMAND_NAME,
+  CHALLENGE_COMMAND_NAME,
+  GACHA_PREFIX,
+  processGacha,
+  activeChallenge,
+} from "./gacha";
+import {
   buildAuthorPostSelectPayload,
   buildDeleteConfirmationPayload,
   buildEditPostModalData,
@@ -52,6 +59,7 @@ import {
 } from "./discord-rest";
 import {
   APPLICATION_COMMAND_TYPE,
+  DISCORD_COMPONENT_TYPE,
   discordInteractionSchema,
   EPHEMERAL_FLAG,
   INTERACTION_RESPONSE_TYPE,
@@ -289,16 +297,15 @@ const processModalSubmissionAsync = async (params: {
     return;
   }
 
+  const successMessage = created.prompt
+    ? "🎉 作品を登録し、お題への挑戦を完了しました！ `/gacha` で次のお題を引けます。"
+    : REGISTERED_EDIT_SUCCESS_MESSAGE;
   if (backendClient.wasReplayed?.()) {
-    await updateUnresolvedReply("registered", REGISTERED_EDIT_SUCCESS_MESSAGE);
+    await updateUnresolvedReply("registered", successMessage);
     return;
   }
   try {
-    await discordRest.editOriginalResponse(
-      appId,
-      interactionToken,
-      REGISTERED_EDIT_SUCCESS_MESSAGE,
-    );
+    await discordRest.editOriginalResponse(appId, interactionToken, successMessage);
   } catch (discordError: unknown) {
     safeLogDiscordRestError("edit_original_after_db_success", "registered", discordError);
     return;
@@ -734,6 +741,71 @@ export const createBotApp = (
       }
     }
 
+    // Discord署名と操作権限の検証後だけ、本人専用パネルを作成・更新する。
+    if (
+      (interaction.type === INTERACTION_TYPE.APPLICATION_COMMAND &&
+        "data" in interaction &&
+        "name" in interaction.data &&
+        interaction.data.type === APPLICATION_COMMAND_TYPE.CHAT_INPUT &&
+        [GACHA_COMMAND_NAME, CHALLENGE_COMMAND_NAME].includes(interaction.data.name)) ||
+      (interaction.type === INTERACTION_TYPE.MESSAGE_COMPONENT &&
+        "data" in interaction &&
+        "custom_id" in interaction.data &&
+        interaction.data.component_type === DISCORD_COMPONENT_TYPE.BUTTON &&
+        interaction.data.custom_id.startsWith(GACHA_PREFIX))
+    ) {
+      const discordId = interaction.member?.user?.id;
+      if (!discordId) return c.json(buildEphemeralMessageResponse(PERMISSION_DENIED_MESSAGE), 200);
+      const binding = c.env.BACKEND;
+      if (!binding)
+        return c.json(
+          buildEphemeralMessageResponse("この機能を利用できません。時間をおいてお試しください。"),
+          200,
+        );
+      const customId = "custom_id" in interaction.data ? interaction.data.custom_id : undefined;
+      if (customId && !customId.startsWith(GACHA_PREFIX + discordId + ":"))
+        return c.json(
+          buildEphemeralMessageResponse("このボタンはコマンドを実行した本人だけが操作できます。"),
+          200,
+        );
+      const input = "name" in interaction.data ? interaction.data.name : interaction.data.custom_id;
+      const task = processGacha(
+        binding,
+        config.internalApiSecret,
+        discordId,
+        interaction.id,
+        input,
+        {
+          displayName: resolveDiscordDisplayName(interaction) ?? "メンバー",
+          avatar: interaction.member?.avatar ?? interaction.member?.user?.avatar ?? null,
+          ...(interaction.member?.avatar && interaction.guild_id
+            ? { guildId: interaction.guild_id }
+            : {}),
+        },
+      );
+      safeWaitUntil(
+        c,
+        task.then((payload) =>
+          safeEditOriginalPayload(
+            discordRest,
+            interaction.application_id,
+            interaction.token,
+            payload,
+            requestStartedAtMs,
+          ),
+        ),
+      );
+      return customId
+        ? c.json({ type: INTERACTION_RESPONSE_TYPE.DEFERRED_UPDATE_MESSAGE }, 200)
+        : c.json(
+            {
+              type: INTERACTION_RESPONSE_TYPE.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+              data: { flags: EPHEMERAL_FLAG },
+            },
+            200,
+          );
+    }
+
     // 5. スラッシュコマンド (type: 2)
     if (
       interaction.type === INTERACTION_TYPE.APPLICATION_COMMAND &&
@@ -742,10 +814,42 @@ export const createBotApp = (
       interaction.data.type === APPLICATION_COMMAND_TYPE.CHAT_INPUT
     ) {
       if (interaction.data.name === REGISTER_COMMAND_NAME) {
+        let challengeId: string | undefined;
+        if (interaction.data.options?.some((o) => o.name === "challenge" && o.value === true)) {
+          const user = interaction.member?.user?.id;
+          if (!user || !c.env.BACKEND)
+            return c.json(buildEphemeralMessageResponse(PERMISSION_DENIED_MESSAGE), 200);
+          try {
+            // Reserve time to serialize and deliver the modal within Discord's initial deadline.
+            const remaining = 2400 - (Date.now() - requestStartedAtMs);
+            if (remaining <= 0) throw new Error("Modal deadline");
+            const challenge = await activeChallenge(
+              c.env.BACKEND,
+              config.internalApiSecret,
+              user,
+              Math.min(remaining, modalPrefillTimeoutMs),
+            );
+            if (!challenge)
+              return c.json(
+                buildEphemeralMessageResponse(
+                  "挑戦中のお題がありません。/challenge で確認してください。",
+                ),
+                200,
+              );
+            challengeId = challenge.id;
+          } catch {
+            return c.json(
+              buildEphemeralMessageResponse(
+                "挑戦状況を確認できませんでした。時間をおいて再度お試しください。",
+              ),
+              200,
+            );
+          }
+        }
         return c.json(
           {
             type: INTERACTION_RESPONSE_TYPE.MODAL,
-            data: buildRegisterModalData(),
+            data: buildRegisterModalData(challengeId),
           },
           200,
         );
@@ -1063,10 +1167,19 @@ export const createBotApp = (
       "data" in interaction &&
       "custom_id" in interaction.data
     ) {
-      if (interaction.data.custom_id === REGISTER_MODAL_CUSTOM_ID) {
+      const [modalId, challengeId, ...extra] = interaction.data.custom_id.split(":");
+      if (modalId === REGISTER_MODAL_CUSTOM_ID) {
+        if (
+          extra.length ||
+          (challengeId !== undefined && !postIdSchema.safeParse(challengeId).success)
+        )
+          return c.json(
+            buildEphemeralMessageResponse("無効な登録画面です。/register を実行し直してください。"),
+            200,
+          );
         const userId = interaction.member?.user?.id ?? interaction.user?.id ?? "";
         const rawFields = extractRegisterModalFields(interaction.data.components, userId);
-        const parsedInput = parseRegisterModalInput(rawFields);
+        const parsedInput = parseRegisterModalInput(rawFields, { challengeId });
 
         // 入力バリデーション不正時は DB を呼ばず即時エフェメラル応答
         if (!parsedInput.success) {
@@ -1088,7 +1201,7 @@ export const createBotApp = (
         // DB・Discord 通知処理を ctx.waitUntil へ委譲し、3 秒制限内にエフェメラル defer を即返す
         const asyncWork = processModalSubmissionAsync({
           interaction,
-          input: parsedInput.data,
+          input: { ...parsedInput.data, ...(challengeId ? { challengeId } : {}) },
           backendClient,
           discordRest,
           startedAtMs: requestStartedAtMs,

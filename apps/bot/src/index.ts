@@ -1,22 +1,15 @@
-import { Client, Events, GatewayIntentBits, MessageFlags, REST, Routes } from "discord.js";
+import { Client, Events, GatewayIntentBits, MessageFlags } from "discord.js";
 import {
   REGISTER_COMMAND_NAME,
   REGISTER_MODAL_CUSTOM_ID,
   handleRegisterCommand,
   handleRegisterModalSubmit,
-  registerCommandData,
 } from "./commands/register";
-import { BotConfigError, readBotConfig, type BotConfig } from "./config/env";
+import { BotConfigError, readBotConfig } from "./config/env";
 import { hasInteractionPermission } from "./guards/permission-guard";
 import { createBackendClient } from "./services/backend-client";
 
-const registerGuildCommands = async (config: BotConfig): Promise<void> => {
-  const rest = new REST({ version: "10" }).setToken(config.token);
-  await rest.put(Routes.applicationGuildCommands(config.clientId, config.guildId), {
-    body: [registerCommandData.toJSON()],
-  });
-};
-
+// Guild commands are managed exclusively by scripts/register-commands.mjs.
 const startBot = async (): Promise<void> => {
   const config = readBotConfig();
   const backendClient = createBackendClient({
@@ -27,9 +20,6 @@ const startBot = async (): Promise<void> => {
 
   client.once(Events.ClientReady, () => {
     console.log("Discord Bot の準備ができました。");
-    void registerGuildCommands(config).catch(() => {
-      console.error("スラッシュコマンドの登録に失敗しました。");
-    });
   });
   client.on(Events.Error, () => {
     console.error("Discord クライアントでエラーが発生しました。");
@@ -54,9 +44,23 @@ const startBot = async (): Promise<void> => {
     }
 
     try {
-      if (interaction.isChatInputCommand() && interaction.commandName === REGISTER_COMMAND_NAME) {
-        await handleRegisterCommand(interaction);
-        return;
+      if (interaction.isChatInputCommand()) {
+        const isUnsupported =
+          ["gacha", "challenge"].includes(interaction.commandName) ||
+          (interaction.commandName === REGISTER_COMMAND_NAME &&
+            interaction.options.getBoolean("challenge") === true);
+        if (isUnsupported) {
+          await interaction.reply({
+            content:
+              "挑戦機能は現在利用できません。通常の作品登録は /register をオプションなしで実行してください。",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        if (interaction.commandName === REGISTER_COMMAND_NAME) {
+          await handleRegisterCommand(interaction);
+          return;
+        }
       }
 
       if (interaction.isModalSubmit() && interaction.customId === REGISTER_MODAL_CUSTOM_ID) {

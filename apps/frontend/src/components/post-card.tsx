@@ -46,21 +46,69 @@ function StatusBadge({ status }: { status: PostResponse["status"] }) {
   );
 }
 
+function PostCardThumbnail({
+  postId,
+  accent,
+  safeImageUrl,
+  showOgpImage,
+  onImageError,
+  zoomOnHover,
+  badge,
+}: {
+  postId: string;
+  accent: "cyan" | "coral";
+  safeImageUrl: string | null;
+  showOgpImage: boolean;
+  onImageError: (url: string) => void;
+  zoomOnHover: boolean;
+  badge?: boolean;
+}) {
+  return (
+    <div
+      className={`work-thumb aspect-[16/9] w-full overflow-hidden rounded-lg border border-orbit ${zoomOnHover ? "group-hover:border-cyan transition-colors " : ""}relative`}
+    >
+      {showOgpImage && safeImageUrl ? (
+        // The API supplies arbitrary external image hosts, so Next's host allowlist cannot be predetermined.
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          key={safeImageUrl}
+          src={safeImageUrl}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          className={`w-full h-full object-cover${zoomOnHover ? " group-hover:scale-[1.03] transition-transform duration-500" : ""}`}
+          onError={() => onImageError(safeImageUrl)}
+        />
+      ) : (
+        <FallbackArtwork seed={postId} accent={accent} />
+      )}
+      {badge && (
+        <span className="absolute bottom-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-abyss/90 border border-orbit font-mono text-[10px] text-cyan">
+          詳細を開く →
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function PostCard({
   post,
   index = 0,
   showDetail = true,
+  justFinished = false,
   onOpen,
 }: {
   post: PostResponse;
   index?: number;
   showDetail?: boolean;
+  justFinished?: boolean;
   onOpen?: () => void;
 }) {
-  const [imageError, setImageError] = useState(false);
+  const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
   const safeUrl = httpUrlSchema.safeParse(post.url);
   const safeImage = post.ogpImageUrl ? httpUrlSchema.safeParse(post.ogpImageUrl) : null;
-  const showOgpImage = Boolean(safeImage?.success) && !imageError;
+  const safeImageUrl = safeImage?.success ? safeImage.data : null;
+  const showOgpImage = Boolean(safeImageUrl) && failedImageUrl !== safeImageUrl;
 
   const isFromRight = index % 2 === 1;
   const accent: "cyan" | "coral" = isFromRight ? "cyan" : "coral";
@@ -82,25 +130,15 @@ export function PostCard({
           className="w-full text-left group flex flex-col gap-2.5"
           onClick={onOpen}
         >
-          <div className="work-thumb aspect-[16/9] w-full overflow-hidden rounded-lg border border-orbit group-hover:border-cyan transition-colors relative">
-            {showOgpImage && safeImage?.success ? (
-              // The API supplies arbitrary external image hosts, so Next's host allowlist cannot be predetermined.
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={safeImage.data}
-                alt=""
-                loading="lazy"
-                decoding="async"
-                className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-500"
-                onError={() => setImageError(true)}
-              />
-            ) : (
-              <FallbackArtwork seed={post.id} accent={accent} />
-            )}
-            <span className="absolute bottom-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-abyss/90 border border-orbit font-mono text-[10px] text-cyan">
-              詳細を開く →
-            </span>
-          </div>
+          <PostCardThumbnail
+            postId={post.id}
+            accent={accent}
+            safeImageUrl={safeImageUrl}
+            showOgpImage={showOgpImage}
+            onImageError={(url) => setFailedImageUrl(url)}
+            zoomOnHover
+            badge
+          />
           <div className="flex items-baseline justify-between gap-3">
             <h2
               id={`post-${post.id}`}
@@ -110,27 +148,25 @@ export function PostCard({
             </h2>
             <StatusBadge status={post.status} />
           </div>
+          {post.prompt && (
+            <span className="inline-flex items-center gap-1 font-mono text-[11px] text-cyan">
+              🎲 お題ガチャ作品
+            </span>
+          )}
           <p className="work-excerpt text-[13px] text-starlight-muted leading-snug">
             {post.comment || "この作品の紹介文はまだありません。"}
           </p>
         </button>
       ) : (
         <div className="flex flex-col gap-2.5">
-          <div className="work-thumb aspect-[16/9] w-full overflow-hidden rounded-lg border border-orbit relative">
-            {showOgpImage && safeImage?.success ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={safeImage.data}
-                alt=""
-                loading="lazy"
-                decoding="async"
-                className="w-full h-full object-cover"
-                onError={() => setImageError(true)}
-              />
-            ) : (
-              <FallbackArtwork seed={post.id} accent={accent} />
-            )}
-          </div>
+          <PostCardThumbnail
+            postId={post.id}
+            accent={accent}
+            safeImageUrl={safeImageUrl}
+            showOgpImage={showOgpImage}
+            onImageError={(url) => setFailedImageUrl(url)}
+            zoomOnHover={false}
+          />
           <div className="flex items-baseline justify-between gap-3">
             <h2
               id={`post-${post.id}`}
@@ -146,6 +182,11 @@ export function PostCard({
             </h2>
             <StatusBadge status={post.status} />
           </div>
+          {post.prompt && (
+            <span className="inline-flex items-center gap-1 font-mono text-[11px] text-cyan">
+              🎲 お題ガチャ作品
+            </span>
+          )}
           <p className="work-excerpt text-[13px] text-starlight-muted leading-snug">
             {post.comment || "この作品の紹介文はまだありません。"}
           </p>
@@ -213,7 +254,7 @@ export function PostCard({
   return (
     <article
       aria-labelledby={`post-${post.id}`}
-      className={`orb-item ${isFromRight ? "from-right" : "from-left"} grid grid-cols-1 md:grid-cols-12 gap-3 md:gap-6 items-center relative`}
+      className={`orb-item ${isFromRight ? "from-right" : "from-left"}${justFinished ? " challenge-result" : ""} grid grid-cols-1 md:grid-cols-12 gap-3 md:gap-6 items-center relative`}
     >
       {isFromRight ? (
         <>

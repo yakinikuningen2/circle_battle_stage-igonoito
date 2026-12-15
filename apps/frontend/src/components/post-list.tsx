@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { PostResponse } from "@logeek/shared";
+import { ChallengeRail } from "./challenge-rail";
+import { publicChallengeSchema, type PublicChallenge, type PostResponse } from "@logeek/shared";
 import { PostCard } from "@/components/post-card";
 import { PostDetailModal } from "@/components/post-detail-modal";
 import { TagFilter } from "@/components/tag-filter";
@@ -17,10 +18,12 @@ export function filterPosts(
   query: string,
   status: string,
   tag = "",
+  gachaOnly = false,
 ): PostResponse[] {
   const term = query.trim().toLocaleLowerCase();
   return posts.filter(
     (post) =>
+      (!gachaOnly || !!post.prompt) &&
       (status === "all" || post.status === status) &&
       (!tag || post.tags.some((value) => value.toLocaleLowerCase() === tag.toLocaleLowerCase())) &&
       (!term ||
@@ -63,12 +66,20 @@ function getQuickFilterTags(posts: PostResponse[]): string[] {
     .map((entry) => entry.label);
 }
 
-export function PostGrid({ posts }: { posts: PostResponse[] }) {
+export function PostGrid({ posts, finishedId }: { posts: PostResponse[]; finishedId?: string }) {
   const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
   const selectedPost = useMemo(
     () => (selectedPostId ? (posts.find((post) => post.id === selectedPostId) ?? null) : null),
     [posts, selectedPostId],
   );
+
+  // 絞り込み条件や一覧更新で表示対象から外れた場合は選択 ID も破棄し、条件解除時の意図しない再表示を防ぐ
+  useEffect(() => {
+    if (selectedPostId !== null && selectedPost === null) {
+      setSelectedPostId(null);
+    }
+  }, [selectedPostId, selectedPost]);
+
   return (
     <>
       <div className="relative py-2 flex flex-col gap-8 md:gap-5">
@@ -98,6 +109,7 @@ export function PostGrid({ posts }: { posts: PostResponse[] }) {
             key={post.id}
             post={post}
             index={index}
+            justFinished={post.id === finishedId}
             showDetail
             onOpen={() => setSelectedPostId(post.id)}
           />
@@ -114,30 +126,83 @@ export function PostList() {
   const [state, setState] = useState<State>({ status: "loading" });
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
+  const [gachaOnly, setGachaOnly] = useState(false);
   const [tag, setTag] = useState("");
+  const [challenges, setChallenges] = useState<PublicChallenge[]>([]);
+  const [completions, setCompletions] = useState<{ id: string; post: PostResponse }[]>([]);
+  const finished = completions[0] ?? null;
+  const [syncFailed, setSyncFailed] = useState(false);
+  const retry = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (!finished) return;
+    const timeout = setTimeout(() => {
+      setCompletions((items) => items.filter(({ id }) => id !== finished.id));
+    }, 5000);
+    return () => clearTimeout(timeout);
+  }, [finished]);
   const events = useRef<PostEvents | null>(null);
 
   useEffect(() => {
-    const client = new PostEvents(setState);
+    let controller: AbortController | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let failures = 0;
+    const refresh = async (completed?: { id: string; post: PostResponse }) => {
+      clearTimeout(timer);
+      controller?.abort();
+      if (completed) {
+        setChallenges((items) => items.filter((item) => item.id !== completed.id));
+        setCompletions((items) =>
+          items.some((item) => item.id === completed.id) ? items : [...items, completed],
+        );
+      }
+      controller = new AbortController();
+      const { signal } = controller;
+      try {
+        const res = await fetch(
+          new URL("/api/activity/challenges", process.env.NEXT_PUBLIC_API_URL),
+          { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]) },
+        );
+        if (!res.ok) throw new Error("Challenge sync failed");
+        const next = publicChallengeSchema.array().parse(await res.json());
+        if (!signal.aborted) {
+          setChallenges(next);
+          setSyncFailed(false);
+          failures = 0;
+        }
+      } catch {
+        if (!signal.aborted) {
+          setSyncFailed(true);
+          timer = setTimeout(() => void refresh(), Math.min(60000, 3000 * 2 ** failures++));
+        }
+      }
+    };
+    retry.current = refresh;
+    const client = new PostEvents(setState, refresh, (postId) => {
+      setCompletions((items) => items.filter(({ post }) => post.id !== postId));
+    });
     events.current = client;
     client.start();
     return () => {
+      controller?.abort();
+      clearTimeout(timer);
       events.current = null;
       client.stop();
     };
   }, []);
 
   const filtered = useMemo(
-    () => (state.status === "success" ? filterPosts(state.posts, query, status, tag) : []),
-    [state, query, status, tag],
+    () =>
+      state.status === "success" ? filterPosts(state.posts, query, status, tag, gachaOnly) : [],
+    [state, query, status, tag, gachaOnly],
   );
   const tags = useMemo(() => (state.status === "success" ? getPostTags(state.posts) : []), [state]);
   const quickTags = useMemo(
     () => (state.status === "success" ? getQuickFilterTags(state.posts) : []),
     [state],
   );
-  const hasFilters = Boolean(query || tag || status !== "all");
+  const hasFilters = Boolean(gachaOnly || query || tag || status !== "all");
   const resetFilters = () => {
+    setGachaOnly(false);
     setQuery("");
     setTag("");
     setStatus("all");
@@ -203,9 +268,8 @@ export function PostList() {
             )}
           </div>
         </div>
-
         {state.status === "success" && tags.length > 0 && (
-          <div className="flex flex-col items-center gap-2.5">
+          <div className="flex flex-col items-center gap-2.5 w-full min-w-0">
             <div className="tech-filters" role="group" aria-label="技術ノードで絞り込み">
               <button
                 type="button"
@@ -237,6 +301,24 @@ export function PostList() {
         )}
       </div>
 
+      {syncFailed && (
+        <p role="status" className="muted">
+          挑戦一覧を再取得しています。表示が古い場合があります。{" "}
+          <button type="button" className="underline text-cyan" onClick={() => retry.current()}>
+            再試行
+          </button>
+        </p>
+      )}
+      <ChallengeRail items={challenges} finished={finished} />
+      <div className="gallery-categories" role="group" aria-label="カテゴリ">
+        <button type="button" aria-pressed={!gachaOnly} onClick={() => setGachaOnly(false)}>
+          すべて
+        </button>
+        <button type="button" aria-pressed={gachaOnly} onClick={() => setGachaOnly(true)}>
+          お題ガチャ作品
+        </button>
+      </div>
+
       <section id="works" aria-label="作品一覧">
         {state.status === "loading" && (
           <p role="status" className="muted text-center py-8">
@@ -259,7 +341,7 @@ export function PostList() {
         )}
         {state.status === "success" &&
           (filtered.length ? (
-            <PostGrid posts={filtered} />
+            <PostGrid posts={filtered} finishedId={finished?.post.id} />
           ) : (
             <div className="empty">
               <p>

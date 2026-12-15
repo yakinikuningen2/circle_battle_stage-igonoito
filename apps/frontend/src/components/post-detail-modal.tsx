@@ -5,6 +5,7 @@ import { httpUrlSchema, type PostResponse } from "@logeek/shared";
 import Link from "next/link";
 import { AuthorByline } from "@/components/author-byline";
 import { FallbackArtwork } from "@/components/fallback-art";
+import { PostPrompt } from "@/components/post-prompt";
 
 export function PostDetailModal({
   post,
@@ -16,10 +17,11 @@ export function PostDetailModal({
   showDetailLink?: boolean;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const [imageError, setImageError] = useState(false);
+  const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
   const safeUrl = httpUrlSchema.safeParse(post.url);
   const safeImage = post.ogpImageUrl ? httpUrlSchema.safeParse(post.ogpImageUrl) : null;
-  const showOgpImage = Boolean(safeImage?.success) && !imageError;
+  const safeImageUrl = safeImage?.success ? safeImage.data : null;
+  const showOgpImage = Boolean(safeImageUrl) && failedImageUrl !== safeImageUrl;
 
   const date = new Intl.DateTimeFormat("ja-JP", {
     year: "numeric",
@@ -27,10 +29,6 @@ export function PostDetailModal({
     day: "2-digit",
     timeZone: "Asia/Tokyo",
   }).format(new Date(post.createdAt));
-
-  useEffect(() => {
-    setImageError(false);
-  }, [post.id, post.ogpImageUrl]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -73,13 +71,14 @@ export function PostDetailModal({
         </div>
 
         <div className="detail-media">
-          {showOgpImage && safeImage?.success ? (
+          {showOgpImage && safeImageUrl ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img
-              src={safeImage.data}
+              key={safeImageUrl}
+              src={safeImageUrl}
               alt=""
               className="w-full h-full object-cover"
-              onError={() => setImageError(true)}
+              onError={() => setFailedImageUrl(safeImageUrl)}
             />
           ) : (
             <FallbackArtwork seed={post.id} accent="cyan" />
@@ -107,6 +106,8 @@ export function PostDetailModal({
             <AuthorByline author={post.author} accent="cyan" compact={false} />
           </div>
         )}
+
+        {post.prompt && <PostPrompt prompt={post.prompt} />}
 
         <p className="detail-desc text-[14px] leading-relaxed text-starlight-muted">
           {post.comment || "この作品の紹介文はまだありません。"}

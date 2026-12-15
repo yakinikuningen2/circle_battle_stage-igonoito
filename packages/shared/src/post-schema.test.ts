@@ -338,3 +338,27 @@ describe("isoUtcDatetimeSchema", () => {
     }
   });
 });
+
+describe("createPostInputSchema challengeId と status の整合", () => {
+  const base = {
+    title: "挑戦作品",
+    url: "https://example.com/challenge-work",
+    authorDiscordId: "123456789",
+    challengeId: "550e8400-e29b-41d4-a716-446655440000",
+  };
+
+  it("challengeId 指定時は published のみ許可し、wip や未指定を拒否する", () => {
+    expect(createPostInputSchema.parse({ ...base, status: "published" }).status).toBe("published");
+    expect(() => createPostInputSchema.parse({ ...base, status: "wip" })).toThrow();
+    expect(() => createPostInputSchema.parse(base)).toThrow();
+  });
+
+  it("通常登録（challengeId なし）では従来どおり wip が既定値となる", () => {
+    const parsed = createPostInputSchema.parse({
+      title: "通常作品",
+      url: "https://example.com/normal",
+      authorDiscordId: "123456789",
+    });
+    expect(parsed.status).toBe("wip");
+  });
+});

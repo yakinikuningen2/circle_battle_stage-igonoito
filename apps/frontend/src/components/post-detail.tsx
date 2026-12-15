@@ -2,6 +2,7 @@ import { httpUrlSchema, type PostResponse } from "@logeek/shared";
 import Link from "next/link";
 import { AuthorByline } from "@/components/author-byline";
 import { FallbackArtwork } from "@/components/fallback-art";
+import { PostPrompt } from "@/components/post-prompt";
 import { ShareButton } from "@/components/share-button";
 
 export function PostDetail({ post }: { post: PostResponse }) {
@@ -44,6 +45,7 @@ export function PostDetail({ post }: { post: PostResponse }) {
             <FallbackArtwork seed={post.id} accent="cyan" />
           </div>
         )}
+        {post.prompt && <PostPrompt prompt={post.prompt} />}
         {post.comment && (
           <section>
             <h2>作品について</h2>

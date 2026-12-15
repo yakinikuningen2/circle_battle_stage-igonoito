@@ -124,6 +124,7 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
     const rawBody = await parseJsonBody(c);
     const input = validateInput(createPostInputSchema, rawBody);
     const idempotencyKey = parseIdempotencyKeyHeader(c.req.header(IDEMPOTENCY_KEY_HEADER));
+    let announced: PostResponse | undefined;
     let result: CreatePostResult;
     let eventPost: PostResponse | undefined;
 
@@ -156,6 +157,14 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
       if (committed.replayed) {
         result = committed;
       } else {
+        if (input.challengeId && committed.post.prompt) {
+          announced = committed.post;
+          dispatchPostEventBestEffort(c, deps, {
+            type: "post.created",
+            post: announced,
+            completedChallengeId: input.challengeId,
+          });
+        }
         const enrichedPost = await enrichPostMetadataBestEffort(committed.post, runWithDb, {
           extractMetadata: deps.extractMetadata,
           expectedTagVersion: tagVersion,
@@ -173,11 +182,19 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
 
     if (result.replayed) {
       c.header(IDEMPOTENCY_REPLAYED_HEADER, "true");
+      if (input.challengeId && result.post.prompt)
+        dispatchPostEventBestEffort(c, deps, { type: "challenges.changed" });
+    } else if (announced) {
+      if (eventPost && JSON.stringify(eventPost) !== JSON.stringify(announced))
+        dispatchPostEventBestEffort(c, deps, { type: "post.updated", post: eventPost });
     } else {
       // Idempotency-Key 再送時は既存登録の重複配信を防ぐため通知せず、初回登録時は自動タグ反映後を配信する（#47 / #16）
       dispatchPostEventBestEffort(c, deps, {
         type: "post.created",
         post: eventPost ?? result.post,
+        ...(result.post.prompt && input.challengeId
+          ? { completedChallengeId: input.challengeId }
+          : {}),
       });
     }
     return c.json(result.post, 201);

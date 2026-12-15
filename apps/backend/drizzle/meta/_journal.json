@@ -43,6 +43,20 @@
       "when": 1797293392273,
       "tag": "0005_update_author_display_and_x_username_lengths",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797315583023,
+      "tag": "0006_development_activity",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797322655680,
+      "tag": "0007_gacha_only",
+      "breakpoints": true
     }
   ]
 }

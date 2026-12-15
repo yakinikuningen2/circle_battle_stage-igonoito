@@ -19,6 +19,7 @@ import {
   type PostTagSource,
 } from "../db/schema";
 import { AppError } from "../errors/app-error";
+import { lockChallenge, completeChallenge } from "./gacha";
 import {
   computeCreatePostRequestHash,
   computeLegacyCreatePostRequestHash,
@@ -146,6 +147,7 @@ const toPostResponse = (
   author?: PublicPostAuthor | null,
 ): PostResponse => ({
   id: post.id,
+  ...(post.prompt ? { prompt: post.prompt } : {}),
   title: post.title,
   url: post.url,
   comment: post.comment,
@@ -268,13 +270,26 @@ const insertPostAndManualTagsInTx = async (
   publicAuthor?: PublicPostAuthor;
   authorLookupFailed?: boolean;
 }> => {
+  if (input.challengeId !== undefined && input.status !== "published") {
+    throw new AppError({
+      statusCode: 400,
+      code: "BAD_REQUEST",
+      message: "挑戦を完了する作品は公開済み（published）で登録してください",
+      details: { status: ["挑戦を完了する作品は公開済み（published）で登録してください"] },
+    });
+  }
+
   // 手動タグの重複判定（大文字小文字非区別）と上限件数を自動タグ統合時と統一する
   const uniqueManualTags = mergePostTags(input.tags, [], MAX_POST_TAGS);
 
+  const prompt = input.challengeId
+    ? await lockChallenge(tx, input.authorDiscordId, input.challengeId)
+    : undefined;
   const [createdPost] = await tx
     .insert(posts)
     .values({
       title: input.title,
+      prompt,
       url: input.url,
       comment: input.comment,
       status: input.status,
@@ -288,6 +303,7 @@ const insertPostAndManualTagsInTx = async (
   }
 
   await attachTagsToPost(tx, createdPost.id, uniqueManualTags, "manual");
+  if (prompt) await completeChallenge(tx, input.authorDiscordId, createdPost.id);
   const authorMeta: ResolvedAuthorMetadata = options.lookupAuthorInTx
     ? await findAuthorMetadata(tx, input.authorDiscordId)
     : { githubUsername: null };
@@ -378,7 +394,8 @@ export const commitPostCreationPhase1 = async (
           throw new Error("Failed to load existing idempotency key record");
         }
 
-        const legacyRequestHash = computeLegacyCreatePostRequestHash(input);
+        const legacyRequestHash =
+          input.challengeId === undefined ? computeLegacyCreatePostRequestHash(input) : null;
         if (existing.requestHash !== requestHash && existing.requestHash !== legacyRequestHash) {
           throw new AppError({
             statusCode: 409,
@@ -749,12 +766,19 @@ export const enrichPostMetadataBestEffort = async (
   const resolveLatestAuthorWithDb = async (
     db: Database,
   ): Promise<PublicPostAuthor | null | undefined> => {
-    if (!options.authorDiscordId || options.authorLookupFailed || !hasDirectDbSelect(db)) {
+    if (!options.authorDiscordId) {
       return fallbackAuthor;
+    }
+    if (options.authorLookupFailed || !hasDirectDbSelect(db)) {
+      return options.authorLookupFailed ? undefined : fallbackAuthor;
     }
     try {
       const latest = await findAuthorMetadata(db, options.authorDiscordId);
-      if (latest.failed || !latest.hasProfileData) {
+      if (latest.failed) {
+        // 再取得失敗時は連携解除前の古いリンクを配信しないよう作者情報を省略する
+        return undefined;
+      }
+      if (!latest.hasProfileData) {
         return fallbackAuthor;
       }
       if (latest.publicAuthor !== undefined) {
@@ -762,7 +786,7 @@ export const enrichPostMetadataBestEffort = async (
       }
       return fallbackAuthor !== undefined ? null : undefined;
     } catch {
-      return fallbackAuthor;
+      return undefined;
     }
   };
 
@@ -781,14 +805,17 @@ export const enrichPostMetadataBestEffort = async (
   };
 
   const finalizeWithoutPhase3Write = async (target: PostResponse): Promise<PostResponse> => {
-    if (fallbackAuthor === undefined || !options.authorDiscordId || options.authorLookupFailed) {
+    if (options.authorLookupFailed) {
+      return applyLatestAuthor(target, undefined);
+    }
+    if (fallbackAuthor === undefined || !options.authorDiscordId) {
       return applyLatestAuthor(target, fallbackAuthor);
     }
     try {
       const latestAuthor = await runWithDb(resolveLatestAuthorWithDb);
       return applyLatestAuthor(target, latestAuthor);
     } catch {
-      return applyLatestAuthor(target, fallbackAuthor);
+      return applyLatestAuthor(target, undefined);
     }
   };
 

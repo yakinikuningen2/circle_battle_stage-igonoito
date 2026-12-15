@@ -1,4 +1,4 @@
-import { POST_STATUSES } from "@logeek/shared";
+import { POST_STATUSES, type GachaState, type Prompt } from "@logeek/shared";
 import { relations, sql } from "drizzle-orm";
 import {
   check,
@@ -20,6 +20,7 @@ export const posts = pgTable(
   "posts",
   {
     id: uuid("id").defaultRandom().primaryKey(),
+    prompt: jsonb("prompt").$type<Prompt>(),
     title: varchar("title", { length: 100 }).notNull(),
     url: text("url").notNull(),
     comment: text("comment").notNull().default(""),
@@ -33,6 +34,26 @@ export const posts = pgTable(
   (table) => [
     index("posts_created_at_idx").on(table.createdAt),
     index("posts_author_discord_id_idx").on(table.authorDiscordId),
+  ],
+);
+
+export const gachaPlayers = pgTable(
+  "gacha_players",
+  {
+    discordId: varchar("discord_id", { length: 64 }).primaryKey(),
+    history: jsonb("history").$type<GachaState["history"]>().notNull().default([]),
+    active: jsonb("active").$type<GachaState["active"]>(),
+    starts: integer("starts").notNull().default(0),
+    completedPostId: uuid("completed_post_id").references(() => posts.id, { onDelete: "set null" }),
+    lastInteractionId: varchar("last_interaction_id", { length: 20 }),
+  },
+  (t) => [
+    index("gacha_active_id_idx")
+      .on(sql`(${t.active}->>'id')`)
+      .where(sql`${t.active} is not null`),
+    index("gacha_active_started_idx")
+      .on(sql`(${t.active}->>'startedAt') desc`)
+      .where(sql`${t.active} is not null`),
   ],
 );
 

@@ -3,6 +3,7 @@ import { ZodError } from "zod";
 import { createDbClient } from "../db/client";
 import {
   buildLatestPostsQuery,
+  buildLatestPostsWithAuthorsQuery,
   createPostReadService,
   type PostReadRepository,
 } from "./post-read-service";
@@ -21,6 +22,24 @@ describe("buildLatestPostsQuery", () => {
         'order by "posts"."created_at" desc, "posts"."id" desc, "tags"."name" asc',
       );
       expect(normalizedSql).not.toContain("author_discord_id");
+    } finally {
+      await pool.end();
+    }
+  });
+});
+
+describe("buildLatestPostsWithAuthorsQuery", () => {
+  it("authors 結合時も prompt 列を取得し、author_discord_id を公開 SELECT に含めない", async () => {
+    const { db, pool } = createDbClient("postgresql://dummy:dummy@localhost:5432/dummy");
+    try {
+      const { sql, params } = buildLatestPostsWithAuthorsQuery(db).toSQL();
+      const normalizedSql = sql.toLowerCase();
+
+      expect(params).toEqual([]);
+      const selectClause = normalizedSql.split(" from ")[0] ?? "";
+      expect(selectClause).toContain('"posts"."prompt"');
+      expect(normalizedSql).toContain('left join "authors"');
+      expect(selectClause).not.toContain("author_discord_id");
     } finally {
       await pool.end();
     }

@@ -1128,4 +1128,138 @@ describe("POST /api/posts 冪等性制御（Idempotency-Key）", () => {
       },
     );
   });
+
+  describe("challengeId 指定時の旧仕様ハッシュ適用範囲制限（M-02）", () => {
+    const CHALLENGE_A = "550e8400-e29b-41d4-a716-4466554400aa";
+    const CHALLENGE_B = "550e8400-e29b-41d4-a716-4466554400bb";
+    const storedPost: PostResponse = {
+      id: "11111111-1111-4111-8111-000000000001",
+      title: "LoGeek Gallery",
+      url: "https://example.com/logeek",
+      comment: "ハッカソン作品です",
+      status: "published",
+      tags: ["TypeScript", "Hono"],
+      ogpImageUrl: null,
+      createdAt: FIXED_NOW.toISOString(),
+      updatedAt: FIXED_NOW.toISOString(),
+    };
+
+    it("通常登録から挑戦紐付け登録への変更は 409 CONFLICT を返す", async () => {
+      const normalInput = createPostInputSchema.parse({
+        ...sampleRequestBody,
+        status: "published",
+      });
+      const key = "normal-to-challenge-key";
+      const fake = createTransactionalFakeDb({
+        initialIdempotencyRecords: [
+          {
+            key,
+            requestHash: computeCreatePostRequestHash(normalInput),
+            postId: storedPost.id,
+            responsePayload: storedPost,
+            createdAt: FIXED_NOW,
+            expiresAt: new Date(FIXED_NOW.getTime() + IDEMPOTENCY_KEY_TTL_MS),
+          },
+        ],
+      });
+      const app = createRouteApp(fake.db);
+
+      const res = await app.request("/api/posts", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Internal-Secret": TEST_SECRET,
+          [IDEMPOTENCY_KEY_HEADER]: key,
+        },
+        body: JSON.stringify({
+          ...sampleRequestBody,
+          status: "published",
+          challengeId: CHALLENGE_A,
+        }),
+      });
+
+      expect(res.status).toBe(409);
+      expect(fake.postsInsertCount).toBe(0);
+    });
+
+    it("異なる challengeId を指定した再送は 409 CONFLICT を返す", async () => {
+      const challengeInputA = createPostInputSchema.parse({
+        ...sampleRequestBody,
+        status: "published",
+        challengeId: CHALLENGE_A,
+      });
+      const key = "different-challenge-key";
+      const fake = createTransactionalFakeDb({
+        initialIdempotencyRecords: [
+          {
+            key,
+            requestHash: computeCreatePostRequestHash(challengeInputA),
+            postId: storedPost.id,
+            responsePayload: storedPost,
+            createdAt: FIXED_NOW,
+            expiresAt: new Date(FIXED_NOW.getTime() + IDEMPOTENCY_KEY_TTL_MS),
+          },
+        ],
+      });
+      const app = createRouteApp(fake.db);
+
+      const res = await app.request("/api/posts", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Internal-Secret": TEST_SECRET,
+          [IDEMPOTENCY_KEY_HEADER]: key,
+        },
+        body: JSON.stringify({
+          ...sampleRequestBody,
+          status: "published",
+          challengeId: CHALLENGE_B,
+        }),
+      });
+
+      expect(res.status).toBe(409);
+      expect(fake.postsInsertCount).toBe(0);
+    });
+
+    it("同一 challengeId・同一内容の再送は既存結果を返す", async () => {
+      const challengeInputA = createPostInputSchema.parse({
+        ...sampleRequestBody,
+        status: "published",
+        challengeId: CHALLENGE_A,
+      });
+      const key = "same-challenge-key";
+      const fake = createTransactionalFakeDb({
+        initialIdempotencyRecords: [
+          {
+            key,
+            requestHash: computeCreatePostRequestHash(challengeInputA),
+            postId: storedPost.id,
+            responsePayload: storedPost,
+            createdAt: FIXED_NOW,
+            expiresAt: new Date(FIXED_NOW.getTime() + IDEMPOTENCY_KEY_TTL_MS),
+          },
+        ],
+      });
+      const app = createRouteApp(fake.db);
+
+      const res = await app.request("/api/posts", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Internal-Secret": TEST_SECRET,
+          [IDEMPOTENCY_KEY_HEADER]: key,
+        },
+        body: JSON.stringify({
+          ...sampleRequestBody,
+          status: "published",
+          challengeId: CHALLENGE_A,
+        }),
+      });
+
+      expect(res.status).toBe(201);
+      expect(res.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBe("true");
+      expect(await res.json()).toEqual(storedPost);
+      expect(fake.postsInsertCount).toBe(0);
+    });
+  });
 });

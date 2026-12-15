@@ -19,6 +19,14 @@ export const REGISTER_FIELD_IDS = {
 
 export const registerCommandJson = {
   name: REGISTER_COMMAND_NAME,
+  options: [
+    {
+      name: "challenge",
+      description: "挑戦中のお題に紐付け、作品登録と同時に挑戦を完了する",
+      type: 5,
+      required: false,
+    },
+  ],
   description: "作品をギャラリーに登録します",
   type: 1,
 } as const;
@@ -31,9 +39,9 @@ export const registerCommandJson = {
  *    初期選択のまま送信できなくなる不具合（PR #42 で確認済み）を回避するため、
  *    status の required は false とし、未選択時はスキーマ既定値（wip）を適用する。
  */
-export const buildRegisterModalData = () => ({
-  custom_id: REGISTER_MODAL_CUSTOM_ID,
-  title: "作品を登録",
+export const buildRegisterModalData = (challengeId?: string) => ({
+  custom_id: REGISTER_MODAL_CUSTOM_ID + (challengeId ? ":" + challengeId : ""),
+  title: (challengeId ? "お題に紐付けて" : "") + "作品を登録",
   components: [
     {
       type: DISCORD_COMPONENT_TYPE.LABEL,
@@ -76,19 +84,29 @@ export const buildRegisterModalData = () => ({
       component: {
         type: DISCORD_COMPONENT_TYPE.STRING_SELECT,
         custom_id: REGISTER_FIELD_IDS.status,
-        placeholder: "公開ステータスを選択（未選択時は開発中）",
+        placeholder: challengeId
+          ? "公開ステータスを選択（未選択時は公開済み）"
+          : "公開ステータスを選択（未選択時は開発中）",
         required: false,
-        options: [
-          {
-            label: "開発中",
-            value: "wip",
-            default: true,
-          },
-          {
-            label: "公開済み",
-            value: "published",
-          },
-        ],
+        options: challengeId
+          ? [
+              {
+                label: "公開済み",
+                value: "published",
+                default: true,
+              },
+            ]
+          : [
+              {
+                label: "開発中",
+                value: "wip",
+                default: true,
+              },
+              {
+                label: "公開済み",
+                value: "published",
+              },
+            ],
       },
     },
     {
@@ -166,11 +184,14 @@ const parseTagList = (rawTags: string): string[] => {
 
 export const parseRegisterModalInput = (
   fields: RawRegisterModalFields,
+  options: { challengeId?: string } = {},
 ): ParseRegisterModalResult => {
   const normalizedStatus = fields.status.trim().toLowerCase();
-  const statusValue = normalizedStatus.length > 0 ? normalizedStatus : undefined;
+  const statusValue =
+    normalizedStatus.length > 0 ? normalizedStatus : options.challengeId ? "published" : undefined;
 
   const candidate = {
+    ...(options.challengeId ? { challengeId: options.challengeId } : {}),
     title: fields.title,
     url: fields.url,
     comment: fields.comment,
@@ -191,7 +212,11 @@ export const parseRegisterModalInput = (
   if (fieldErrors.url?.length) messages.push(...fieldErrors.url);
   if (fieldErrors.comment?.length) messages.push(...fieldErrors.comment);
   if (fieldErrors.status?.length) {
-    messages.push("公開ステータスは「開発中」または「公開済み」を選択してください。");
+    messages.push(
+      options.challengeId
+        ? "挑戦を完了する作品は「公開済み」を選択してください。"
+        : "公開ステータスは「開発中」または「公開済み」を選択してください。",
+    );
   }
   if (fieldErrors.tags?.length) messages.push(...fieldErrors.tags);
   if (fieldErrors.authorDiscordId?.length) messages.push(...fieldErrors.authorDiscordId);
@@ -224,6 +249,9 @@ export const formatRegisteredPostMessage = (post: PostResponse): string => {
   const message = [
     "作品を登録しました！",
     `・タイトル: ${post.title}`,
+    ...(post.prompt
+      ? [`・お題: ${post.prompt.theme} × ${post.prompt.format} × ${post.prompt.rule}`]
+      : []),
     `・URL: ${post.url}`,
     `・ステータス: ${statusLabel}`,
     `・タグ: ${tagsLabel}`,

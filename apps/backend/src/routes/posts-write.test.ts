@@ -1727,4 +1727,77 @@ describe("メタデータ抽出の接続分離・冪等性スキップ・403/404
       });
     }
   });
+
+  it("作者情報の再取得に失敗した場合は、Phase 1 の古い SNS リンクを配信せず author を省略する", async () => {
+    const fake = createFakeDb();
+    let authorSelectCount = 0;
+
+    const dbWithFlakyAuthorSelect = {
+      transaction: fake.db.transaction,
+      select: () => ({
+        from: () => ({
+          where: async () => {
+            authorSelectCount += 1;
+            if (authorSelectCount === 1) {
+              return [
+                {
+                  displayName: "Kento",
+                  githubUsername: "kento-dev",
+                  xUsername: "old_x_handle",
+                },
+              ];
+            }
+            throw Object.assign(new Error("permission denied for table authors"), {
+              code: "42501",
+            });
+          },
+        }),
+      }),
+    } as unknown as Database;
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const emittedEvents: PostDiffEvent[] = [];
+    try {
+      const testApp = createTestApp({
+        internalApiSecret: TEST_SECRET,
+        resolveDbRunner: () => async (operation) => operation(dbWithFlakyAuthorSelect),
+        extractMetadata: vi.fn().mockResolvedValue({
+          tags: ["TypeScript"],
+          ogpImageUrl: null,
+          preserveExistingAutoTags: false,
+          preserveExistingOgp: true,
+        }),
+        notifyPostEvent: (event) => {
+          emittedEvents.push(event);
+        },
+      });
+
+      const res = await testApp.request("/api/posts", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Internal-Secret": TEST_SECRET,
+        },
+        body: JSON.stringify({
+          title: "再取得失敗作品",
+          url: "https://example.com/profile-fail",
+          comment: "",
+          status: "published",
+          tags: [],
+          authorDiscordId: OWNER_ID,
+        }),
+      });
+
+      expect(res.status).toBe(201);
+      expect(authorSelectCount).toBe(2);
+      expect(emittedEvents).toHaveLength(1);
+      const createdEvent = emittedEvents[0];
+      expect(createdEvent?.type).toBe("post.created");
+      if (createdEvent?.type === "post.created") {
+        expect(createdEvent.post.author).toBeUndefined();
+      }
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });
