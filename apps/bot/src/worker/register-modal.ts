@@ -84,19 +84,29 @@ export const buildRegisterModalData = (challengeId?: string) => ({
       component: {
         type: DISCORD_COMPONENT_TYPE.STRING_SELECT,
         custom_id: REGISTER_FIELD_IDS.status,
-        placeholder: "公開ステータスを選択（未選択時は開発中）",
+        placeholder: challengeId
+          ? "公開ステータスを選択（未選択時は公開済み）"
+          : "公開ステータスを選択（未選択時は開発中）",
         required: false,
-        options: [
-          {
-            label: "開発中",
-            value: "wip",
-            default: true,
-          },
-          {
-            label: "公開済み",
-            value: "published",
-          },
-        ],
+        options: challengeId
+          ? [
+              {
+                label: "公開済み",
+                value: "published",
+                default: true,
+              },
+            ]
+          : [
+              {
+                label: "開発中",
+                value: "wip",
+                default: true,
+              },
+              {
+                label: "公開済み",
+                value: "published",
+              },
+            ],
       },
     },
     {
@@ -174,11 +184,14 @@ const parseTagList = (rawTags: string): string[] => {
 
 export const parseRegisterModalInput = (
   fields: RawRegisterModalFields,
+  options: { challengeId?: string } = {},
 ): ParseRegisterModalResult => {
   const normalizedStatus = fields.status.trim().toLowerCase();
-  const statusValue = normalizedStatus.length > 0 ? normalizedStatus : undefined;
+  const statusValue =
+    normalizedStatus.length > 0 ? normalizedStatus : options.challengeId ? "published" : undefined;
 
   const candidate = {
+    ...(options.challengeId ? { challengeId: options.challengeId } : {}),
     title: fields.title,
     url: fields.url,
     comment: fields.comment,
@@ -199,7 +212,11 @@ export const parseRegisterModalInput = (
   if (fieldErrors.url?.length) messages.push(...fieldErrors.url);
   if (fieldErrors.comment?.length) messages.push(...fieldErrors.comment);
   if (fieldErrors.status?.length) {
-    messages.push("公開ステータスは「開発中」または「公開済み」を選択してください。");
+    messages.push(
+      options.challengeId
+        ? "挑戦を完了する作品は「公開済み」を選択してください。"
+        : "公開ステータスは「開発中」または「公開済み」を選択してください。",
+    );
   }
   if (fieldErrors.tags?.length) messages.push(...fieldErrors.tags);
   if (fieldErrors.authorDiscordId?.length) messages.push(...fieldErrors.authorDiscordId);

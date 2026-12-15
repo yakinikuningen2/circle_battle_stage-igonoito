@@ -96,7 +96,7 @@ export function gachaPanel(
       );
     } else {
       lines.push(
-        "`/register challenge:True` でこのお題と作品を紐付けると解放されます。開発中でもOKです。",
+        "`/register challenge:True` でこのお題と作品を紐付けると解放されます。公開済み（published）の作品を登録してください。",
       );
       components.push(row(button("リタイア", "confirm", style.DANGER)));
     }
@@ -129,10 +129,25 @@ export function gachaPanel(
         "挑戦中のお題はありません。難易度を選んでお題を引こう。挑戦するまでは何度でも引き直せます。",
       );
     const verb = ready ? "で引き直す" : "で引く";
+    const ruleLocked = Boolean(ready && fixedKeys(mask).includes("rule"));
     components.push(
       row(
-        button("ゆるめ" + verb, "easy", style.PRIMARY),
-        button("カオス" + verb, "chaos", style.PRIMARY),
+        button(
+          "ゆるめ" + verb,
+          "easy",
+          style.PRIMARY,
+          mask,
+          0,
+          ruleLocked && draw.level !== "easy",
+        ),
+        button(
+          "カオス" + verb,
+          "chaos",
+          style.PRIMARY,
+          mask,
+          0,
+          ruleLocked && draw.level !== "chaos",
+        ),
       ),
     );
     if (ready) {

@@ -234,6 +234,15 @@ const insertPostAndManualTagsInTx = async (
   input: CreatePostInput,
   options: { lookupAuthorInTx?: boolean } = {},
 ): Promise<{ post: PostResponse; tagVersion: number; authorGithubUsername: string | null }> => {
+  if (input.challengeId !== undefined && input.status !== "published") {
+    throw new AppError({
+      statusCode: 400,
+      code: "BAD_REQUEST",
+      message: "挑戦を完了する作品は公開済み（published）で登録してください",
+      details: { status: ["挑戦を完了する作品は公開済み（published）で登録してください"] },
+    });
+  }
+
   // 手動タグの重複判定（大文字小文字非区別）と上限件数を自動タグ統合時と統一する
   const uniqueManualTags = mergePostTags(input.tags, [], MAX_POST_TAGS);
 
@@ -333,7 +342,8 @@ export const commitPostCreationPhase1 = async (
           throw new Error("Failed to load existing idempotency key record");
         }
 
-        const legacyRequestHash = computeLegacyCreatePostRequestHash(input);
+        const legacyRequestHash =
+          input.challengeId === undefined ? computeLegacyCreatePostRequestHash(input) : null;
         if (existing.requestHash !== requestHash && existing.requestHash !== legacyRequestHash) {
           throw new AppError({
             statusCode: 409,

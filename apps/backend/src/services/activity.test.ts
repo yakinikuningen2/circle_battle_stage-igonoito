@@ -52,6 +52,20 @@ describe("お題ガチャ", () => {
     expect(state.history[0]!.rule).not.toBe(first.history[0]!.rule);
     expect(() => transition(state, { type: "start", id, minutes: null }, now)).toThrow();
   });
+  it("特殊条件を固定した状態で難易度を変えて引き直しても保存される難易度と特殊条件が一致する", () => {
+    const easyDraw = transition(
+      empty,
+      { type: "draw", level: "easy", previous: null, locked: [] },
+      now,
+    );
+    const redrawn = transition(
+      easyDraw,
+      { type: "draw", level: "chaos", previous: easyDraw.history[0]!.id, locked: ["rule"] },
+      now,
+    );
+    expect(redrawn.history[0]!.rule).toBe(easyDraw.history[0]!.rule);
+    expect(redrawn.history[0]!.level).toBe("easy");
+  });
   it("時間切れでも二重挑戦と抽選を拒否し、本人はリタイアできる", () => {
     const later = new Date("2026-12-02T00:00:00Z");
     expect(started.active?.endsAt).toBe("2026-12-01T01:00:00.000Z");
@@ -225,6 +239,7 @@ describe("Discord の挑戦の永続化", () => {
     const input = createPostInputSchema.parse({
       authorDiscordId: person,
       challengeId: crypto.randomUUID(),
+      status: "published",
       title: "猫",
       url: "https://example.com/cat",
     });
@@ -232,12 +247,32 @@ describe("Discord の挑戦の永続化", () => {
     expect(queries.some((q) => q.startsWith('insert into "posts"'))).toBe(false);
     expect(queries.at(-1)).toBe("rollback");
   });
+  it("challengeId 指定かつ status=wip はバックエンドでも拒否し、挑戦状態を維持する", async () => {
+    const { db, queries } = fixture();
+    await expect(
+      commitPostCreation(
+        {
+          authorDiscordId: person,
+          challengeId: started.active!.id,
+          title: "開発中の挑戦作品",
+          url: "https://example.com/wip",
+          comment: "",
+          status: "wip",
+          tags: [],
+        },
+        db,
+      ),
+    ).rejects.toThrow("公開済み");
+    expect(queries.some((q) => q.startsWith('insert into "posts"'))).toBe(false);
+    expect(queries.some((q) => q.includes("gacha_players"))).toBe(false);
+  });
   it("紐付け成功時は作品と挑戦完了を同じトランザクションに保存", async () => {
     const { db, queries, rows } = fixture();
     const input = createPostInputSchema.parse({
       authorDiscordId: person,
       title: "猫",
       url: "https://example.com/",
+      status: "published",
       challengeId: started.active!.id,
     });
     rows.push(
@@ -249,7 +284,7 @@ describe("Discord の挑戦の永続化", () => {
           input.title,
           input.url,
           "",
-          "wip",
+          "published",
           null,
           person,
           1,

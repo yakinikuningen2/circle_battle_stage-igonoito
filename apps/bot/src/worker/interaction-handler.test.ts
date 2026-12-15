@@ -589,8 +589,40 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
       JSON.stringify(command),
       makeEnv(async () => state()),
     );
-    const { data } = (await modal.res.json()) as { data: { custom_id: string } };
+    const { data } = (await modal.res.json()) as {
+      data: {
+        custom_id: string;
+        components: Array<{
+          component?: {
+            custom_id?: string;
+            options?: Array<{ value: string; default?: boolean }>;
+          };
+        }>;
+      };
+    };
     expect(data.custom_id).toBe("register-post-modal:" + challengeId);
+    const statusSelect = data.components.find((comp) => comp.component?.custom_id === "status");
+    expect(statusSelect?.component?.options).toEqual([
+      { label: "公開済み", value: "published", default: true },
+    ]);
+
+    const wipSubmit = {
+      ...submit,
+      data: {
+        ...submit.data,
+        custom_id: data.custom_id,
+        components: submit.data.components.map((comp) =>
+          comp.component.custom_id === "status"
+            ? { ...comp, component: { ...comp.component, values: ["wip"] } }
+            : comp,
+        ),
+      },
+    };
+    const backendOnWip = vi.fn();
+    const wipRes = await postSigned(app, JSON.stringify(wipSubmit), makeEnv(backendOnWip));
+    expect(wipRes.res.status).toBe(200);
+    expect(backendOnWip).not.toHaveBeenCalled();
+
     const inputs: unknown[] = [];
     const { flush } = await postSigned(
       app,
@@ -601,7 +633,11 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
       }),
     );
     await flush();
-    expect(inputs[0]).toMatchObject({ challengeId, authorDiscordId: TEST_USER_ID });
+    expect(inputs[0]).toMatchObject({
+      challengeId,
+      status: "published",
+      authorDiscordId: TEST_USER_ID,
+    });
     expect(editOriginalResponse.mock.calls[0]?.[2]).toContain("/gacha");
     expect(sendPublicFollowUp.mock.calls[0]?.[2]).toContain("猫 × 日記 × 音が鳴る");
   });

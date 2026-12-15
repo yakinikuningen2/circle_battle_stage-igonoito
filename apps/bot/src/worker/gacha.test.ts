@@ -61,6 +61,9 @@ describe("Discordのお題ガチャ", () => {
       level: "chaos",
     });
     expect(buttons(two).find((b) => b.label === "特殊条件を固定")?.disabled).toBe(true);
+    const ruleLocked = gachaPanel(ready, user, click(first, "特殊条件を固定"));
+    expect(buttons(ruleLocked).find((b) => b.label === "カオスで引き直す")?.disabled).toBe(true);
+    expect(buttons(ruleLocked).find((b) => b.label === "ゆるめで引き直す")?.disabled).toBe(false);
     const history = gachaPanel(ready, user, click(two, "抽選履歴"));
     expect(history.content).toContain("1. 猫 × ゲーム × 音が鳴る");
     const unlocked = gachaPanel(ready, user, click(history, "🔒 テーマを解除"));

@@ -88,14 +88,20 @@ export function transition(state: GachaState, action: GachaAction, now: Date): G
     ((previous?.id ?? null) !== action.previous || (!previous && action.locked.length))
   )
     throw stale();
+  const effectiveLevel =
+    action.type === "draw" && previous && action.locked.includes("rule")
+      ? previous.level
+      : action.level;
   const pick = (key: (typeof categoryKeys)[number]) => {
     if (action.type === "draw" && previous && action.locked.includes(key)) return previous[key];
-    const options = pool[key === "rule" ? action.level : key].filter((v) => v !== previous?.[key]);
+    const options = pool[key === "rule" ? effectiveLevel : key].filter(
+      (v) => v !== previous?.[key],
+    );
     return options[Math.floor(Math.random() * options.length)]!;
   };
   const draw: Draw = {
     id: crypto.randomUUID(),
-    level: action.level,
+    level: effectiveLevel,
     theme: pick("theme"),
     format: pick("format"),
     rule: pick("rule"),

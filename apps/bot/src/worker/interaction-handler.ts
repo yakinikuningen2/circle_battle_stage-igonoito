@@ -1179,7 +1179,7 @@ export const createBotApp = (
           );
         const userId = interaction.member?.user?.id ?? interaction.user?.id ?? "";
         const rawFields = extractRegisterModalFields(interaction.data.components, userId);
-        const parsedInput = parseRegisterModalInput(rawFields);
+        const parsedInput = parseRegisterModalInput(rawFields, { challengeId });
 
         // 入力バリデーション不正時は DB を呼ばず即時エフェメラル応答
         if (!parsedInput.success) {
