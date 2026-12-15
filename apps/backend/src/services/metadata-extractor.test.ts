@@ -1,4 +1,5 @@
 import type { CreatePostInput, UpdatePostInput } from "@logeek/shared";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Database } from "../db/client";
 import { authors, postIdempotencyKeys, postTags, posts, tags } from "../db/schema";
@@ -16,6 +17,7 @@ import { createPost, createPostWithIdempotency, updatePost } from "./post-write-
 const SAMPLE_POST_ID = "550e8400-e29b-41d4-a716-446655440001";
 const SAMPLE_OWNER_ID = "123456789012345678";
 const FIXED_NOW = new Date("2026-12-12T08:00:00.000Z");
+const pgDialect = new PgDialect();
 
 describe("parseGitHubRepositoryUrl", () => {
   it("GitHub リポジトリ URL から owner / repo を抽出する", () => {
@@ -567,6 +569,43 @@ const createMinimalWriteFakeDb = (initial?: {
       transactionStarted = true;
       try {
         const tx = {
+          execute: async (query: Parameters<PgDialect["sqlToQuery"]>[0]) => {
+            const compiled = pgDialect.sqlToQuery(query);
+            if (compiled.sql.startsWith('insert into "tags"')) {
+              const tagNames = compiled.params[0] as string[];
+              let insertedCount = 0;
+              for (const name of tagNames) {
+                if (!tagMap.has(name)) {
+                  tagSeq += 1;
+                  tagMap.set(name, `tag-${tagSeq}`);
+                  insertedCount += 1;
+                }
+              }
+              return { rows: [], rowCount: insertedCount };
+            }
+            if (compiled.sql.startsWith('insert into "post_tags"')) {
+              const hasSourceColumn = compiled.sql.includes('"source"');
+              const postId = compiled.params[0] as string;
+              const source = hasSourceColumn ? (compiled.params[1] as "manual" | "auto") : "manual";
+              const tagNames = (
+                hasSourceColumn ? compiled.params[2] : compiled.params[1]
+              ) as string[];
+              let insertedCount = 0;
+              for (const name of tagNames) {
+                const tagId = tagMap.get(name);
+                if (!tagId) continue;
+                const exists = postTagRows.some(
+                  (existing) => existing.postId === postId && existing.tagId === tagId,
+                );
+                if (!exists) {
+                  postTagRows.push({ postId, tagId, source });
+                  insertedCount += 1;
+                }
+              }
+              return { rows: [], rowCount: insertedCount };
+            }
+            throw new Error(`Unexpected execute SQL: ${compiled.sql}`);
+          },
           insert: (table: unknown) => ({
             values: (values: unknown) => {
               if (table === posts) {

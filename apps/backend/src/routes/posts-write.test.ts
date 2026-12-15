@@ -394,6 +394,7 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
                 for: (mode: string) => {
                   if (mode === "update") {
                     forUpdateCalled = true;
+                    selectedPostLockColumns.push(fields ? Object.keys(fields) : null);
                   }
                   return resolveRows();
                 },
