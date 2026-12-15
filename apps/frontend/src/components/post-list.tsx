@@ -1,14 +1,25 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import type { PostResponse } from "@logeek/shared";
 import { PostCard } from "@/components/post-card";
 import { PostDetailModal } from "@/components/post-detail-modal";
-import { TagFilter } from "@/components/tag-filter";
 import { PostEvents } from "@/lib/post-events";
+import { getTagColor } from "@/lib/tag-colors";
 
 type State =
-  { status: "loading" } | { status: "error" } | { status: "success"; posts: PostResponse[] };
+  | { status: "loading" }
+  | { status: "error" }
+  | { status: "success"; posts: PostResponse[] };
+
+export type SortOrder = "new" | "old" | "name";
 
 export function filterPosts(
   posts: PostResponse[],
@@ -21,8 +32,22 @@ export function filterPosts(
     (post) =>
       (status === "all" || post.status === status) &&
       (!tag || post.tags.some((value) => value.toLocaleLowerCase() === tag.toLocaleLowerCase())) &&
-      (!term || [post.title, ...post.tags].some((text) => text.toLocaleLowerCase().includes(term))),
+      (!term ||
+        [post.title, post.comment, ...post.tags].some((text) =>
+          text.toLocaleLowerCase().includes(term),
+        )),
   );
+}
+
+export function sortPosts(posts: PostResponse[], sort: SortOrder): PostResponse[] {
+  const copy = [...posts];
+  if (sort === "old") {
+    return copy.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+  if (sort === "name") {
+    return copy.sort((a, b) => a.title.localeCompare(b.title, "ja"));
+  }
+  return copy.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 export function getPostTags(posts: PostResponse[]): string[] {
@@ -36,17 +61,182 @@ export function getPostTags(posts: PostResponse[]): string[] {
   return [...tags.values()].sort((a, b) => a.localeCompare(b, "ja"));
 }
 
-export function PostGrid({ posts }: { posts: PostResponse[] }) {
+export function getTagCounts(posts: PostResponse[]): { tag: string; count: number }[] {
+  const counts = new Map<string, { tag: string; count: number }>();
+  for (const post of posts) {
+    const seenInPost = new Set<string>();
+    for (const rawTag of post.tags) {
+      const tag = rawTag.trim();
+      const key = tag.toLocaleLowerCase();
+      if (!tag || seenInPost.has(key)) continue;
+      seenInPost.add(key);
+      const existing = counts.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        counts.set(key, { tag, count: 1 });
+      }
+    }
+  }
+  return [...counts.values()].sort(
+    (a, b) => b.count - a.count || a.tag.localeCompare(b.tag, "ja"),
+  );
+}
+
+export function PostGrid({
+  posts,
+  indexLabels,
+  onTagClick,
+}: {
+  posts: PostResponse[];
+  indexLabels?: Map<string, string>;
+  onTagClick?: (tag: string) => void;
+}) {
   const [selectedPost, setSelectedPost] = useState<PostResponse | null>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const seenRef = useRef<Set<string>>(new Set());
+  const prevRectsRef = useRef<{
+    scrollX: number;
+    scrollY: number;
+    rects: Map<string, DOMRect>;
+  }>({ scrollX: 0, scrollY: 0, rects: new Map() });
+
+  useLayoutEffect(() => {
+    const grid = gridRef.current;
+    if (!grid) return;
+
+    const cards = Array.from(grid.querySelectorAll<HTMLElement>(".card"));
+    const reduceMotion =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
+
+    if (reduceMotion?.matches) {
+      cards.forEach((el) => {
+        el.classList.remove("motion-pending", "motion-in");
+        const id = el.dataset.id;
+        if (id) seenRef.current.add(id);
+      });
+      return;
+    }
+
+    let observer: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== "undefined") {
+      observer = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            const el = entry.target as HTMLElement;
+            const id = el.dataset.id;
+            if (id) seenRef.current.add(id);
+            el.classList.remove("motion-pending");
+            el.classList.add("motion-in");
+            el.addEventListener("animationend", () => el.classList.remove("motion-in"), {
+              once: true,
+            });
+            observer?.unobserve(el);
+          }
+        },
+        { threshold: 0.12 },
+      );
+    }
+
+    const { scrollX: prevScrollX, scrollY: prevScrollY, rects: previous } = prevRectsRef.current;
+    const currentScrollX = window.scrollX;
+    const currentScrollY = window.scrollY;
+
+    cards.forEach((el, index) => {
+      const id = el.dataset.id ?? "";
+      const old = previous.get(id);
+      const next = el.getBoundingClientRect();
+
+      el.style.setProperty("--enter-x", index % 2 === 0 ? "-30px" : "30px");
+      el.style.setProperty("--enter-delay", `${(index % 3) * 45}ms`);
+
+      if (old && seenRef.current.has(id) && typeof el.animate === "function") {
+        const dx = old.left + prevScrollX - (next.left + currentScrollX);
+        const dy = old.top + prevScrollY - (next.top + currentScrollY);
+        if (
+          (Math.abs(dx) > 1 || Math.abs(dy) > 1) &&
+          next.top < window.innerHeight &&
+          next.bottom > 0
+        ) {
+          el.animate([{ transform: `translate(${dx}px,${dy}px)` }, { transform: "none" }], {
+            duration: 260,
+            easing: "cubic-bezier(.22,.75,.25,1)",
+          });
+        }
+      } else if (!seenRef.current.has(id) && observer) {
+        el.classList.add("motion-pending");
+        observer.observe(el);
+      } else if (!observer) {
+        if (id) seenRef.current.add(id);
+      }
+    });
+
+    const handleReduceMotionChange = () => {
+      if (!reduceMotion?.matches) return;
+      observer?.disconnect();
+      cards.forEach((el) => {
+        el.classList.remove("motion-pending", "motion-in");
+        const id = el.dataset.id;
+        if (id) seenRef.current.add(id);
+      });
+    };
+
+    reduceMotion?.addEventListener("change", handleReduceMotionChange);
+
+    const nextRects = new Map<string, DOMRect>();
+    cards.forEach((el) => {
+      const id = el.dataset.id;
+      if (id && !el.classList.contains("motion-pending") && el.getClientRects().length) {
+        nextRects.set(id, el.getBoundingClientRect());
+      }
+    });
+    prevRectsRef.current = {
+      scrollX: currentScrollX,
+      scrollY: currentScrollY,
+      rects: nextRects,
+    };
+
+    return () => {
+      observer?.disconnect();
+      reduceMotion?.removeEventListener("change", handleReduceMotionChange);
+      const latestRects = new Map<string, DOMRect>();
+      cards.forEach((el) => {
+        const id = el.dataset.id;
+        if (id && !el.classList.contains("motion-pending") && el.getClientRects().length) {
+          latestRects.set(id, el.getBoundingClientRect());
+        }
+      });
+      prevRectsRef.current = {
+        scrollX: window.scrollX,
+        scrollY: window.scrollY,
+        rects: latestRects,
+      };
+    };
+  }, [posts]);
+
   return (
     <>
-      <div className="work-grid">
+      <div className="cards" ref={gridRef}>
         {posts.map((post) => (
-          <PostCard key={post.id} post={post} showDetail onOpen={() => setSelectedPost(post)} />
+          <PostCard
+            key={post.id}
+            post={post}
+            showDetail
+            indexLabel={indexLabels?.get(post.id)}
+            onOpen={() => setSelectedPost(post)}
+            onTagClick={onTagClick}
+          />
         ))}
       </div>
       {selectedPost && (
-        <PostDetailModal post={selectedPost} onClose={() => setSelectedPost(null)} />
+        <PostDetailModal
+          post={selectedPost}
+          onClose={() => setSelectedPost(null)}
+          onTagSelect={onTagClick}
+        />
       )}
     </>
   );
@@ -57,8 +247,15 @@ export function PostList() {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [tag, setTag] = useState("");
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [sort, setSort] = useState<SortOrder>("new");
   const events = useRef<PostEvents | null>(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const requestedTag = params.get("tag");
+    if (requestedTag) setTag(requestedTag);
+  }, []);
+
   useEffect(() => {
     const client = new PostEvents(setState);
     events.current = client;
@@ -68,124 +265,198 @@ export function PostList() {
       client.stop();
     };
   }, []);
-  const filtered = useMemo(
-    () => (state.status === "success" ? filterPosts(state.posts, query, status, tag) : []),
-    [state, query, status, tag],
+
+  const tagCounts = useMemo(
+    () => (state.status === "success" ? getTagCounts(state.posts) : []),
+    [state],
   );
-  const tags = useMemo(() => (state.status === "success" ? getPostTags(state.posts) : []), [state]);
-  const hasFilters = Boolean(query || tag || status !== "all");
+
+  const indexLabels = useMemo(() => {
+    const map = new Map<string, string>();
+    if (state.status !== "success") return map;
+    const chronological = [...state.posts].sort((a, b) =>
+      a.createdAt.localeCompare(b.createdAt),
+    );
+    chronological.forEach((post, index) => {
+      map.set(post.id, `#${String(index + 1).padStart(3, "0")}`);
+    });
+    return map;
+  }, [state]);
+
+  const filtered = useMemo(() => {
+    if (state.status !== "success") return [];
+    return sortPosts(filterPosts(state.posts, query, status, tag), sort);
+  }, [state, query, status, tag, sort]);
+
+  const totalCount = state.status === "success" ? state.posts.length : 0;
+
   const resetFilters = () => {
     setQuery("");
     setTag("");
     setStatus("all");
+    setSort("new");
   };
+
   return (
-    <main id="main-content" className="shell page gallery-page">
-      <div className="gallery-heading">
-        <h1>作品一覧</h1>
-        {state.status === "success" && <span aria-live="polite">{filtered.length}件</span>}
-        <button
-          type="button"
-          className="register-button"
-          onClick={() => dialog.current?.showModal()}
-        >
-          ＋ 作品を登録
-        </button>
-      </div>
-      <div className="gallery-controls">
-        <label className="sr-only" htmlFor="gallery-search">
-          作品名・技術タグで検索
-        </label>
-        <input
-          id="gallery-search"
-          type="search"
-          placeholder="作品名・技術タグで検索"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-        <label className="sr-only" htmlFor="gallery-sort">
-          並べ替え
-        </label>
-        <select id="gallery-sort" defaultValue="new">
-          <option value="new">並べ替え：新着順</option>
-          <option disabled>人気順（準備中）</option>
-          <option disabled>コメント数順（準備中）</option>
-        </select>
-        <label className="sr-only" htmlFor="gallery-status">
-          公開状態
-        </label>
-        <select
-          id="gallery-status"
-          value={status}
-          onChange={(event) => setStatus(event.target.value)}
-        >
-          <option value="all">ステータス：すべて</option>
-          <option value="published">公開中</option>
-          <option value="wip">開発中</option>
-        </select>
-      </div>
-      {state.status === "success" && (
-        <div className="gallery-filter-actions">
-          <TagFilter tags={tags} selectedTag={tag} onChange={setTag} />
-          {hasFilters && (
-            <button type="button" onClick={resetFilters}>
-              条件をリセット
-            </button>
+    <main id="main-content" className="wrap">
+      <div className="pagehead">
+        <h1>
+          作品一覧{" "}
+          {state.status === "success" && (
+            <span className="number" aria-live="polite">
+              {filtered.length}件
+            </span>
           )}
-        </div>
-      )}
-      <div className="gallery-categories" aria-label="カテゴリ">
-        <span className="category-active">すべて</span>
-        <span>カテゴリ絞り込み・開発形態は準備中</span>
+        </h1>
+        <span className="note">LoGeek Gallery</span>
       </div>
-      <section id="works" aria-label="作品一覧">
-        {state.status === "loading" && (
-          <p role="status" className="muted">
-            作品を読み込んでいます...
-          </p>
-        )}
-        {state.status === "error" && (
-          <div className="empty" role="alert">
-            <p>作品を読み込めませんでした。時間をおいてもう一度お試しください。</p>
-            <button
-              type="button"
-              onClick={() => {
-                setState({ status: "loading" });
-                void events.current?.sync();
-              }}
-            >
-              再読み込み
+
+      <div className="workspace">
+        <aside className="side" aria-label="絞り込み">
+          <div className="sidehead">
+            絞り込み
+            <button type="button" className="reset" onClick={resetFilters}>
+              リセット
             </button>
           </div>
-        )}
-        {state.status === "success" &&
-          (filtered.length ? (
-            <PostGrid posts={filtered} />
-          ) : (
-            <div className="empty">
-              {state.posts.length ? "条件に合う作品がありません。" : "作品はまだありません。"}
+          <label className="search">
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              aria-hidden="true"
+            >
+              <circle cx="10.5" cy="10.5" r="6.5" />
+              <path d="m16 16 5 5" />
+            </svg>
+            <input
+              id="gallery-search"
+              type="search"
+              aria-label="作品を検索"
+              placeholder="作品名・技術タグ"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </label>
+          <h2>技術タグ</h2>
+          <div className="techlist">
+            <button
+              type="button"
+              className={`tech ${tag === "" ? "active" : ""}`}
+              aria-pressed={tag === ""}
+              onClick={() => setTag("")}
+            >
+              <span className="dot" style={{ "--tagcolor": "#a4acb7" } as CSSProperties} />
+              すべての技術
+              <span className="cnt">{totalCount}</span>
+            </button>
+            {tagCounts.map((item) => {
+              const isSelected = tag.toLocaleLowerCase() === item.tag.toLocaleLowerCase();
+              return (
+                <button
+                  key={item.tag}
+                  type="button"
+                  className={`tech ${isSelected ? "active" : ""}`}
+                  aria-pressed={isSelected}
+                  onClick={() => setTag(item.tag)}
+                >
+                  <span
+                    className="dot"
+                    style={{ "--tagcolor": getTagColor(item.tag) } as CSSProperties}
+                  />
+                  {item.tag}
+                  <span className="cnt">{item.count}</span>
+                </button>
+              );
+            })}
+          </div>
+          <p className="smallnote">技術タグから関連する作品を探せます。</p>
+        </aside>
+
+        <section id="works" aria-label="作品一覧">
+          <div className="toolbar">
+            <div className="tabs" role="group" aria-label="公開状態">
+              <button
+                type="button"
+                className={`tab ${status === "all" ? "active" : ""}`}
+                aria-pressed={status === "all"}
+                onClick={() => setStatus("all")}
+              >
+                すべて
+              </button>
+              <button
+                type="button"
+                className={`tab ${status === "published" ? "active" : ""}`}
+                aria-pressed={status === "published"}
+                onClick={() => setStatus("published")}
+              >
+                公開中
+              </button>
+              <button
+                type="button"
+                className={`tab ${status === "wip" ? "active" : ""}`}
+                aria-pressed={status === "wip"}
+                onClick={() => setStatus("wip")}
+              >
+                開発中
+              </button>
             </div>
-          ))}
-      </section>
-      <dialog ref={dialog} className="register-dialog" aria-labelledby="register-title">
-        <div className="dialog-heading">
-          <h2 id="register-title">作品の登録方法</h2>
-          <form method="dialog">
-            <button aria-label="閉じる">×</button>
-          </form>
-        </div>
-        <p>サークルメンバーは、Discordの登録が許可されたチャンネルから作品を登録できます。</p>
-        <ol>
-          <li>
-            登録用チャンネルで <code>/register</code> を実行します。
-          </li>
-          <li>フォームにタイトルと作品URLを入力します。コメントとタグは任意です。</li>
-          <li>公開ステータスを選んで送信します。未選択の場合は「開発中」になります。</li>
-        </ol>
-        <p>
-          接続中は作品一覧が自動更新されます。反映されない場合はページを再読み込みしてください。
-        </p>
-      </dialog>
+            <label className="sort">
+              <span>並べ替え</span>
+              <select
+                id="gallery-sort"
+                aria-label="並べ替え"
+                value={sort}
+                onChange={(event) => setSort(event.target.value as SortOrder)}
+              >
+                <option value="new">新着順</option>
+                <option value="old">古い順</option>
+                <option value="name">作品名順</option>
+              </select>
+            </label>
+          </div>
+
+          {state.status === "loading" && (
+            <div className="empty" role="status">
+              作品を読み込んでいます...
+            </div>
+          )}
+
+          {state.status === "error" && (
+            <div className="empty" role="alert">
+              <p>作品を読み込めませんでした。時間をおいてもう一度お試しください。</p>
+              <button
+                type="button"
+                className="retry-button"
+                onClick={() => {
+                  setState({ status: "loading" });
+                  void events.current?.sync();
+                }}
+              >
+                再読み込み
+              </button>
+            </div>
+          )}
+
+          {state.status === "success" &&
+            (filtered.length ? (
+              <PostGrid
+                posts={filtered}
+                indexLabels={indexLabels}
+                onTagClick={(selectedTag) => setTag(selectedTag)}
+              />
+            ) : (
+              <div className="empty">
+                {state.posts.length
+                  ? "条件に一致する作品はありません。"
+                  : "作品はまだありません。"}
+              </div>
+            ))}
+        </section>
+      </div>
     </main>
   );
 }

@@ -20,7 +20,7 @@ describe("PostDetailModal", () => {
     const html = renderToStaticMarkup(<PostDetailModal post={post} onClose={() => {}} />);
     expect(html).toContain("&lt;作品&gt;");
     expect(html).toContain("作品の説明\n全文");
-    expect(html).toContain("#CSS");
+    expect(html).toContain("CSS");
     expect(html).toContain("開発中");
     expect(html).toContain('src="https://example.com/image.png"');
     expect(html).not.toContain("画像なし");
