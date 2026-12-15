@@ -82,9 +82,28 @@ describe("PostCard", () => {
 
   it("shows sample tags as labels and keeps the detail link", () => {
     const html = renderToStaticMarkup(<PostCard post={post} />);
-    expect(html).toContain("<span>#React</span>");
+    expect(html).toContain(">#React</span>");
     expect(html).not.toContain("/?tag=");
     expect(html).toContain(`href="/posts/${post.id}"`);
+    expect(html).toContain("NODE 01");
+  });
+
+  it("renders author displayName and safe GitHub / X links when registered", () => {
+    const html = renderToStaticMarkup(
+      <PostCard
+        post={{
+          ...post,
+          author: {
+            displayName: "Kento",
+            githubUrl: "https://github.com/kento-dev",
+            xUrl: "https://x.com/kento_x",
+          },
+        }}
+      />,
+    );
+    expect(html).toContain("Kento");
+    expect(html).toContain('href="https://github.com/kento-dev"');
+    expect(html).toContain('href="https://x.com/kento_x"');
   });
 
   it("escapes user content instead of interpreting HTML", () => {

@@ -172,4 +172,73 @@ describe("postReadService", () => {
     const service = createPostReadService(repository);
     await expect(service.listPosts()).rejects.toBeInstanceOf(ZodError);
   });
+
+  it("authors テーブル由来の公開プロフィール（displayName / githubUrl / xUrl）を付与し、未登録は省略・42501時はフォールバックする", async () => {
+    const postWithAuthor = "550e8400-e29b-41d4-a716-446655440011";
+    const postWithoutProfile = "550e8400-e29b-41d4-a716-446655440012";
+
+    const service = createPostReadService({
+      findLatestPostRows: vi.fn().mockResolvedValue([
+        {
+          id: postWithAuthor,
+          title: "プロフィール連携作品",
+          url: "https://example.com/with-author",
+          comment: "作者情報あり",
+          status: "published" as const,
+          ogpImageUrl: null,
+          createdAt: new Date("2026-12-15T10:00:00.000Z"),
+          updatedAt: new Date("2026-12-15T10:00:00.000Z"),
+          tagName: "TypeScript",
+          authorDisplayName: "Kento",
+          authorGithubUsername: "kento-dev",
+          authorXUsername: "kento_x",
+        },
+        {
+          id: postWithoutProfile,
+          title: "未登録作者作品",
+          url: "https://example.com/no-profile",
+          comment: "",
+          status: "wip" as const,
+          ogpImageUrl: null,
+          createdAt: new Date("2026-12-15T09:00:00.000Z"),
+          updatedAt: new Date("2026-12-15T09:00:00.000Z"),
+          tagName: null,
+          authorDisplayName: null,
+          authorGithubUsername: null,
+          authorXUsername: null,
+        },
+      ]),
+    });
+
+    const result = await service.listPosts();
+    expect(result.posts).toEqual([
+      {
+        id: postWithAuthor,
+        title: "プロフィール連携作品",
+        url: "https://example.com/with-author",
+        comment: "作者情報あり",
+        status: "published",
+        tags: ["TypeScript"],
+        ogpImageUrl: null,
+        author: {
+          displayName: "Kento",
+          githubUrl: "https://github.com/kento-dev",
+          xUrl: "https://x.com/kento_x",
+        },
+        createdAt: "2026-12-15T10:00:00.000Z",
+        updatedAt: "2026-12-15T10:00:00.000Z",
+      },
+      {
+        id: postWithoutProfile,
+        title: "未登録作者作品",
+        url: "https://example.com/no-profile",
+        comment: "",
+        status: "wip",
+        tags: [],
+        ogpImageUrl: null,
+        createdAt: "2026-12-15T09:00:00.000Z",
+        updatedAt: "2026-12-15T09:00:00.000Z",
+      },
+    ]);
+  });
 });

@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { httpUrlSchema } from "./post-schema";
+import { AUTHOR_DISPLAY_NAME_MAX_LENGTH, httpUrlSchema } from "./post-schema";
 
-export const AUTHOR_DISPLAY_NAME_MAX_LENGTH = 50;
+export { AUTHOR_DISPLAY_NAME_MAX_LENGTH };
 export const GITHUB_USERNAME_MAX_LENGTH = 39;
 export const X_USERNAME_MAX_LENGTH = 30;
 

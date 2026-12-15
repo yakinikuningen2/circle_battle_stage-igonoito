@@ -150,6 +150,7 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
         result: committed,
         tagVersion,
         authorGithubUsername,
+        publicAuthor,
       } = await runWithDb((db) => commitPostCreationPhase1(input, db, { idempotencyKey }));
       if (committed.replayed) {
         result = committed;
@@ -158,6 +159,7 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
           extractMetadata: deps.extractMetadata,
           expectedTagVersion: tagVersion,
           authorGithubUsername,
+          publicAuthor,
           githubToken,
         });
         // Idempotency-Key 指定時は #47 の応答同一性を保つため確定済みレスポンスをそのまま返す

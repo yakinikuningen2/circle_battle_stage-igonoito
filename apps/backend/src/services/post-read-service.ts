@@ -1,5 +1,7 @@
 import {
   authorPostsListResponseSchema,
+  buildGitHubProfileUrl,
+  buildXProfileUrl,
   ownedPostResponseSchema,
   postResponseSchema,
   postsListResponseSchema,
@@ -8,10 +10,11 @@ import {
   type PostResponse,
   type PostStatus,
   type PostsListResponse,
+  type PublicPostAuthor,
 } from "@logeek/shared";
 import { asc, desc, eq } from "drizzle-orm";
 import { getDb, type Database } from "../db/client";
-import { postTags, posts, tags, type PostTagSource } from "../db/schema";
+import { authors, postTags, posts, tags, type PostTagSource } from "../db/schema";
 import { AppError } from "../errors/app-error";
 
 export const DEFAULT_AUTHOR_POSTS_LIMIT = 25;
@@ -27,6 +30,9 @@ export interface JoinedPostTagRow {
   createdAt: Date;
   updatedAt: Date;
   tagName: string | null;
+  authorDisplayName?: string | null;
+  authorGithubUsername?: string | null;
+  authorXUsername?: string | null;
 }
 
 export interface JoinedOwnedPostTagRow extends JoinedPostTagRow {
@@ -72,6 +78,29 @@ export const buildLatestPostsQuery = (db: Database) => {
       tagName: tags.name,
     })
     .from(posts)
+    .leftJoin(postTags, eq(posts.id, postTags.postId))
+    .leftJoin(tags, eq(postTags.tagId, tags.id))
+    .orderBy(desc(posts.createdAt), desc(posts.id), asc(tags.name));
+};
+
+export const buildLatestPostsWithAuthorsQuery = (db: Database) => {
+  return db
+    .select({
+      id: posts.id,
+      title: posts.title,
+      url: posts.url,
+      comment: posts.comment,
+      status: posts.status,
+      ogpImageUrl: posts.ogpImageUrl,
+      createdAt: posts.createdAt,
+      updatedAt: posts.updatedAt,
+      tagName: tags.name,
+      authorDisplayName: authors.displayName,
+      authorGithubUsername: authors.githubUsername,
+      authorXUsername: authors.xUsername,
+    })
+    .from(posts)
+    .leftJoin(authors, eq(posts.authorDiscordId, authors.discordUserId))
     .leftJoin(postTags, eq(posts.id, postTags.postId))
     .leftJoin(tags, eq(postTags.tagId, tags.id))
     .orderBy(desc(posts.createdAt), desc(posts.id), asc(tags.name));
@@ -144,14 +173,42 @@ export const buildPostByIdWithAuthorQuery = (db: Database, postId: string) => {
     .orderBy(asc(tags.name));
 };
 
+const isMissingAuthorsAccessError = (error: unknown): boolean => {
+  const candidates: unknown[] = [
+    error,
+    typeof error === "object" && error !== null ? (error as { cause?: unknown }).cause : undefined,
+  ];
+  return candidates.some((candidate) => {
+    if (typeof candidate !== "object" || candidate === null) return false;
+    const code = (candidate as { code?: unknown }).code;
+    return code === "42501" || code === "42P01";
+  });
+};
+
 export const createDrizzlePostReadRepository = (
   getDatabase: () => Database = getDb,
 ): Required<PostReadRepository> => ({
-  findPublicPostRowsById: async (postId) =>
-    buildLatestPostsQuery(getDatabase()).where(eq(posts.id, postId)),
+  findPublicPostRowsById: async (postId) => {
+    const db = getDatabase();
+    try {
+      return await buildLatestPostsWithAuthorsQuery(db).where(eq(posts.id, postId));
+    } catch (error: unknown) {
+      if (isMissingAuthorsAccessError(error)) {
+        return buildLatestPostsQuery(db).where(eq(posts.id, postId));
+      }
+      throw error;
+    }
+  },
   findLatestPostRows: async () => {
     const db = getDatabase();
-    return buildLatestPostsQuery(db);
+    try {
+      return await buildLatestPostsWithAuthorsQuery(db);
+    } catch (error: unknown) {
+      if (isMissingAuthorsAccessError(error)) {
+        return buildLatestPostsQuery(db);
+      }
+      throw error;
+    }
   },
   findAuthorPostRows: async (authorDiscordId: string, limit?: number) => {
     const db = getDatabase();
@@ -171,9 +228,21 @@ interface GroupedPostAccumulator {
   status: PostStatus;
   tags: string[];
   ogpImageUrl: string | null;
+  author?: PublicPostAuthor | null;
   createdAt: string;
   updatedAt: string;
 }
+
+const resolveJoinedRowAuthor = (row: JoinedPostTagRow): PublicPostAuthor | undefined => {
+  if (typeof row.authorDisplayName !== "string" || row.authorDisplayName.trim().length === 0) {
+    return undefined;
+  }
+  return {
+    displayName: row.authorDisplayName,
+    githubUrl: buildGitHubProfileUrl(row.authorGithubUsername ?? null),
+    xUrl: buildXProfileUrl(row.authorXUsername ?? null),
+  };
+};
 
 const groupJoinedPostRows = (rows: JoinedPostTagRow[]): GroupedPostAccumulator[] => {
   const postsById = new Map<string, GroupedPostAccumulator>();
@@ -181,6 +250,7 @@ const groupJoinedPostRows = (rows: JoinedPostTagRow[]): GroupedPostAccumulator[]
   for (const row of rows) {
     let entry = postsById.get(row.id);
     if (!entry) {
+      const author = resolveJoinedRowAuthor(row);
       entry = {
         id: row.id,
         title: row.title,
@@ -189,6 +259,7 @@ const groupJoinedPostRows = (rows: JoinedPostTagRow[]): GroupedPostAccumulator[]
         status: row.status,
         tags: [],
         ogpImageUrl: row.ogpImageUrl,
+        ...(author !== undefined ? { author } : {}),
         createdAt: row.createdAt.toISOString(),
         updatedAt: row.updatedAt.toISOString(),
       };

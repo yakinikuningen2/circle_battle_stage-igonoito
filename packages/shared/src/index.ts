@@ -55,6 +55,7 @@ export {
   postResponseSchema,
   postStatusSchema,
   postsListResponseSchema,
+  publicPostAuthorSchema,
   tagNameSchema,
   updatePostInputSchema,
   type AuthorPostsListResponse,
@@ -65,6 +66,7 @@ export {
   type PostResponse,
   type PostStatus,
   type PostsListResponse,
+  type PublicPostAuthor,
   type UpdatePostInput,
 } from "./post-schema";
 export {

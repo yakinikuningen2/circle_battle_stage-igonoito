@@ -4,6 +4,8 @@ export const POST_STATUSES = ["wip", "published"] as const;
 
 export const postStatusSchema = z.enum(POST_STATUSES);
 
+export const AUTHOR_DISPLAY_NAME_MAX_LENGTH = 50;
+
 export const httpUrlSchema = z
   .string()
   .trim()
@@ -94,6 +96,12 @@ export const authorPostsQueryInputSchema = z.object({
   limit: z.number().int().min(1).max(25).optional(),
 });
 
+export const publicPostAuthorSchema = z.object({
+  displayName: z.string().min(1).max(AUTHOR_DISPLAY_NAME_MAX_LENGTH),
+  githubUrl: httpUrlSchema.nullable(),
+  xUrl: httpUrlSchema.nullable(),
+});
+
 export const postResponseSchema = z.object({
   id: z.string().uuid(),
   title: z.string(),
@@ -102,6 +110,7 @@ export const postResponseSchema = z.object({
   status: postStatusSchema,
   tags: z.array(tagNameSchema),
   ogpImageUrl: httpUrlSchema.nullable(),
+  author: publicPostAuthorSchema.nullable().optional(),
   createdAt: isoUtcDatetimeSchema,
   updatedAt: isoUtcDatetimeSchema,
 });
@@ -119,6 +128,7 @@ export const authorPostsListResponseSchema = postsListResponseSchema.extend({
 });
 
 export type PostStatus = z.infer<typeof postStatusSchema>;
+export type PublicPostAuthor = z.infer<typeof publicPostAuthorSchema>;
 export type CreatePostInput = z.infer<typeof createPostInputSchema>;
 export type UpdatePostInput = z.infer<typeof updatePostInputSchema>;
 export type DeletePostInput = z.infer<typeof deletePostInputSchema>;

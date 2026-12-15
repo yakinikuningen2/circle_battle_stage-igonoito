@@ -32,12 +32,26 @@ describe("PostDetailModal", () => {
   it("does not create image or external link elements for unsafe or missing URLs", () => {
     const html = renderToStaticMarkup(
       <PostDetailModal
-        post={{ ...post, url: "javascript:alert(1)", ogpImageUrl: null }}
+        post={{
+          ...post,
+          url: "javascript:alert(1)",
+          ogpImageUrl: null,
+          author: {
+            displayName: "Kento",
+            githubUrl: "https://github.com/kento-dev",
+            xUrl: null,
+          },
+        }}
         onClose={() => {}}
       />,
     );
     expect(html).not.toContain("<img");
+    expect(html).toContain("<svg");
     expect(html).not.toContain("画像なし");
-    expect(html).not.toContain("<a ");
+    expect(html).not.toContain("javascript:");
+    expect(html).not.toContain("作品を開く");
+    expect(html).toContain(`href="/posts/${post.id}"`);
+    expect(html).toContain("Kento");
+    expect(html).toContain('href="https://github.com/kento-dev"');
   });
 });

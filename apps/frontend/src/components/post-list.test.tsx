@@ -47,6 +47,21 @@ describe("filterPosts", () => {
     expect(filterPosts(posts, "番号 1", "published", "TYPESCRIPT")).toEqual([posts[1]]);
     expect(filterPosts(posts, "", "all", "")).toEqual(posts);
   });
+
+  it("matches author displayName in search query and renders Orbital Spine without register/edit dialogs", () => {
+    const posts = makePosts(2);
+    posts[0]!.author = { displayName: "Sora", githubUrl: null, xUrl: null };
+    posts[1]!.author = { displayName: "Yui", githubUrl: "https://github.com/yui", xUrl: null };
+    expect(filterPosts(posts, "yui", "all")).toEqual([posts[1]]);
+
+    const html = renderToStaticMarkup(<PostGrid posts={posts} />);
+    expect(html).toContain("NODE 01");
+    expect(html).toContain("NODE 02");
+    expect(html).toContain("from-left");
+    expect(html).toContain("from-right");
+    expect(html).not.toContain("作品を登録");
+    expect(html).not.toContain("掲載内容を編集");
+  });
 });
 
 describe("tag selection", () => {

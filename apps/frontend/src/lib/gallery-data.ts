@@ -1,7 +1,7 @@
 import type { PostResponse } from "@logeek/shared";
 import { demoPosts } from "./demo-posts";
 
-export type GalleryPost = PostResponse & {
+export type GalleryPost = Omit<PostResponse, "author"> & {
   author: { id: string; name: string; bio: string };
   description: string;
   likes: number;
