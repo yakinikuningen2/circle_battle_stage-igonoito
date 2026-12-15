@@ -128,4 +128,15 @@ describe("PostCard", () => {
       expect(svg).not.toMatch(/\b(?:height|width)="-/);
     }
   });
+
+  it("renders orb-node-dot for both left and right timeline entries without SSR waiting state", () => {
+    const leftHtml = renderToStaticMarkup(<PostCard post={post} index={0} />);
+    const rightHtml = renderToStaticMarkup(<PostCard post={post} index={1} />);
+    expect(leftHtml).toContain("from-left");
+    expect(leftHtml).toContain("orb-node-dot");
+    expect(leftHtml).not.toContain("waiting");
+    expect(rightHtml).toContain("from-right");
+    expect(rightHtml).toContain("orb-node-dot");
+    expect(rightHtml).not.toContain("waiting");
+  });
 });

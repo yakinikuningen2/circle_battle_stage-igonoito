@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { httpUrlSchema, type PostResponse } from "@logeek/shared";
 import Link from "next/link";
 import { AuthorByline } from "@/components/author-byline";
@@ -17,6 +17,9 @@ export function PostDetailModal({
   showDetailLink?: boolean;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const shadeRef = useRef<HTMLDivElement>(null);
+  const closingRef = useRef(false);
   const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
   const safeUrl = httpUrlSchema.safeParse(post.url);
   const safeImage = post.ogpImageUrl ? httpUrlSchema.safeParse(post.ogpImageUrl) : null;
@@ -30,29 +33,91 @@ export function PostDetailModal({
     timeZone: "Asia/Tokyo",
   }).format(new Date(post.createdAt));
 
+  const animateDrawer = useCallback((opening: boolean): Animation | null => {
+    const panel = panelRef.current;
+    const shade = shadeRef.current;
+    if (!panel || !shade || typeof window === "undefined") return null;
+    const motionOk =
+      typeof window.matchMedia !== "function" ||
+      window.matchMedia("(prefers-reduced-motion: no-preference)").matches;
+    if (!motionOk || typeof panel.animate !== "function" || typeof shade.animate !== "function") {
+      return null;
+    }
+
+    const startTransform = opening ? "translateX(100%)" : getComputedStyle(panel).transform;
+    const startOpacity = opening ? "0" : getComputedStyle(shade).opacity;
+    for (const node of [panel, shade]) {
+      node.getAnimations?.().forEach((animation) => animation.cancel());
+    }
+
+    const options: KeyframeAnimationOptions = opening
+      ? { duration: 420, easing: "cubic-bezier(.2,.78,.2,1)" }
+      : { duration: 265, easing: "cubic-bezier(.4,0,.65,1)", fill: "forwards" };
+
+    shade.animate([{ opacity: startOpacity }, { opacity: opening ? "1" : "0" }], options);
+    return panel.animate(
+      [{ transform: startTransform }, { transform: opening ? "none" : "translateX(100%)" }],
+      options,
+    );
+  }, []);
+
+  const requestClose = useCallback(async () => {
+    const dialog = dialogRef.current;
+    if (!dialog || !dialog.open || closingRef.current) return;
+    closingRef.current = true;
+    const animation = animateDrawer(false);
+    if (animation) {
+      await animation.finished.catch(() => {});
+    }
+    if (dialog.open) {
+      dialog.close();
+    }
+  }, [animateDrawer]);
+
   useEffect(() => {
     const dialog = dialogRef.current;
+    const panel = panelRef.current;
+    const shade = shadeRef.current;
+    closingRef.current = false;
     if (dialog && !dialog.open) {
       dialog.showModal();
+      if (panel) {
+        panel.scrollTop = 0;
+      }
+      animateDrawer(true);
     }
-  }, []);
+    return () => {
+      for (const node of [panel, shade]) {
+        node?.getAnimations?.().forEach((animation) => animation.cancel());
+      }
+    };
+  }, [animateDrawer]);
 
   return (
     <dialog
       ref={dialogRef}
       className="detail-modal"
       aria-labelledby="post-modal-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        void requestClose();
+      }}
       onClose={onClose}
     >
-      <div className="detail-shade" aria-hidden="true" onClick={() => dialogRef.current?.close()} />
-      <div className="detail-panel">
+      <div
+        ref={shadeRef}
+        className="detail-shade"
+        aria-hidden="true"
+        onClick={() => void requestClose()}
+      />
+      <div ref={panelRef} className="detail-panel">
         <div className="detail-head">
           <span className="font-mono text-[11px] text-cyan">WORK DETAIL</span>
           <button
             type="button"
             className="detail-close-btn"
             aria-label="閉じる"
-            onClick={() => dialogRef.current?.close()}
+            onClick={() => void requestClose()}
           >
             <svg
               width="20"

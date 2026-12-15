@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChallengeRail } from "./challenge-rail";
 import { publicChallengeSchema, type PublicChallenge, type PostResponse } from "@logeek/shared";
 import { PostCard } from "@/components/post-card";
@@ -68,6 +68,8 @@ function getQuickFilterTags(posts: PostResponse[]): string[] {
 
 export function PostGrid({ posts, finishedId }: { posts: PostResponse[]; finishedId?: string }) {
   const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const observerRef = useRef<IntersectionObserver | null>(null);
   const selectedPost = useMemo(
     () => (selectedPostId ? (posts.find((post) => post.id === selectedPostId) ?? null) : null),
     [posts, selectedPostId],
@@ -80,9 +82,98 @@ export function PostGrid({ posts, finishedId }: { posts: PostResponse[]; finishe
     }
   }, [selectedPostId, selectedPost]);
 
+  const observeNewItems = useCallback(() => {
+    const container = gridRef.current;
+    const observer = observerRef.current;
+    if (!container || !observer) return;
+    for (const item of container.querySelectorAll<HTMLElement>(".orb-item")) {
+      if (!item.classList.contains("entered") && !item.classList.contains("waiting")) {
+        item.classList.add("waiting");
+        observer.observe(item);
+      }
+    }
+  }, []);
+
+  // スクロール位置に応じて .orb-item の waiting / entered を切り替え、左右スライドインを発火させる
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      !("IntersectionObserver" in window) ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
+    }
+
+    const motionQuery = window.matchMedia("(prefers-reduced-motion: no-preference)");
+    const revealRatio = 0.12;
+
+    const startObserving = () => {
+      observerRef.current?.disconnect();
+      observerRef.current = null;
+      const container = gridRef.current;
+      if (!container) return;
+
+      if (!motionQuery.matches) {
+        for (const item of container.querySelectorAll<HTMLElement>(".orb-item")) {
+          item.classList.remove("waiting", "entered");
+        }
+        return;
+      }
+
+      const headerHeight = document.querySelector("header")?.offsetHeight ?? 0;
+      const observer = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            const target = entry.target as HTMLElement;
+            if (!entry.isIntersecting) {
+              target.classList.remove("entered");
+              target.classList.add("waiting");
+            } else if (
+              entry.intersectionRatio >= revealRatio ||
+              entry.boundingClientRect.top < window.innerHeight * 0.85
+            ) {
+              target.classList.remove("waiting");
+              target.classList.add("entered");
+            }
+          }
+        },
+        { rootMargin: `-${headerHeight}px 0px 0px 0px`, threshold: [0, revealRatio] },
+      );
+
+      observerRef.current = observer;
+      observeNewItems();
+    };
+
+    startObserving();
+    motionQuery.addEventListener?.("change", startObserving);
+
+    return () => {
+      motionQuery.removeEventListener?.("change", startObserving);
+      observerRef.current?.disconnect();
+      observerRef.current = null;
+    };
+  }, [observeNewItems]);
+
+  useEffect(() => {
+    observeNewItems();
+  }, [posts, observeNewItems]);
+
   return (
     <>
-      <div className="relative py-2 flex flex-col gap-8 md:gap-5">
+      <div
+        ref={gridRef}
+        className="relative py-2 flex flex-col gap-8 md:gap-5"
+        onFocusCapture={(event) => {
+          const item =
+            event.target instanceof HTMLElement
+              ? event.target.closest<HTMLElement>(".orb-item")
+              : null;
+          if (item?.classList.contains("waiting")) {
+            item.classList.remove("waiting");
+            item.classList.add("entered");
+          }
+        }}
+      >
         <svg
           className="hidden md:block absolute left-1/2 -translate-x-1/2 top-0 bottom-0 w-20 h-full pointer-events-none"
           preserveAspectRatio="none"
