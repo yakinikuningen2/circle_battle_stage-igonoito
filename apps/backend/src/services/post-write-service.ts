@@ -829,16 +829,18 @@ export const enrichPostMetadataBestEffort = async (
   let extracted: ExtractedMetadata;
   try {
     // 正常な0件取得（空オブジェクト返却）と取得失敗（例外）を区別するため extractMetadataFromUrl を使用する
+    const isDefaultExtractor = options.extractMetadata === undefined;
     const extractor = options.extractMetadata ?? extractMetadataFromUrl;
-    const hasExtractorOptions =
-      options.authorGithubUsername !== undefined || options.githubToken !== undefined;
+    const extractorOptions = {
+      ...(options.authorGithubUsername !== undefined
+        ? { authorGithubUsername: options.authorGithubUsername }
+        : {}),
+      ...(options.githubToken !== undefined ? { githubToken: options.githubToken } : {}),
+      ...(isDefaultExtractor ? { allowPublicWebFetch: true } : {}),
+    };
+    const hasExtractorOptions = Object.keys(extractorOptions).length > 0;
     extracted = hasExtractorOptions
-      ? await extractor(post.url, {
-          ...(options.authorGithubUsername !== undefined
-            ? { authorGithubUsername: options.authorGithubUsername }
-            : {}),
-          ...(options.githubToken !== undefined ? { githubToken: options.githubToken } : {}),
-        })
+      ? await extractor(post.url, extractorOptions)
       : await extractor(post.url);
   } catch (error: unknown) {
     console.warn("Metadata extraction failed after post commit", {

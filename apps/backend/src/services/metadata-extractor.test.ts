@@ -3357,4 +3357,118 @@ describe("post-write-service とメタデータ抽出連携", () => {
       "CSS",
     ]);
   });
+
+  it("allowPublicWebFetch 有効時は Vercel / GitHub Pages / 一般公開 HTTPS URL から OGP 画像と技術タグを抽出し、Web 取得失敗時も GitHub 解析と既存 OGP を維持する", async () => {
+    const publicFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "https://momijyu-hibana.vercel.app/login/") {
+        return new Response(
+          `<html><head><meta property="og:image" content="/og-cover.png" /><script src="/_next/static/chunks/app.js"></script></head><body><script id="__NEXT_DATA__" type="application/json">{}</script></body></html>`,
+          {
+            status: 200,
+            headers: {
+              "Content-Type": "text/html; charset=utf-8",
+              "X-Vercel-Id": "hnd1::1",
+            },
+          },
+        );
+      }
+      if (url === "https://alice.github.io/my-game/") {
+        return new Response(
+          `<html><head><meta name="twitter:image" content="https://cdn.alice.dev/game-og.png" /></head></html>`,
+          {
+            status: 200,
+            headers: { "Content-Type": "text/html" },
+          },
+        );
+      }
+      if (url === "https://api.github.com/repos/alice/my-game/languages") {
+        return new Response(JSON.stringify({ TypeScript: 12000 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("Forbidden", { status: 403 });
+    });
+
+    const vercelExtracted = await extractMetadataFromUrl(
+      "https://momijyu-hibana.vercel.app/login/",
+      {
+        allowPublicWebFetch: true,
+        resolveDnsIps: async () => ["76.76.21.21"],
+        fetchFn: publicFetch,
+      },
+    );
+    expect(vercelExtracted).toEqual({
+      tags: ["Next.js", "Vercel"],
+      ogpImageUrl: "https://momijyu-hibana.vercel.app/og-cover.png",
+    });
+
+    const pagesExtracted = await extractMetadataFromUrl("https://alice.github.io/my-game/", {
+      allowPublicWebFetch: true,
+      resolveDnsIps: async () => ["185.199.108.153"],
+      fetchFn: publicFetch,
+    });
+    expect(pagesExtracted).toEqual({
+      tags: ["TypeScript", "GitHub Pages"],
+      ogpImageUrl: "https://cdn.alice.dev/game-og.png",
+    });
+
+    // 一般サイトの HTTP 403 / DNS Rebinding 失敗時も例外にせず既存 OGP 保護とホスティング・GitHub 抽出を継続する
+    const blockedDnsExtracted = await extractMetadataFromUrl("https://blocked-app.vercel.app/", {
+      allowPublicWebFetch: true,
+      resolveDnsIps: async () => ["127.0.0.1"],
+      fetchFn: publicFetch,
+    });
+    expect(blockedDnsExtracted).toEqual({
+      tags: ["Vercel"],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    });
+  });
+
+  it("createPost の既定抽出経路（Workers 環境模擬）で一般公開 Vercel URL から OGP 画像と技術タグを自動保存する", async () => {
+    const fake = createMinimalWriteFakeDb();
+    const originalFetch = globalThis.fetch;
+    const originalWebSocketPair = (globalThis as { WebSocketPair?: unknown }).WebSocketPair;
+
+    (globalThis as { WebSocketPair?: unknown }).WebSocketPair = class MockWebSocketPair {};
+    globalThis.fetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(
+        `<html><head><meta property="og:image" content="https://cdn.showcase.dev/preview.jpg" /><script src="/_next/static/main.js"></script></head><body><script id="__NEXT_DATA__" type="application/json">{}</script></body></html>`,
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "X-Vercel-Id": "hnd1::2",
+          },
+        },
+      ),
+    );
+
+    try {
+      const created = await createPost(
+        {
+          title: "OGP自動取得テスト作品",
+          url: "https://public-showcase.vercel.app/",
+          comment: "OGP自動保存",
+          status: "published",
+          tags: ["Portfolio"],
+          authorDiscordId: SAMPLE_OWNER_ID,
+        },
+        fake.db,
+      );
+
+      expect(created.ogpImageUrl).toBe("https://cdn.showcase.dev/preview.jpg");
+      expect(created.tags).toEqual(["Portfolio", "Next.js", "Vercel"]);
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (originalWebSocketPair === undefined) {
+        delete (globalThis as { WebSocketPair?: unknown }).WebSocketPair;
+      } else {
+        (globalThis as { WebSocketPair?: unknown }).WebSocketPair = originalWebSocketPair;
+      }
+    }
+  });
 });

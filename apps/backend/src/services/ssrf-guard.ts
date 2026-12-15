@@ -48,9 +48,15 @@ export interface ValidateSafeUrlOptions {
   allowUserManagedSubdomains?: boolean;
 }
 
+export type DnsResolveFn = (hostname: string) => Promise<readonly string[]>;
+
 export interface SafeFetchOptions {
   allowedHosts?: readonly string[];
   allowedProtocols?: readonly ("http:" | "https:")[];
+  skipAllowlistCheck?: boolean;
+  allowUserManagedSubdomains?: boolean;
+  enforcePublicDns?: boolean;
+  resolveDnsIps?: DnsResolveFn;
   allowedContentTypes?: readonly string[];
   truncateOnMaxBytes?: boolean;
   timeoutMs?: number;
@@ -395,8 +401,104 @@ const normalizeResponseHeaders = (headers: Headers): Record<string, string> => {
   return normalized;
 };
 
+export const isCloudflareWorkersRuntime = (): boolean => {
+  const runtimeGlobal = globalThis as {
+    WebSocketPair?: unknown;
+    navigator?: { userAgent?: string };
+  };
+  return (
+    typeof runtimeGlobal.WebSocketPair !== "undefined" ||
+    runtimeGlobal.navigator?.userAgent === "Cloudflare-Workers"
+  );
+};
+
+export const validateResolvedIpAddresses = (ips: readonly string[]): void => {
+  if (ips.length === 0) {
+    throw new SsrfGuardError("名前解決された IP アドレスが取得できませんでした");
+  }
+  for (const ip of ips) {
+    const normalized = ip.trim();
+    if (!normalized || isBlockedIpv4(normalized) || isBlockedIpv6(normalized)) {
+      throw new SsrfGuardError("内部ネットワーク向け IP アドレスへのアクセスは許可されていません");
+    }
+  }
+};
+
+const fetchHttpsWithNodeDnsPinning = async (
+  targetUrl: URL,
+  headers: Headers,
+  signal: AbortSignal,
+): Promise<Response> => {
+  const [{ lookup }, https, { Readable }] = await Promise.all([
+    import("node:dns/promises"),
+    import("node:https"),
+    import("node:stream"),
+  ]);
+
+  const records = await lookup(normalizeHostname(targetUrl.hostname), { all: true });
+  validateResolvedIpAddresses(records.map((entry) => entry.address));
+  const pinned = records[0];
+  if (!pinned) {
+    throw new SsrfGuardError("名前解決された IP アドレスが取得できませんでした");
+  }
+
+  const headerEntries: Record<string, string> = {};
+  headers.forEach((value, key) => {
+    headerEntries[key] = value;
+  });
+
+  return new Promise<Response>((resolve, reject) => {
+    const req = https.request(
+      targetUrl,
+      {
+        method: "GET",
+        headers: headerEntries,
+        signal,
+        // 検証済み IP を直接ソケットへ渡し、DNS Rebinding (TOCTOU) を防止する
+        lookup: (_hostname, opts, callback) => {
+          const cb = callback as (
+            err: NodeJS.ErrnoException | null,
+            address: string | Array<{ address: string; family: number }>,
+            family?: number,
+          ) => void;
+          if (typeof opts === "object" && opts !== null && opts.all) {
+            cb(null, [{ address: pinned.address, family: pinned.family }]);
+            return;
+          }
+          cb(null, pinned.address, pinned.family);
+        },
+      },
+      (res) => {
+        const responseHeaders = new Headers();
+        for (const [key, value] of Object.entries(res.headers)) {
+          if (typeof value === "string") {
+            responseHeaders.set(key, value);
+          } else if (Array.isArray(value)) {
+            responseHeaders.set(key, value.join(", "));
+          }
+        }
+        const status = res.statusCode ?? 500;
+        const body =
+          status === 204 || status === 304
+            ? null
+            : (Readable.toWeb(res) as unknown as ReadableStream<Uint8Array>);
+        resolve(
+          new Response(body, {
+            status,
+            statusText: res.statusMessage,
+            headers: responseHeaders,
+          }),
+        );
+      },
+    );
+
+    req.on("error", reject);
+    req.end();
+  });
+};
+
 /**
- * SSRF 対策（URL・リダイレクト再検証、タイムアウト、Content-Type、実バイト上限）を適用して外部リソースを取得する。
+ * SSRF 対策（URL・リダイレクト再検証、タイムアウト、Content-Type、実バイト上限、Node.js 時の接続先 IP 固定）を適用して外部リソースを取得する。
  * `workerd` 非対応の `redirect: "error"` を使わず、`redirect: "manual"` で各ホップを検証する。
  */
 export const safeFetchExternalResource = async (
@@ -406,7 +508,7 @@ export const safeFetchExternalResource = async (
   const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
   const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
-  const fetchFn = options.fetchFn ?? fetch;
+  const fetchFn = options.fetchFn;
   const allowedHosts = options.allowedHosts ?? ALLOWED_METADATA_API_HOSTS;
   const allowedProtocols = options.allowedProtocols;
   const truncateOnMaxBytes = options.truncateOnMaxBytes ?? false;
@@ -414,6 +516,8 @@ export const safeFetchExternalResource = async (
   const urlValidationOptions: ValidateSafeUrlOptions = {
     allowedHosts,
     allowedProtocols,
+    skipAllowlistCheck: options.skipAllowlistCheck,
+    allowUserManagedSubdomains: options.allowUserManagedSubdomains,
   };
 
   const initialParsed = validateSafeExternalUrl(initialUrl, urlValidationOptions);
@@ -425,6 +529,11 @@ export const safeFetchExternalResource = async (
   try {
     for (let redirectCount = 0; redirectCount <= maxRedirects; redirectCount += 1) {
       const currentParsed = validateSafeExternalUrl(currentUrl, urlValidationOptions);
+      if (options.enforcePublicDns && options.resolveDnsIps) {
+        const resolvedIps = await options.resolveDnsIps(normalizeHostname(currentParsed.hostname));
+        validateResolvedIpAddresses(resolvedIps);
+      }
+
       const headers = new Headers(options.headers);
       // 初期オリジン（スキーム＋ホスト＋ポート）以外や非 HTTPS へ Authorization 等の認証ヘッダを転送しない
       if (currentParsed.origin !== initialParsed.origin || currentParsed.protocol !== "https:") {
@@ -432,12 +541,21 @@ export const safeFetchExternalResource = async (
         headers.delete("cookie");
       }
 
-      const response = await fetchFn(currentParsed.toString(), {
-        method: "GET",
-        headers,
-        redirect: "manual",
-        signal: abortController.signal,
-      });
+      const shouldUseNodeDnsPinning =
+        options.enforcePublicDns === true &&
+        !fetchFn &&
+        !options.resolveDnsIps &&
+        !isCloudflareWorkersRuntime() &&
+        currentParsed.protocol === "https:";
+
+      const response = shouldUseNodeDnsPinning
+        ? await fetchHttpsWithNodeDnsPinning(currentParsed, headers, abortController.signal)
+        : await (fetchFn ?? fetch)(currentParsed.toString(), {
+            method: "GET",
+            headers,
+            redirect: "manual",
+            signal: abortController.signal,
+          });
 
       if (REDIRECT_STATUS_CODES.has(response.status)) {
         if (redirectCount >= maxRedirects) {
