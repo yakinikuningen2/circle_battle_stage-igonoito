@@ -411,6 +411,14 @@ interface TechRule {
 const hasAnySubstring = (values: readonly string[], needles: readonly string[]): boolean =>
   values.some((value) => needles.some((needle) => value.includes(needle)));
 
+const stripScriptSrcQueryAndHash = (src: string): string => src.split(/[?#]/, 1)[0] ?? src;
+
+const TECH_DETECTION_RULES_P5_PATH_REGEX =
+  /(?:^|\/)p5(?:\.sound)?(?:\.min)?\.js$|\/p5(?:\.js)?@|\/p5\.js\//i;
+
+const TECH_DETECTION_RULES_THREE_PATH_REGEX =
+  /(?:^|\/)three(?:\.(?:module|core|min)){0,2}\.js$|\/three@|\/three\.js\//i;
+
 const TECH_DETECTION_RULES: readonly TechRule[] = [
   {
     tags: ["Next.js"],
@@ -479,6 +487,21 @@ const TECH_DETECTION_RULES: readonly TechRule[] = [
       ctx.htmlLower.includes("<py-config") ||
       hasAnySubstring(ctx.scriptSrcsLower, ["pyscript.net", "pyodide"]) ||
       hasAnySubstring(ctx.linkHrefsLower, ["pyscript.net"]),
+  },
+  {
+    tags: ["p5.js"],
+    matches: (ctx) =>
+      ctx.hostname === "editor.p5js.org" ||
+      ctx.scriptSrcsLower.some((src) =>
+        TECH_DETECTION_RULES_P5_PATH_REGEX.test(stripScriptSrcQueryAndHash(src)),
+      ),
+  },
+  {
+    tags: ["Three.js"],
+    matches: (ctx) =>
+      ctx.scriptSrcsLower.some((src) =>
+        TECH_DETECTION_RULES_THREE_PATH_REGEX.test(stripScriptSrcQueryAndHash(src)),
+      ),
   },
   {
     tags: ["Unity"],
@@ -770,6 +793,7 @@ const MULTI_TENANT_ROOT_HOSTS = new Set([
   "notion.site",
   "figma.com",
   "scratch.mit.edu",
+  "editor.p5js.org",
 ]);
 
 const GENERIC_REPO_SLUGS = new Set([
@@ -828,6 +852,10 @@ const GITHUB_TOPIC_TO_TAG: Record<string, string> = {
   shadcn: "shadcn/ui",
   "shadcn-ui": "shadcn/ui",
   vite: "Vite",
+  p5: "p5.js",
+  p5js: "p5.js",
+  "p5-js": "p5.js",
+  processing: "Processing",
   threejs: "Three.js",
   "three-js": "Three.js",
   pixijs: "PixiJS",
@@ -920,6 +948,10 @@ const NPM_PACKAGE_RULES: ReadonlyArray<readonly [string, string]> = [
   ["@tailwindcss/vite", "Tailwind CSS"],
   ["@tailwindcss/postcss", "Tailwind CSS"],
   ["three", "Three.js"],
+  ["p5", "p5.js"],
+  ["@types/p5", "p5.js"],
+  ["react-p5", "p5.js"],
+  ["@p5-wrapper/react", "p5.js"],
   ["phaser", "Phaser"],
   ["pixi.js", "PixiJS"],
   ["d3", "D3.js"],
@@ -1615,10 +1647,49 @@ const fetchRepositoryManifestTechTags = async (
   if (packageJson.failed) {
     return { tags: [], failed: true };
   }
-  if (packageJson.text === null) {
-    return { tags: [], failed: false };
+  const pkgResult =
+    packageJson.text !== null
+      ? parsePackageJsonTechTags(packageJson.text)
+      : { tags: [] as string[], failed: false };
+  if (pkgResult.failed) {
+    return { tags: [], failed: true };
   }
-  return parsePackageJsonTechTags(packageJson.text);
+
+  // HTML/JS 系リポジトリでは package.json の抽出結果に加えてルート index.html の CDN スクリプト参照も統合する
+  const supportsIndexHtmlInspection =
+    langLower === "" ||
+    langLower === "javascript" ||
+    langLower === "typescript" ||
+    langLower === "html" ||
+    langLower === "css";
+  if (!supportsIndexHtmlInspection) {
+    return pkgResult;
+  }
+
+  const indexHtml = await fetchRepositoryManifestFileText(repo, "index.html", options);
+  if (indexHtml.failed) {
+    return {
+      tags: pkgResult.tags,
+      failed: true,
+    };
+  }
+  if (indexHtml.text === null) {
+    return pkgResult;
+  }
+
+  const uncommentedHtml = stripHtmlComments(indexHtml.text);
+  const collected = await collectHtmlMetadata(uncommentedHtml);
+  const htmlTags = detectTechTagsFromWebSignals(
+    "https://repo.invalid/",
+    {},
+    uncommentedHtml,
+    collected,
+    MAX_AUTO_EXTRACTED_TAGS,
+  );
+  return {
+    tags: mergePostTags(pkgResult.tags, htmlTags, MAX_AUTO_EXTRACTED_TAGS),
+    failed: false,
+  };
 };
 
 const fetchAuthorRepositoryTechTags = async (
@@ -1665,13 +1736,17 @@ const fetchAuthorRepositoryTechTags = async (
   }
   const topicTags = normalizeGitHubTopicsToTechTags(matchedRepo.topics);
 
-  // 主要言語＋フレームワーク/ライブラリ＋トピック＋ホスティングタグを優先し、マイナー言語に枠を奪われないように並べる
+  const urlPrimaryTechTags = webHostingTags.filter((tag) => tag === "p5.js");
+  const remainingWebHostingTags = webHostingTags.filter((tag) => tag !== "p5.js");
+
+  // URLから確定した主要技術・主要言語・フレームワーク/ライブラリ・トピック・ホスティングタグを優先して並べる
   const prioritized = mergePostTags(
     [
+      ...urlPrimaryTechTags,
       ...languages.slice(0, 1),
       ...manifestResult.tags,
       ...topicTags,
-      ...webHostingTags,
+      ...remainingWebHostingTags,
       ...languages.slice(1),
     ],
     [],
