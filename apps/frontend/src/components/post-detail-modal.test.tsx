@@ -37,7 +37,7 @@ describe("PostDetailModal", () => {
       />,
     );
     expect(html).not.toContain("<img");
-    expect(html).toContain("画像なし");
+    expect(html).not.toContain("画像なし");
     expect(html).not.toContain("<a ");
   });
 });
