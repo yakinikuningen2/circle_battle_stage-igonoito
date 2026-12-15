@@ -1,3 +1,4 @@
+import { postIdSchema } from "@logeek/shared";
 import { Hono } from "hono";
 import { runWithNodeDb, type DbRunner } from "../db/client";
 import {
@@ -6,6 +7,7 @@ import {
   type PostReadService,
 } from "../services/post-read-service";
 import type { BackendAppEnv, BackendBindings } from "../types/bindings";
+import { validateInput } from "../utils/validate-input";
 
 export interface PostsReadRouteDeps {
   postReadService?: PostReadService;
@@ -32,6 +34,19 @@ export const createPostsReadRoutes = (
       createPostReadService(createDrizzlePostReadRepository(() => db)).listPosts(),
     );
     return c.json(payload, 200);
+  });
+
+  routes.get("/:id", async (c) => {
+    const id = validateInput(postIdSchema, c.req.param("id")).toLowerCase();
+    if (deps.postReadService?.getPublicPostById) {
+      return c.json(await deps.postReadService.getPublicPostById(id), 200);
+    }
+
+    const runWithDb = deps.resolveDbRunner ? deps.resolveDbRunner(c.env) : runWithNodeDb;
+    const post = await runWithDb((db) =>
+      createPostReadService(createDrizzlePostReadRepository(() => db)).getPublicPostById(id),
+    );
+    return c.json(post, 200);
   });
 
   return routes;
