@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { postIdSchema, postResponseSchema } from "./post-schema";
+import { isoUtcDatetimeSchema, postIdSchema, postResponseSchema } from "./post-schema";
 
 export const POST_EVENTS_WS_PATH = "/api/events";
 export const POST_EVENTS_WS_PING_MESSAGE = "ping";
@@ -10,21 +10,21 @@ export const POST_EVENT_TYPES = ["post.created", "post.updated", "post.deleted"]
 export const postCreatedEventSchema = z.object({
   type: z.literal("post.created"),
   eventId: z.string().uuid(),
-  occurredAt: z.string().datetime(),
+  occurredAt: isoUtcDatetimeSchema,
   post: postResponseSchema,
 });
 
 export const postUpdatedEventSchema = z.object({
   type: z.literal("post.updated"),
   eventId: z.string().uuid(),
-  occurredAt: z.string().datetime(),
+  occurredAt: isoUtcDatetimeSchema,
   post: postResponseSchema,
 });
 
 export const postDeletedEventSchema = z.object({
   type: z.literal("post.deleted"),
   eventId: z.string().uuid(),
-  occurredAt: z.string().datetime(),
+  occurredAt: isoUtcDatetimeSchema,
   postId: postIdSchema,
 });
 
@@ -37,7 +37,7 @@ export const postDiffEventSchema = z.discriminatedUnion("type", [
 export const postStreamConnectedEventSchema = z.object({
   type: z.literal("connected"),
   eventId: z.string().uuid(),
-  occurredAt: z.string().datetime(),
+  occurredAt: isoUtcDatetimeSchema,
 });
 
 export const postStreamServerMessageSchema = z.discriminatedUnion("type", [

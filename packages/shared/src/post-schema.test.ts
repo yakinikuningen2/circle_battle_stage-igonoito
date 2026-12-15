@@ -5,6 +5,7 @@ import {
   createPostInputSchema,
   deletePostInputSchema,
   httpUrlSchema,
+  isoUtcDatetimeSchema,
   postIdSchema,
   postResponseSchema,
   postsListResponseSchema,
@@ -295,5 +296,45 @@ describe("postIdSchema / updatePostInputSchema / deletePostInputSchema", () => {
       authorDiscordId: "123456789",
     });
     expect(() => authorPostsQueryInputSchema.parse({ authorDiscordId: "   " })).toThrow();
+  });
+});
+
+describe("isoUtcDatetimeSchema", () => {
+  it("z.string().datetime() 既定オプションと受理・拒否結果が完全に一致する", () => {
+    const zodDefaultDatetime = z.string().datetime();
+    const cases = [
+      "2026-12-06T12:00:00.000Z",
+      "2026-12-06T12:00:00Z",
+      "2026-12-06T12:00Z",
+      "2026-12-06T00:00:00.123456789Z",
+      "2026-12-06T23:59:59.999Z",
+      "2024-02-29T12:00:00.000Z",
+      "2000-02-29T12:00:00.000Z",
+      "2400-02-29T00:00:00Z",
+      "2025-02-29T12:00:00.000Z",
+      "2100-02-29T12:00:00.000Z",
+      "1900-02-29T12:00:00.000Z",
+      "2026-04-31T12:00:00.000Z",
+      "2026-06-31T12:00:00.000Z",
+      "2026-00-10T12:00:00.000Z",
+      "2026-13-10T12:00:00.000Z",
+      "2026-01-00T12:00:00.000Z",
+      "2026-01-32T12:00:00.000Z",
+      "2026-01-01T24:00:00.000Z",
+      "2026-01-01T12:60:00.000Z",
+      "2026-01-01T12:00:60.000Z",
+      "2026-12-06T12:00:00+09:00",
+      "2026-12-06T12:00:00",
+      "2026-12-06 12:00:00Z",
+      "2026-12-06T12:00:00.Z",
+      "",
+      "not-a-date",
+    ];
+
+    for (const input of cases) {
+      expect(isoUtcDatetimeSchema.safeParse(input).success, `parity mismatch for: ${input}`).toBe(
+        zodDefaultDatetime.safeParse(input).success,
+      );
+    }
   });
 });
