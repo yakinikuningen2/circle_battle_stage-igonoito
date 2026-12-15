@@ -1170,14 +1170,19 @@ const findMatchingAuthorRepository = (
     return null;
   }
 
+  // 各リポジトリの homepage 正規化（new URL() + クエリ整列）を最大 1 回だけ実行して Stage 1〜3 で使い回す
+  const normalizedEntries = repos.map((repo) => ({
+    repo,
+    normalizedHomepage: repo.homepage ? normalizeComparableUrl(repo.homepage) : null,
+  }));
+
   const exactHomepageMatches = preferActiveNonForkRepos(
-    repos.filter((repo) => {
-      if (!repo.homepage) {
-        return false;
-      }
-      const normalizedHomepage = normalizeComparableUrl(repo.homepage);
-      return normalizedHomepage !== null && normalizedHomepage.full === target.full;
-    }),
+    normalizedEntries
+      .filter(
+        ({ normalizedHomepage }) =>
+          normalizedHomepage !== null && normalizedHomepage.full === target.full,
+      )
+      .map(({ repo }) => repo),
   );
   if (exactHomepageMatches.length === 1) {
     return exactHomepageMatches[0] ?? null;
@@ -1188,19 +1193,16 @@ const findMatchingAuthorRepository = (
 
   if (target.query === "" && target.hash === "" && !MULTI_TENANT_ROOT_HOSTS.has(target.hostname)) {
     const hostRootMatches = preferActiveNonForkRepos(
-      repos.filter((repo) => {
-        if (!repo.homepage) {
-          return false;
-        }
-        const normalizedHomepage = normalizeComparableUrl(repo.homepage);
-        return (
-          normalizedHomepage !== null &&
-          normalizedHomepage.path === "" &&
-          normalizedHomepage.query === "" &&
-          normalizedHomepage.hash === "" &&
-          normalizedHomepage.host === target.host
-        );
-      }),
+      normalizedEntries
+        .filter(
+          ({ normalizedHomepage }) =>
+            normalizedHomepage !== null &&
+            normalizedHomepage.path === "" &&
+            normalizedHomepage.query === "" &&
+            normalizedHomepage.hash === "" &&
+            normalizedHomepage.host === target.host,
+        )
+        .map(({ repo }) => repo),
     );
     if (hostRootMatches.length === 1) {
       return hostRootMatches[0] ?? null;
@@ -1213,16 +1215,18 @@ const findMatchingAuthorRepository = (
   }
   const slugCandidateSet = new Set(slugCandidates);
   const slugMatchedRepos = preferActiveNonForkRepos(
-    repos.filter((repo) => {
-      if (!slugCandidateSet.has(repo.name.toLowerCase())) {
-        return false;
-      }
-      // 別の有効な公開 URL が設定されているリポジトリは、名前が一致しても別作品として除外する
-      if (repo.homepage && normalizeComparableUrl(repo.homepage) !== null) {
-        return false;
-      }
-      return true;
-    }),
+    normalizedEntries
+      .filter(({ repo, normalizedHomepage }) => {
+        if (!slugCandidateSet.has(repo.name.toLowerCase())) {
+          return false;
+        }
+        // 別の有効な公開 URL が設定されているリポジトリは、名前が一致しても別作品として除外する
+        if (repo.homepage && normalizedHomepage !== null) {
+          return false;
+        }
+        return true;
+      })
+      .map(({ repo }) => repo),
   );
   // サブドメインとパス等で別々の複数リポジトリに一致する場合は曖昧なため自動付与を見送る
   if (slugMatchedRepos.length === 1) {
