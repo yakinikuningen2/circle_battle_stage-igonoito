@@ -151,12 +151,20 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
         result: committed,
         tagVersion,
         authorGithubUsername,
+        publicAuthor,
+        authorLookupFailed,
+        canRefreshAuthor,
       } = await runWithDb((db) => commitPostCreationPhase1(input, db, { idempotencyKey }));
       if (committed.replayed) {
         result = committed;
       } else {
         if (input.challengeId && committed.post.prompt) {
-          announced = committed.post;
+          // Idempotency-Key 付きの Phase 1 では responsePayload 固定のため committed.post に author が
+          // 未付与の場合があるが、即時配信する post.created には判明済みの公開プロフィールを載せる
+          announced =
+            publicAuthor !== undefined && committed.post.author === undefined
+              ? { ...committed.post, author: publicAuthor }
+              : committed.post;
           dispatchPostEventBestEffort(c, deps, {
             type: "post.created",
             post: announced,
@@ -166,7 +174,11 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
         const enrichedPost = await enrichPostMetadataBestEffort(committed.post, runWithDb, {
           extractMetadata: deps.extractMetadata,
           expectedTagVersion: tagVersion,
+          authorDiscordId: input.authorDiscordId,
           authorGithubUsername,
+          publicAuthor,
+          authorLookupFailed,
+          canRefreshAuthor,
           githubToken,
         });
         // Idempotency-Key 指定時は #47 の応答同一性を保つため確定済みレスポンスをそのまま返す
@@ -213,6 +225,9 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
         tagVersion,
         urlChanged,
         authorGithubUsername,
+        publicAuthor,
+        authorLookupFailed,
+        canRefreshAuthor,
       } = await runWithDb((db) => commitPostUpdatePhase1(id, input, db));
       updated =
         input.url !== undefined
@@ -221,7 +236,11 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
               expectedTagVersion: tagVersion,
               allowClearAutoTags: !urlChanged && committed.tags.length > 0,
               allowClearOgp: !urlChanged && committed.ogpImageUrl !== null,
+              authorDiscordId: input.authorDiscordId,
               authorGithubUsername,
+              publicAuthor,
+              authorLookupFailed,
+              canRefreshAuthor,
               githubToken,
             })
           : committed;

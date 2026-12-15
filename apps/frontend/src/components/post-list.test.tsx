@@ -2,7 +2,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { PostResponse } from "@logeek/shared";
 import { filterPosts, getPostTags, PostGrid } from "./post-list";
+import { PostCard } from "./post-card";
 import { PostDetail } from "./post-detail";
+import { PostDetailModal } from "./post-detail-modal";
 import { ChallengeRail, elapsed } from "./challenge-rail";
 import { TagFilter } from "./tag-filter";
 
@@ -32,14 +34,20 @@ describe("PostGrid", () => {
 });
 
 describe("filterPosts", () => {
-  it("お題付きの作品を絞り込み、詳細に3カテゴリを表示する", () => {
+  it("お題付きの作品を絞り込み、カード・モーダル・詳細に反映する", () => {
     const posts = makePosts(2);
     const post = posts[0]!;
     post.prompt = { theme: "猫", format: "日記", rule: "音が鳴る", level: "easy" };
     expect(filterPosts(posts, "type", "wip", "", true)).toEqual([post]);
     expect(filterPosts(posts, "", "published", "", true)).toEqual([]);
-    const html = renderToStaticMarkup(<PostDetail post={post} />);
-    for (const part of ["猫", "日記", "音が鳴る", "ゆるめ"]) expect(html).toContain(part);
+    const cardHtml = renderToStaticMarkup(<PostCard post={post} />);
+    expect(cardHtml).toContain("お題ガチャ作品");
+    const modalHtml = renderToStaticMarkup(<PostDetailModal post={post} onClose={() => {}} />);
+    const detailHtml = renderToStaticMarkup(<PostDetail post={post} />);
+    for (const part of ["猫", "日記", "音が鳴る", "ゆるめ"]) {
+      expect(modalHtml).toContain(part);
+      expect(detailHtml).toContain(part);
+    }
   });
   it("filters by title or tag and status without changing the input order", () => {
     const posts = makePosts(3);
@@ -57,6 +65,21 @@ describe("filterPosts", () => {
     expect(filterPosts(posts, "", "wip", "React")).toEqual([]);
     expect(filterPosts(posts, "番号 1", "published", "TYPESCRIPT")).toEqual([posts[1]]);
     expect(filterPosts(posts, "", "all", "")).toEqual(posts);
+  });
+
+  it("matches author displayName in search query and renders Orbital Spine without register/edit dialogs", () => {
+    const posts = makePosts(2);
+    posts[0]!.author = { displayName: "Sora", githubUrl: null, xUrl: null };
+    posts[1]!.author = { displayName: "Yui", githubUrl: "https://github.com/yui", xUrl: null };
+    expect(filterPosts(posts, "yui", "all")).toEqual([posts[1]]);
+
+    const html = renderToStaticMarkup(<PostGrid posts={posts} />);
+    expect(html).toContain("NODE 01");
+    expect(html).toContain("NODE 02");
+    expect(html).toContain("from-left");
+    expect(html).toContain("from-right");
+    expect(html).not.toContain("作品を登録");
+    expect(html).not.toContain("掲載内容を編集");
   });
 });
 

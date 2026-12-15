@@ -44,9 +44,12 @@ describe("GET /api/posts/:id", () => {
     const [config, params] = query.mock.calls[0]!;
     expect(config.text).toContain('where "posts"."id" = $1');
     expect(params).toEqual([id]);
+    expect(config.text).toContain('left join "authors"');
     expect(config.text).toContain('left join "post_tags"');
     expect(config.text).toContain('left join "tags"');
-    expect(config.text).not.toMatch(/author_discord_id|source|limit/i);
+    const selectClause = config.text.split(" from ")[0] ?? config.text;
+    expect(selectClause).not.toMatch(/author_discord_id|source|limit/i);
+    expect(config.text).not.toMatch(/source|limit/i);
     const post = await res.json();
     expect(post).toEqual({
       id,

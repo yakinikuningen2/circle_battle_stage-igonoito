@@ -3,6 +3,7 @@ import { ZodError } from "zod";
 import { createDbClient } from "../db/client";
 import {
   buildLatestPostsQuery,
+  buildLatestPostsWithAuthorsQuery,
   createPostReadService,
   type PostReadRepository,
 } from "./post-read-service";
@@ -21,6 +22,24 @@ describe("buildLatestPostsQuery", () => {
         'order by "posts"."created_at" desc, "posts"."id" desc, "tags"."name" asc',
       );
       expect(normalizedSql).not.toContain("author_discord_id");
+    } finally {
+      await pool.end();
+    }
+  });
+});
+
+describe("buildLatestPostsWithAuthorsQuery", () => {
+  it("authors 結合時も prompt 列を取得し、author_discord_id を公開 SELECT に含めない", async () => {
+    const { db, pool } = createDbClient("postgresql://dummy:dummy@localhost:5432/dummy");
+    try {
+      const { sql, params } = buildLatestPostsWithAuthorsQuery(db).toSQL();
+      const normalizedSql = sql.toLowerCase();
+
+      expect(params).toEqual([]);
+      const selectClause = normalizedSql.split(" from ")[0] ?? "";
+      expect(selectClause).toContain('"posts"."prompt"');
+      expect(normalizedSql).toContain('left join "authors"');
+      expect(selectClause).not.toContain("author_discord_id");
     } finally {
       await pool.end();
     }
@@ -171,5 +190,74 @@ describe("postReadService", () => {
 
     const service = createPostReadService(repository);
     await expect(service.listPosts()).rejects.toBeInstanceOf(ZodError);
+  });
+
+  it("authors テーブル由来の公開プロフィール（displayName / githubUrl / xUrl）を付与し、未登録は省略・42501時はフォールバックする", async () => {
+    const postWithAuthor = "550e8400-e29b-41d4-a716-446655440011";
+    const postWithoutProfile = "550e8400-e29b-41d4-a716-446655440012";
+
+    const service = createPostReadService({
+      findLatestPostRows: vi.fn().mockResolvedValue([
+        {
+          id: postWithAuthor,
+          title: "プロフィール連携作品",
+          url: "https://example.com/with-author",
+          comment: "作者情報あり",
+          status: "published" as const,
+          ogpImageUrl: null,
+          createdAt: new Date("2026-12-15T10:00:00.000Z"),
+          updatedAt: new Date("2026-12-15T10:00:00.000Z"),
+          tagName: "TypeScript",
+          authorDisplayName: "Kento",
+          authorGithubUsername: "kento-dev",
+          authorXUsername: "kento_x",
+        },
+        {
+          id: postWithoutProfile,
+          title: "未登録作者作品",
+          url: "https://example.com/no-profile",
+          comment: "",
+          status: "wip" as const,
+          ogpImageUrl: null,
+          createdAt: new Date("2026-12-15T09:00:00.000Z"),
+          updatedAt: new Date("2026-12-15T09:00:00.000Z"),
+          tagName: null,
+          authorDisplayName: null,
+          authorGithubUsername: null,
+          authorXUsername: null,
+        },
+      ]),
+    });
+
+    const result = await service.listPosts();
+    expect(result.posts).toEqual([
+      {
+        id: postWithAuthor,
+        title: "プロフィール連携作品",
+        url: "https://example.com/with-author",
+        comment: "作者情報あり",
+        status: "published",
+        tags: ["TypeScript"],
+        ogpImageUrl: null,
+        author: {
+          displayName: "Kento",
+          githubUrl: "https://github.com/kento-dev",
+          xUrl: "https://x.com/kento_x",
+        },
+        createdAt: "2026-12-15T10:00:00.000Z",
+        updatedAt: "2026-12-15T10:00:00.000Z",
+      },
+      {
+        id: postWithoutProfile,
+        title: "未登録作者作品",
+        url: "https://example.com/no-profile",
+        comment: "",
+        status: "wip",
+        tags: [],
+        ogpImageUrl: null,
+        createdAt: "2026-12-15T09:00:00.000Z",
+        updatedAt: "2026-12-15T09:00:00.000Z",
+      },
+    ]);
   });
 });

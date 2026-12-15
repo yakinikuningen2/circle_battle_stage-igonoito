@@ -1,8 +1,11 @@
 import {
+  buildGitHubProfileUrl,
+  buildXProfileUrl,
   postResponseSchema,
   type CreatePostInput,
   type DeletePostInput,
   type PostResponse,
+  type PublicPostAuthor,
   type UpdatePostInput,
 } from "@logeek/shared";
 import { and, asc, eq, sql } from "drizzle-orm";
@@ -55,6 +58,9 @@ export interface CommittedPostCreationPhase1 {
   result: CreatePostResult;
   tagVersion: number;
   authorGithubUsername: string | null;
+  publicAuthor?: PublicPostAuthor;
+  authorLookupFailed?: boolean;
+  canRefreshAuthor?: boolean;
 }
 
 export interface CommittedPostUpdatePhase1 {
@@ -62,6 +68,9 @@ export interface CommittedPostUpdatePhase1 {
   tagVersion: number;
   urlChanged: boolean;
   authorGithubUsername: string | null;
+  publicAuthor?: PublicPostAuthor;
+  authorLookupFailed?: boolean;
+  canRefreshAuthor?: boolean;
 }
 
 export interface ApplyExtractedMetadataOptions {
@@ -77,7 +86,11 @@ export interface EnrichPostMetadataOptions {
   expectedTagVersion?: number;
   allowClearAutoTags?: boolean;
   allowClearOgp?: boolean;
+  authorDiscordId?: string;
   authorGithubUsername?: string | null;
+  publicAuthor?: PublicPostAuthor;
+  authorLookupFailed?: boolean;
+  canRefreshAuthor?: boolean;
   githubToken?: string;
 }
 
@@ -131,7 +144,11 @@ const attachTagsToPost = async (
   }
 };
 
-const toPostResponse = (post: typeof posts.$inferSelect, tagNames: string[]): PostResponse => ({
+const toPostResponse = (
+  post: typeof posts.$inferSelect,
+  tagNames: string[],
+  author?: PublicPostAuthor | null,
+): PostResponse => ({
   id: post.id,
   ...(post.prompt ? { prompt: post.prompt } : {}),
   title: post.title,
@@ -140,6 +157,7 @@ const toPostResponse = (post: typeof posts.$inferSelect, tagNames: string[]): Po
   status: post.status,
   tags: tagNames,
   ogpImageUrl: post.ogpImageUrl ?? null,
+  ...(author !== undefined ? { author } : {}),
   createdAt: post.createdAt.toISOString(),
   updatedAt: post.updatedAt.toISOString(),
 });
@@ -188,41 +206,56 @@ const orderExistingTags = (
 const shouldLookupAuthorGithubUsername = (url: string): boolean =>
   parseGitHubRepositoryUrl(url) === null && parseGitHubPagesUrl(url) === null;
 
-const findAuthorGithubUsernameInTx = async (
-  tx: Transaction,
-  authorDiscordId: string,
-): Promise<string | null> => {
-  try {
-    const [authorRow] = await tx
-      .select({ githubUsername: authors.githubUsername })
-      .from(authors)
-      .where(eq(authors.discordUserId, authorDiscordId));
-    return authorRow?.githubUsername ?? null;
-  } catch (error: unknown) {
-    console.warn("Failed to resolve author GitHub username", {
-      name: error instanceof Error ? error.name : "UnknownError",
-    });
-    return null;
+interface ResolvedAuthorMetadata {
+  githubUsername: string | null;
+  publicAuthor?: PublicPostAuthor;
+  hasProfileData?: boolean;
+  failed?: boolean;
+}
+
+const buildPublicPostAuthorFromRow = (row?: {
+  displayName?: string | null;
+  githubUsername?: string | null;
+  xUsername?: string | null;
+}): PublicPostAuthor | undefined => {
+  if (typeof row?.displayName !== "string" || row.displayName.trim().length === 0) {
+    return undefined;
   }
+  return {
+    displayName: row.displayName,
+    githubUrl: buildGitHubProfileUrl(row.githubUsername ?? null),
+    xUrl: buildXProfileUrl(row.xUsername ?? null),
+  };
 };
 
-const findAuthorGithubUsernameOutsideTx = async (
-  db: Database,
+type AuthorQueryRunner = Pick<Database, "select">;
+
+const findAuthorMetadata = async (
+  runner: AuthorQueryRunner,
   authorDiscordId: string,
-): Promise<string | null> => {
+): Promise<ResolvedAuthorMetadata> => {
   try {
     // authors テーブルの参照権限未付与（42501）や未マイグレーション（42P01）でも
-    // Phase 1 のトランザクションをアボートさせないよう、トランザクション外で best-effort 取得する
-    const [authorRow] = await db
-      .select({ githubUsername: authors.githubUsername })
+    // 投稿処理を失敗させないよう best-effort で取得する
+    const [authorRow] = await runner
+      .select({
+        displayName: authors.displayName,
+        githubUsername: authors.githubUsername,
+        xUsername: authors.xUsername,
+      })
       .from(authors)
       .where(eq(authors.discordUserId, authorDiscordId));
-    return authorRow?.githubUsername ?? null;
+    const hasProfileData = !authorRow || "displayName" in authorRow;
+    return {
+      githubUsername: authorRow?.githubUsername ?? null,
+      publicAuthor: buildPublicPostAuthorFromRow(authorRow),
+      hasProfileData,
+    };
   } catch (error: unknown) {
-    console.warn("Failed to resolve author GitHub username", {
+    console.warn("Failed to resolve author profile metadata", {
       name: error instanceof Error ? error.name : "UnknownError",
     });
-    return null;
+    return { githubUsername: null, failed: true };
   }
 };
 
@@ -233,7 +266,13 @@ const insertPostAndManualTagsInTx = async (
   tx: Transaction,
   input: CreatePostInput,
   options: { lookupAuthorInTx?: boolean } = {},
-): Promise<{ post: PostResponse; tagVersion: number; authorGithubUsername: string | null }> => {
+): Promise<{
+  post: PostResponse;
+  tagVersion: number;
+  authorGithubUsername: string | null;
+  publicAuthor?: PublicPostAuthor;
+  authorLookupFailed?: boolean;
+}> => {
   if (input.challengeId !== undefined && input.status !== "published") {
     throw new AppError({
       statusCode: 400,
@@ -268,15 +307,20 @@ const insertPostAndManualTagsInTx = async (
 
   await attachTagsToPost(tx, createdPost.id, uniqueManualTags, "manual");
   if (prompt) await completeChallenge(tx, input.authorDiscordId, createdPost.id);
-  const authorGithubUsername =
-    options.lookupAuthorInTx && shouldLookupAuthorGithubUsername(input.url)
-      ? await findAuthorGithubUsernameInTx(tx, input.authorDiscordId)
-      : null;
+  const authorMeta: ResolvedAuthorMetadata = options.lookupAuthorInTx
+    ? await findAuthorMetadata(tx, input.authorDiscordId)
+    : { githubUsername: null };
 
   return {
-    post: postResponseSchema.parse(toPostResponse(createdPost, uniqueManualTags)),
+    post: postResponseSchema.parse(
+      toPostResponse(createdPost, uniqueManualTags, authorMeta.publicAuthor),
+    ),
     tagVersion: createdPost.tagVersion ?? 1,
-    authorGithubUsername,
+    authorGithubUsername: shouldLookupAuthorGithubUsername(input.url)
+      ? authorMeta.githubUsername
+      : null,
+    publicAuthor: authorMeta.publicAuthor,
+    authorLookupFailed: authorMeta.failed,
   };
 };
 
@@ -294,14 +338,26 @@ export const commitPostCreationPhase1 = async (
     const committed = await db.transaction((tx) =>
       insertPostAndManualTagsInTx(tx, input, { lookupAuthorInTx: !canQueryOutsideTx }),
     );
-    const authorGithubUsername =
-      canQueryOutsideTx && shouldLookupAuthorGithubUsername(committed.post.url)
-        ? await findAuthorGithubUsernameOutsideTx(db, input.authorDiscordId)
-        : committed.authorGithubUsername;
+    const authorMeta: ResolvedAuthorMetadata = canQueryOutsideTx
+      ? await findAuthorMetadata(db, input.authorDiscordId)
+      : {
+          githubUsername: committed.authorGithubUsername,
+          publicAuthor: committed.publicAuthor,
+          failed: committed.authorLookupFailed,
+        };
+    const postWithAuthor =
+      authorMeta.publicAuthor !== undefined
+        ? postResponseSchema.parse({ ...committed.post, author: authorMeta.publicAuthor })
+        : committed.post;
     return {
-      result: { post: committed.post, replayed: false },
+      result: { post: postWithAuthor, replayed: false },
       tagVersion: committed.tagVersion,
-      authorGithubUsername,
+      authorGithubUsername: shouldLookupAuthorGithubUsername(committed.post.url)
+        ? authorMeta.githubUsername
+        : null,
+      publicAuthor: authorMeta.publicAuthor,
+      authorLookupFailed: authorMeta.failed,
+      canRefreshAuthor: canQueryOutsideTx,
     };
   }
 
@@ -312,7 +368,7 @@ export const commitPostCreationPhase1 = async (
   const expiresAt = new Date(now.getTime() + IDEMPOTENCY_KEY_TTL_MS);
 
   const phase1Result = await db.transaction(
-    async (tx) => {
+    async (tx): Promise<CommittedPostCreationPhase1> => {
       const reserved = await tx
         .insert(postIdempotencyKeys)
         .values({
@@ -380,11 +436,8 @@ export const commitPostCreationPhase1 = async (
         throw new Error("Unexpected idempotency key reservation count");
       }
 
-      const { post, tagVersion, authorGithubUsername } = await insertPostAndManualTagsInTx(
-        tx,
-        input,
-        { lookupAuthorInTx: !canQueryOutsideTx },
-      );
+      const { post, tagVersion, authorGithubUsername, publicAuthor, authorLookupFailed } =
+        await insertPostAndManualTagsInTx(tx, input, { lookupAuthorInTx: !canQueryOutsideTx });
 
       // CHECK 制約（post_idempotency_keys_post_id_payload_check）と整合させるため、
       // post_id と Zod 検証済み response_payload を同一 UPDATE で設定する
@@ -401,19 +454,27 @@ export const commitPostCreationPhase1 = async (
         throw new Error("Failed to finalize idempotency key record");
       }
 
-      return { result: { post, replayed: false }, tagVersion, authorGithubUsername };
+      return {
+        result: { post, replayed: false },
+        tagVersion,
+        authorGithubUsername,
+        publicAuthor,
+        authorLookupFailed,
+      };
     },
     { isolationLevel: "read committed" },
   );
 
-  if (
-    !phase1Result.result.replayed &&
-    canQueryOutsideTx &&
-    shouldLookupAuthorGithubUsername(phase1Result.result.post.url)
-  ) {
+  if (!phase1Result.result.replayed && canQueryOutsideTx) {
+    const authorMeta = await findAuthorMetadata(db, input.authorDiscordId);
     return {
       ...phase1Result,
-      authorGithubUsername: await findAuthorGithubUsernameOutsideTx(db, input.authorDiscordId),
+      authorGithubUsername: shouldLookupAuthorGithubUsername(phase1Result.result.post.url)
+        ? authorMeta.githubUsername
+        : null,
+      publicAuthor: authorMeta.publicAuthor,
+      authorLookupFailed: authorMeta.failed,
+      canRefreshAuthor: true,
     };
   }
   return phase1Result;
@@ -534,27 +595,42 @@ export const commitPostUpdatePhase1 = async (
       responseTags = existingTags.map((row) => row.name);
     }
 
-    const authorGithubUsername =
-      !canQueryOutsideTx && input.url !== undefined && shouldLookupAuthorGithubUsername(input.url)
-        ? await findAuthorGithubUsernameInTx(tx, input.authorDiscordId)
-        : null;
+    const authorMeta: ResolvedAuthorMetadata = !canQueryOutsideTx
+      ? await findAuthorMetadata(tx, input.authorDiscordId)
+      : { githubUsername: null };
 
     return {
-      post: postResponseSchema.parse(toPostResponse(updatedPost, responseTags)),
+      post: postResponseSchema.parse(
+        toPostResponse(updatedPost, responseTags, authorMeta.publicAuthor),
+      ),
       tagVersion: updatedPost.tagVersion ?? nextTagVersion,
       urlChanged,
-      authorGithubUsername,
+      authorGithubUsername:
+        input.url !== undefined && shouldLookupAuthorGithubUsername(input.url)
+          ? authorMeta.githubUsername
+          : null,
+      publicAuthor: authorMeta.publicAuthor,
+      authorLookupFailed: authorMeta.failed,
+      canRefreshAuthor: canQueryOutsideTx,
     };
   });
 
-  if (
-    canQueryOutsideTx &&
-    input.url !== undefined &&
-    shouldLookupAuthorGithubUsername(phase1Result.post.url)
-  ) {
+  if (canQueryOutsideTx) {
+    const authorMeta = await findAuthorMetadata(db, input.authorDiscordId);
+    const postWithAuthor =
+      authorMeta.publicAuthor !== undefined
+        ? postResponseSchema.parse({ ...phase1Result.post, author: authorMeta.publicAuthor })
+        : phase1Result.post;
     return {
       ...phase1Result,
-      authorGithubUsername: await findAuthorGithubUsernameOutsideTx(db, input.authorDiscordId),
+      post: postWithAuthor,
+      authorGithubUsername:
+        input.url !== undefined && shouldLookupAuthorGithubUsername(phase1Result.post.url)
+          ? authorMeta.githubUsername
+          : null,
+      publicAuthor: authorMeta.publicAuthor,
+      authorLookupFailed: authorMeta.failed,
+      canRefreshAuthor: true,
     };
   }
   return phase1Result;
@@ -690,6 +766,66 @@ export const enrichPostMetadataBestEffort = async (
   runWithDb: DbRunner,
   options: EnrichPostMetadataOptions = {},
 ): Promise<PostResponse> => {
+  const fallbackAuthor = options.publicAuthor !== undefined ? options.publicAuthor : post.author;
+
+  // 解析中に /profile で SNS 連携解除等が行われた場合も最新状態を配信するため、
+  // 外部抽出後に authors を再取得して反映する
+  const resolveLatestAuthorWithDb = async (
+    db: Database,
+  ): Promise<PublicPostAuthor | null | undefined> => {
+    if (!options.authorDiscordId) {
+      return fallbackAuthor;
+    }
+    if (options.authorLookupFailed || !hasDirectDbSelect(db)) {
+      return options.authorLookupFailed ? undefined : fallbackAuthor;
+    }
+    try {
+      const latest = await findAuthorMetadata(db, options.authorDiscordId);
+      if (latest.failed) {
+        // 再取得失敗時は連携解除前の古いリンクを配信しないよう作者情報を省略する
+        return undefined;
+      }
+      if (!latest.hasProfileData) {
+        return fallbackAuthor;
+      }
+      if (latest.publicAuthor !== undefined) {
+        return latest.publicAuthor;
+      }
+      return fallbackAuthor !== undefined ? null : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const applyLatestAuthor = (
+    target: PostResponse,
+    latestAuthor: PublicPostAuthor | null | undefined,
+  ): PostResponse => {
+    if (latestAuthor === undefined) {
+      if (target.author === undefined) {
+        return target;
+      }
+      const { author: _omitted, ...withoutAuthor } = target;
+      return withoutAuthor;
+    }
+    return { ...target, author: latestAuthor };
+  };
+
+  const finalizeWithoutPhase3Write = async (target: PostResponse): Promise<PostResponse> => {
+    if (options.authorLookupFailed) {
+      return applyLatestAuthor(target, undefined);
+    }
+    if (!options.authorDiscordId || options.canRefreshAuthor === false) {
+      return applyLatestAuthor(target, fallbackAuthor);
+    }
+    try {
+      const latestAuthor = await runWithDb(resolveLatestAuthorWithDb);
+      return applyLatestAuthor(target, latestAuthor);
+    } catch {
+      return applyLatestAuthor(target, undefined);
+    }
+  };
+
   let extracted: ExtractedMetadata;
   try {
     // 正常な0件取得（空オブジェクト返却）と取得失敗（例外）を区別するため extractMetadataFromUrl を使用する
@@ -708,7 +844,8 @@ export const enrichPostMetadataBestEffort = async (
     console.warn("Metadata extraction failed after post commit", {
       name: error instanceof Error ? error.name : "UnknownError",
     });
-    return post;
+    // 外部抽出失敗時も、解析中に /profile で初登録・解除された作者情報を反映する
+    return finalizeWithoutPhase3Write(post);
   }
 
   const mayClearAutoTags =
@@ -720,25 +857,28 @@ export const enrichPostMetadataBestEffort = async (
     !mayClearAutoTags &&
     !mayClearOgp
   ) {
-    return post;
+    // 抽出結果が0件でも、解析中に /profile で初登録・解除された作者情報を反映する
+    return finalizeWithoutPhase3Write(post);
   }
 
   try {
-    const enriched = await runWithDb((db) =>
-      applyExtractedMetadataToPost(post.id, extracted, db, {
+    const { enriched, latestAuthor } = await runWithDb(async (db) => {
+      const updated = await applyExtractedMetadataToPost(post.id, extracted, db, {
         preferredTagOrder: post.tags,
         expectedUrl: post.url,
         expectedTagVersion: options.expectedTagVersion,
         allowClearAutoTags: options.allowClearAutoTags,
         allowClearOgp: options.allowClearOgp,
-      }),
-    );
-    return enriched ?? post;
+      });
+      const latest = await resolveLatestAuthorWithDb(db);
+      return { enriched: updated, latestAuthor: latest };
+    });
+    return applyLatestAuthor(enriched ?? post, latestAuthor);
   } catch (error: unknown) {
     console.warn("Failed to persist extracted metadata after post commit", {
       name: error instanceof Error ? error.name : "UnknownError",
     });
-    return post;
+    return finalizeWithoutPhase3Write(post);
   }
 };
 
@@ -747,11 +887,22 @@ export const createPost = async (
   db: Database = getDb(),
   options: { extractMetadata?: ExtractMetadataFn; githubToken?: string } = {},
 ): Promise<PostResponse> => {
-  const { result, tagVersion, authorGithubUsername } = await commitPostCreationPhase1(input, db);
+  const {
+    result,
+    tagVersion,
+    authorGithubUsername,
+    publicAuthor,
+    authorLookupFailed,
+    canRefreshAuthor,
+  } = await commitPostCreationPhase1(input, db);
   return enrichPostMetadataBestEffort(result.post, (fn) => fn(db), {
     extractMetadata: options.extractMetadata,
     expectedTagVersion: tagVersion,
+    authorDiscordId: input.authorDiscordId,
     authorGithubUsername,
+    publicAuthor,
+    authorLookupFailed,
+    canRefreshAuthor,
     githubToken: options.githubToken,
   });
 };
@@ -777,6 +928,9 @@ export const createPostWithIdempotency = async (
     result: committed,
     tagVersion,
     authorGithubUsername,
+    publicAuthor,
+    authorLookupFailed,
+    canRefreshAuthor,
   } = await commitPostCreationPhase1(input, db, options);
   if (committed.replayed) {
     return committed;
@@ -785,7 +939,11 @@ export const createPostWithIdempotency = async (
   const enriched = await enrichPostMetadataBestEffort(committed.post, (fn) => fn(db), {
     extractMetadata: options.extractMetadata,
     expectedTagVersion: tagVersion,
+    authorDiscordId: input.authorDiscordId,
     authorGithubUsername,
+    publicAuthor,
+    authorLookupFailed,
+    canRefreshAuthor,
     githubToken: options.githubToken,
   });
 
@@ -807,6 +965,9 @@ export const updatePost = async (
     tagVersion,
     urlChanged,
     authorGithubUsername,
+    publicAuthor,
+    authorLookupFailed,
+    canRefreshAuthor,
   } = await commitPostUpdatePhase1(id, input, db);
   if (input.url === undefined) {
     return committed;
@@ -817,7 +978,11 @@ export const updatePost = async (
     expectedTagVersion: tagVersion,
     allowClearAutoTags: !urlChanged && committed.tags.length > 0,
     allowClearOgp: !urlChanged && committed.ogpImageUrl !== null,
+    authorDiscordId: input.authorDiscordId,
     authorGithubUsername,
+    publicAuthor,
+    authorLookupFailed,
+    canRefreshAuthor,
     githubToken: options.githubToken,
   });
 };

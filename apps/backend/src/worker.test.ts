@@ -348,15 +348,13 @@ describe("Cloudflare Workers エントリ（src/worker.ts）", () => {
 
   it("Workers で Hyperdrive 経由の GET /api/posts がリクエスト単位で接続生成・解放される", async () => {
     const clients: Array<ReturnType<typeof createMockPgClient>> = [];
+    const joinable = {
+      leftJoin: () => joinable,
+      orderBy: async () => [],
+    };
     const fakeDb = {
       select: () => ({
-        from: () => ({
-          leftJoin: () => ({
-            leftJoin: () => ({
-              orderBy: async () => [],
-            }),
-          }),
-        }),
+        from: () => joinable,
       }),
     } as unknown as Database;
 

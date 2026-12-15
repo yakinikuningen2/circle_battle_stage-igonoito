@@ -9,7 +9,7 @@ import { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app";
 import type { Database } from "../db/client";
-import { authors, postIdempotencyKeys, postTags, posts, tags } from "../db/schema";
+import { authors, gachaPlayers, postIdempotencyKeys, postTags, posts, tags } from "../db/schema";
 import { handleError, handleNotFound } from "../middleware/error-handler";
 import { createPost, deletePost, updatePost } from "../services/post-write-service";
 import { createPostsWriteRoutes, type PostsWriteRouteDeps } from "./posts-write";
@@ -29,6 +29,7 @@ const createTestApp = (deps: PostsWriteRouteDeps = {}): Hono => {
 
 interface FakePostRecord {
   id: string;
+  prompt?: { theme: string; format: string; rule: string; level: "easy" | "normal" | "hard" };
   title: string;
   url: string;
   comment: string;
@@ -187,6 +188,7 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
           insertedPosts.push(row);
           const created: FakePostRecord = {
             id: SAMPLE_POST_ID,
+            ...(row.prompt ? { prompt: row.prompt as FakePostRecord["prompt"] } : {}),
             title: row.title as string,
             url: row.url as string,
             comment: row.comment as string,
@@ -1634,5 +1636,456 @@ describe("メタデータ抽出の接続分離・冪等性スキップ・403/404
       authorGithubUsername: "alice-dev",
       githubToken: "ghp_route_token_value",
     });
+  });
+
+  it("メタデータ解析中に /profile で X 連携を解除した場合、WebSocket へ古い X リンクを配信しない", async () => {
+    const fake = createFakeDb();
+    let currentAuthor: {
+      displayName: string;
+      githubUsername: string | null;
+      xUsername: string | null;
+    } | null = {
+      displayName: "Kento",
+      githubUsername: "kento-dev",
+      xUsername: "old_x_handle",
+    };
+
+    const dbWithDirectSelect = {
+      transaction: fake.db.transaction,
+      select: () => ({
+        from: () => ({
+          where: async () => (currentAuthor ? [currentAuthor] : []),
+        }),
+      }),
+    } as unknown as Database;
+
+    let releaseExtract!: () => void;
+    const extractMetadata = vi.fn().mockImplementation(
+      () =>
+        new Promise<{
+          tags: string[];
+          ogpImageUrl: null;
+          preserveExistingAutoTags: boolean;
+          preserveExistingOgp: boolean;
+        }>((resolve) => {
+          releaseExtract = () =>
+            resolve({
+              tags: ["TypeScript"],
+              ogpImageUrl: null,
+              preserveExistingAutoTags: false,
+              preserveExistingOgp: true,
+            });
+        }),
+    );
+
+    const emittedEvents: PostDiffEvent[] = [];
+    const testApp = createTestApp({
+      internalApiSecret: TEST_SECRET,
+      resolveDbRunner: () => async (operation) => operation(dbWithDirectSelect),
+      extractMetadata,
+      notifyPostEvent: (event) => {
+        emittedEvents.push(event);
+      },
+    });
+
+    const responsePromise = testApp.request("/api/posts", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        title: "解析中プロフィール変更作品",
+        url: "https://example.com/profile-race",
+        comment: "",
+        status: "published",
+        tags: [],
+        authorDiscordId: OWNER_ID,
+      }),
+    });
+
+    await vi.waitFor(() => {
+      expect(typeof releaseExtract).toBe("function");
+    });
+
+    // 解析中に /profile で X 連携が解除される
+    currentAuthor = {
+      displayName: "Kento",
+      githubUsername: "kento-dev",
+      xUsername: null,
+    };
+    releaseExtract();
+
+    const res = await responsePromise;
+    expect(res.status).toBe(201);
+    expect(emittedEvents).toHaveLength(1);
+    const createdEvent = emittedEvents[0];
+    expect(createdEvent?.type).toBe("post.created");
+    if (createdEvent?.type === "post.created") {
+      expect(createdEvent.post.author).toEqual({
+        displayName: "Kento",
+        githubUrl: "https://github.com/kento-dev",
+        xUrl: null,
+      });
+    }
+  });
+
+  it("作者情報の再取得に失敗した場合は、Phase 1 の古い SNS リンクを配信せず author を省略する", async () => {
+    const fake = createFakeDb();
+    let authorSelectCount = 0;
+
+    const dbWithFlakyAuthorSelect = {
+      transaction: fake.db.transaction,
+      select: () => ({
+        from: () => ({
+          where: async () => {
+            authorSelectCount += 1;
+            if (authorSelectCount === 1) {
+              return [
+                {
+                  displayName: "Kento",
+                  githubUsername: "kento-dev",
+                  xUsername: "old_x_handle",
+                },
+              ];
+            }
+            throw Object.assign(new Error("permission denied for table authors"), {
+              code: "42501",
+            });
+          },
+        }),
+      }),
+    } as unknown as Database;
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const emittedEvents: PostDiffEvent[] = [];
+    try {
+      const testApp = createTestApp({
+        internalApiSecret: TEST_SECRET,
+        resolveDbRunner: () => async (operation) => operation(dbWithFlakyAuthorSelect),
+        extractMetadata: vi.fn().mockResolvedValue({
+          tags: ["TypeScript"],
+          ogpImageUrl: null,
+          preserveExistingAutoTags: false,
+          preserveExistingOgp: true,
+        }),
+        notifyPostEvent: (event) => {
+          emittedEvents.push(event);
+        },
+      });
+
+      const res = await testApp.request("/api/posts", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Internal-Secret": TEST_SECRET,
+        },
+        body: JSON.stringify({
+          title: "再取得失敗作品",
+          url: "https://example.com/profile-fail",
+          comment: "",
+          status: "published",
+          tags: [],
+          authorDiscordId: OWNER_ID,
+        }),
+      });
+
+      expect(res.status).toBe(201);
+      expect(authorSelectCount).toBe(2);
+      expect(emittedEvents).toHaveLength(1);
+      const createdEvent = emittedEvents[0];
+      expect(createdEvent?.type).toBe("post.created");
+      if (createdEvent?.type === "post.created") {
+        expect(createdEvent.post.author).toBeUndefined();
+      }
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("お題ガチャ作品を Idempotency-Key 付きで登録し自動タグが0件でも、初回の post.created 配信に author が含まれる", async () => {
+    const fake = createFakeDb();
+    const challengeId = "77777777-7777-4777-8777-777777777777";
+    const challengePrompt = {
+      theme: "星",
+      format: "ゲーム",
+      rule: "1画面完結",
+      level: "easy" as const,
+    };
+
+    const gachaAwareDb = {
+      select: () => ({
+        from: (table: unknown) => {
+          if (table === authors) {
+            return {
+              where: async () => [
+                {
+                  displayName: "Kento",
+                  githubUsername: "kento-dev",
+                  xUsername: "kento_x",
+                },
+              ],
+            };
+          }
+          return { where: async () => [] };
+        },
+      }),
+      transaction: <T>(callback: (trx: unknown) => Promise<T>): Promise<T> =>
+        fake.db.transaction((baseTx) => {
+          const wrappedTx = Object.assign(Object.create(Object.getPrototypeOf(baseTx)), baseTx, {
+            select: (fields?: Record<string, unknown>) => ({
+              from: (table: unknown) => {
+                if (table === gachaPlayers) {
+                  return {
+                    where: () => ({
+                      for: async () => [{ active: { id: challengeId, ...challengePrompt } }],
+                    }),
+                  };
+                }
+                return (
+                  baseTx as unknown as {
+                    select: (f?: Record<string, unknown>) => { from: (t: unknown) => unknown };
+                  }
+                )
+                  .select(fields)
+                  .from(table);
+              },
+            }),
+            update: (table: unknown) => {
+              if (table === gachaPlayers) {
+                return {
+                  set: () => ({
+                    where: async () => [],
+                  }),
+                };
+              }
+              return (baseTx as unknown as { update: (t: unknown) => unknown }).update(table);
+            },
+          });
+          return callback(wrappedTx);
+        }),
+    } as unknown as Database;
+
+    const emittedEvents: PostDiffEvent[] = [];
+    const testApp = createTestApp({
+      internalApiSecret: TEST_SECRET,
+      resolveDbRunner: () => async (operation) => operation(gachaAwareDb),
+      extractMetadata: vi.fn().mockResolvedValue({
+        tags: [],
+        ogpImageUrl: null,
+        preserveExistingAutoTags: true,
+        preserveExistingOgp: true,
+      }),
+      notifyPostEvent: (event) => {
+        emittedEvents.push(event);
+      },
+    });
+
+    const res = await testApp.request("/api/posts", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+        "Idempotency-Key": "gacha-discord-req-1",
+      },
+      body: JSON.stringify({
+        title: "星屑ゲーム",
+        url: "https://example.com/star-game",
+        comment: "ガチャ挑戦作品",
+        status: "published",
+        tags: [],
+        challengeId,
+        authorDiscordId: OWNER_ID,
+      }),
+    });
+
+    expect(res.status).toBe(201);
+    expect(emittedEvents.length).toBeGreaterThanOrEqual(1);
+    const createdEvent = emittedEvents[0];
+    expect(createdEvent?.type).toBe("post.created");
+    if (createdEvent?.type === "post.created") {
+      expect(createdEvent.completedChallengeId).toBe(challengeId);
+      expect(createdEvent.post.prompt).toEqual(challengePrompt);
+      expect(createdEvent.post.author).toEqual({
+        displayName: "Kento",
+        githubUrl: "https://github.com/kento-dev",
+        xUrl: "https://x.com/kento_x",
+      });
+    }
+  });
+
+  it("メタデータ抽出結果が0件でも、解析中に /profile を初登録した場合は最新の author が反映・配信される", async () => {
+    const fake = createFakeDb();
+    let currentAuthor: {
+      displayName: string;
+      githubUsername: string | null;
+      xUsername: string | null;
+    } | null = null;
+
+    const dbWithDirectSelect = {
+      transaction: fake.db.transaction,
+      select: () => ({
+        from: () => ({
+          where: async () => (currentAuthor ? [currentAuthor] : []),
+        }),
+      }),
+    } as unknown as Database;
+
+    let releaseExtract!: () => void;
+    const extractMetadata = vi.fn().mockImplementation(
+      () =>
+        new Promise<{
+          tags: string[];
+          ogpImageUrl: null;
+          preserveExistingAutoTags: boolean;
+          preserveExistingOgp: boolean;
+        }>((resolve) => {
+          releaseExtract = () =>
+            resolve({
+              tags: [],
+              ogpImageUrl: null,
+              preserveExistingAutoTags: true,
+              preserveExistingOgp: true,
+            });
+        }),
+    );
+
+    const emittedEvents: PostDiffEvent[] = [];
+    const testApp = createTestApp({
+      internalApiSecret: TEST_SECRET,
+      resolveDbRunner: () => async (operation) => operation(dbWithDirectSelect),
+      extractMetadata,
+      notifyPostEvent: (event) => {
+        emittedEvents.push(event);
+      },
+    });
+
+    const responsePromise = testApp.request("/api/posts", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        title: "解析中初登録作品",
+        url: "https://example.com/first-profile-race",
+        comment: "",
+        status: "published",
+        tags: [],
+        authorDiscordId: OWNER_ID,
+      }),
+    });
+
+    await vi.waitFor(() => {
+      expect(typeof releaseExtract).toBe("function");
+    });
+
+    // 解析中に /profile を初めて登録する
+    currentAuthor = {
+      displayName: "Kento",
+      githubUsername: "kento-dev",
+      xUsername: "kento_x",
+    };
+    releaseExtract();
+
+    const res = await responsePromise;
+    expect(res.status).toBe(201);
+    const body = postResponseSchema.parse(await res.json());
+    const expectedAuthor = {
+      displayName: "Kento",
+      githubUrl: "https://github.com/kento-dev",
+      xUrl: "https://x.com/kento_x",
+    };
+    expect(body.author).toEqual(expectedAuthor);
+    expect(emittedEvents).toHaveLength(1);
+    const createdEvent = emittedEvents[0];
+    expect(createdEvent?.type).toBe("post.created");
+    if (createdEvent?.type === "post.created") {
+      expect(createdEvent.post.author).toEqual(expectedAuthor);
+    }
+  });
+
+  it("メタデータ抽出が例外で失敗した場合でも、解析中に /profile を初登録していれば最新の author が反映・配信される", async () => {
+    const fake = createFakeDb();
+    let currentAuthor: {
+      displayName: string;
+      githubUsername: string | null;
+      xUsername: string | null;
+    } | null = null;
+
+    const dbWithDirectSelect = {
+      transaction: fake.db.transaction,
+      select: () => ({
+        from: () => ({
+          where: async () => (currentAuthor ? [currentAuthor] : []),
+        }),
+      }),
+    } as unknown as Database;
+
+    let rejectExtract!: (reason?: unknown) => void;
+    const extractMetadata = vi.fn().mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectExtract = reject;
+        }),
+    );
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const emittedEvents: PostDiffEvent[] = [];
+    try {
+      const testApp = createTestApp({
+        internalApiSecret: TEST_SECRET,
+        resolveDbRunner: () => async (operation) => operation(dbWithDirectSelect),
+        extractMetadata,
+        notifyPostEvent: (event) => {
+          emittedEvents.push(event);
+        },
+      });
+
+      const responsePromise = testApp.request("/api/posts", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Internal-Secret": TEST_SECRET,
+        },
+        body: JSON.stringify({
+          title: "抽出失敗時初登録作品",
+          url: "https://example.com/extract-error-profile-race",
+          comment: "",
+          status: "published",
+          tags: [],
+          authorDiscordId: OWNER_ID,
+        }),
+      });
+
+      await vi.waitFor(() => {
+        expect(typeof rejectExtract).toBe("function");
+      });
+
+      currentAuthor = {
+        displayName: "Kento",
+        githubUsername: "kento-dev",
+        xUsername: "kento_x",
+      };
+      rejectExtract(new Error("GitHub API timeout"));
+
+      const res = await responsePromise;
+      expect(res.status).toBe(201);
+      const body = postResponseSchema.parse(await res.json());
+      const expectedAuthor = {
+        displayName: "Kento",
+        githubUrl: "https://github.com/kento-dev",
+        xUrl: "https://x.com/kento_x",
+      };
+      expect(body.author).toEqual(expectedAuthor);
+      expect(emittedEvents).toHaveLength(1);
+      const createdEvent = emittedEvents[0];
+      expect(createdEvent?.type).toBe("post.created");
+      if (createdEvent?.type === "post.created") {
+        expect(createdEvent.post.author).toEqual(expectedAuthor);
+      }
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

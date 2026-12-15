@@ -8,25 +8,27 @@ export function SiteHeader() {
     <header className="site-header">
       <div className="shell header-inner">
         <Link className="brand" href="/">
-          LoGeek <span>Gallery</span>
+          <svg width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+            <circle
+              cx="14"
+              cy="14"
+              r="11"
+              stroke="#38BDF8"
+              strokeWidth="1.5"
+              strokeDasharray="3 3"
+            />
+            <circle cx="14" cy="14" r="4" fill="#FF5E3A" />
+          </svg>
+          <span>LoGeek</span>
         </Link>
-        <nav aria-label="メインナビゲーション">
+        <nav className="header-nav" aria-label="メインナビゲーション">
           <Link href="/" aria-current={pathname === "/" ? "page" : undefined}>
             作品一覧
           </Link>
           <Link href="/graph" aria-current={pathname === "/graph" ? "page" : undefined}>
             技術マップ
           </Link>
-          <Link href="/#gallery-search">検索</Link>
         </nav>
-        <div className="header-actions">
-          <span>
-            通知 <small>準備中</small>
-          </span>
-          <span>
-            ログイン <small>準備中</small>
-          </span>
-        </div>
       </div>
     </header>
   );

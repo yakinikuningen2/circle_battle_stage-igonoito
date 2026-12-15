@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { PostResponse } from "@logeek/shared";
+import { FallbackArtwork } from "./fallback-art";
 import { PostCard } from "./post-card";
 
 const post: PostResponse = {
@@ -82,9 +83,28 @@ describe("PostCard", () => {
 
   it("shows sample tags as labels and keeps the detail link", () => {
     const html = renderToStaticMarkup(<PostCard post={post} />);
-    expect(html).toContain("<span>#React</span>");
+    expect(html).toContain(">#React</span>");
     expect(html).not.toContain("/?tag=");
     expect(html).toContain(`href="/posts/${post.id}"`);
+    expect(html).toContain("NODE 01");
+  });
+
+  it("renders author displayName and safe GitHub / X links when registered", () => {
+    const html = renderToStaticMarkup(
+      <PostCard
+        post={{
+          ...post,
+          author: {
+            displayName: "Kento",
+            githubUrl: "https://github.com/kento-dev",
+            xUrl: "https://x.com/kento_x",
+          },
+        }}
+      />,
+    );
+    expect(html).toContain("Kento");
+    expect(html).toContain('href="https://github.com/kento-dev"');
+    expect(html).toContain('href="https://x.com/kento_x"');
   });
 
   it("escapes user content instead of interpreting HTML", () => {
@@ -97,5 +117,15 @@ describe("PostCard", () => {
     expect(html).not.toContain("<img");
     expect(html).toContain("&lt;script&gt;");
     expect(html).toContain("&lt;img src=x&gt;");
+    expect(html).toContain("work-excerpt");
+  });
+
+  it("renders non-negative SVG dimensions across diverse FallbackArtwork seeds", () => {
+    for (let i = 0; i < 32; i++) {
+      const svg = renderToStaticMarkup(
+        <FallbackArtwork seed={`00000000-0000-4000-8000-${String(i).padStart(12, "0")}`} />,
+      );
+      expect(svg).not.toMatch(/\b(?:height|width)="-/);
+    }
   });
 });

@@ -173,8 +173,15 @@ export function Gallery() {
       </div>
       {posts.length ? (
         <div className="work-grid">
-          {posts.map((post) => (
-            <PostCard key={post.id} post={post} details={post} />
+          {posts.map((post, index) => (
+            <PostCard
+              key={post.id}
+              index={index}
+              post={{
+                ...post,
+                author: { displayName: post.author.name, githubUrl: null, xUrl: null },
+              }}
+            />
           ))}
         </div>
       ) : (

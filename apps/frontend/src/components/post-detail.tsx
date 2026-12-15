@@ -1,9 +1,14 @@
-import { PostPrompt } from "./post-prompt";
+import { httpUrlSchema, type PostResponse } from "@logeek/shared";
 import Link from "next/link";
-import type { PostResponse } from "@logeek/shared";
+import { AuthorByline } from "@/components/author-byline";
+import { FallbackArtwork } from "@/components/fallback-art";
+import { PostPrompt } from "@/components/post-prompt";
 import { ShareButton } from "@/components/share-button";
 
 export function PostDetail({ post }: { post: PostResponse }) {
+  const safeUrl = httpUrlSchema.safeParse(post.url);
+  const safeImage = post.ogpImageUrl ? httpUrlSchema.safeParse(post.ogpImageUrl) : null;
+
   return (
     <main id="main-content" className="shell detail-page">
       <Link className="back-link" href="/">
@@ -16,7 +21,7 @@ export function PostDetail({ post }: { post: PostResponse }) {
             {post.status === "wip" ? "開発中" : "公開中"}
           </span>
         </div>
-        <p className="muted">
+        <p className="muted font-mono text-[12px]">
           投稿日{" "}
           <time dateTime={post.createdAt}>
             {new Intl.DateTimeFormat("ja-JP", {
@@ -27,9 +32,18 @@ export function PostDetail({ post }: { post: PostResponse }) {
             }).format(new Date(post.createdAt))}
           </time>
         </p>
-        {post.ogpImageUrl && (
+        {post.author && (
+          <div className="detail-byline-wrap">
+            <AuthorByline author={post.author} accent="cyan" compact={false} />
+          </div>
+        )}
+        {safeImage?.success ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img className="detail-image" src={post.ogpImageUrl} alt="" />
+          <img className="detail-image" src={safeImage.data} alt="" />
+        ) : (
+          <div className="detail-image overflow-hidden">
+            <FallbackArtwork seed={post.id} accent="cyan" />
+          </div>
         )}
         {post.prompt && <PostPrompt prompt={post.prompt} />}
         {post.comment && (
@@ -43,15 +57,22 @@ export function PostDetail({ post }: { post: PostResponse }) {
             <h2>使用技術</h2>
             <div className="tags">
               {post.tags.map((tag, index) => (
-                <span key={`${tag}-${index}`}>{tag}</span>
+                <span key={`${tag}-${index}`}>#{tag}</span>
               ))}
             </div>
           </section>
         )}
         <div className="detail-actions">
-          <a className="action-link" href={post.url} target="_blank" rel="noopener noreferrer">
-            作品を見る ↗<span className="sr-only">（外部サイト・新しいタブで開く）</span>
-          </a>
+          {safeUrl.success && (
+            <a
+              className="action-link"
+              href={safeUrl.data}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              作品を開く ↗<span className="sr-only">（外部サイト・新しいタブで開く）</span>
+            </a>
+          )}
           <ShareButton />
         </div>
       </article>

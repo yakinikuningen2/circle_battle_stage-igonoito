@@ -11,6 +11,8 @@ import { PostEvents } from "@/lib/post-events";
 type State =
   { status: "loading" } | { status: "error" } | { status: "success"; posts: PostResponse[] };
 
+const MAX_QUICK_TAG_PILLS = 7;
+
 export function filterPosts(
   posts: PostResponse[],
   query: string,
@@ -24,7 +26,10 @@ export function filterPosts(
       (!gachaOnly || !!post.prompt) &&
       (status === "all" || post.status === status) &&
       (!tag || post.tags.some((value) => value.toLocaleLowerCase() === tag.toLocaleLowerCase())) &&
-      (!term || [post.title, ...post.tags].some((text) => text.toLocaleLowerCase().includes(term))),
+      (!term ||
+        [post.title, post.author?.displayName ?? "", ...post.tags].some((text) =>
+          text.toLocaleLowerCase().includes(term),
+        )),
   );
 }
 
@@ -39,23 +44,79 @@ export function getPostTags(posts: PostResponse[]): string[] {
   return [...tags.values()].sort((a, b) => a.localeCompare(b, "ja"));
 }
 
+function getQuickFilterTags(posts: PostResponse[]): string[] {
+  const counts = new Map<string, { label: string; count: number }>();
+  for (const post of posts) {
+    for (const tag of post.tags) {
+      if (!tag) continue;
+      const key = tag.toLocaleLowerCase();
+      const existing = counts.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        counts.set(key, { label: tag, count: 1 });
+      }
+    }
+  }
+  return [...counts.values()]
+    .sort((a, b) =>
+      b.count !== a.count ? b.count - a.count : a.label.localeCompare(b.label, "ja"),
+    )
+    .slice(0, MAX_QUICK_TAG_PILLS)
+    .map((entry) => entry.label);
+}
+
 export function PostGrid({ posts, finishedId }: { posts: PostResponse[]; finishedId?: string }) {
-  const [selectedPost, setSelectedPost] = useState<PostResponse | null>(null);
+  const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
+  const selectedPost = useMemo(
+    () => (selectedPostId ? (posts.find((post) => post.id === selectedPostId) ?? null) : null),
+    [posts, selectedPostId],
+  );
+
+  // 絞り込み条件や一覧更新で表示対象から外れた場合は選択 ID も破棄し、条件解除時の意図しない再表示を防ぐ
+  useEffect(() => {
+    if (selectedPostId !== null && selectedPost === null) {
+      setSelectedPostId(null);
+    }
+  }, [selectedPostId, selectedPost]);
+
   return (
     <>
-      <div className="work-grid">
-        {posts.map((post) => (
+      <div className="relative py-2 flex flex-col gap-8 md:gap-5">
+        <svg
+          className="hidden md:block absolute left-1/2 -translate-x-1/2 top-0 bottom-0 w-20 h-full pointer-events-none"
+          preserveAspectRatio="none"
+          viewBox="0 0 160 1800"
+          aria-hidden="true"
+        >
+          <path
+            d="M80 0 C 130 220, 30 420, 80 620 C 130 820, 30 1020, 80 1220 C 130 1420, 30 1620, 80 1800"
+            stroke="#1E3354"
+            strokeWidth="2"
+            fill="none"
+          />
+          <path
+            d="M80 0 C 130 220, 30 420, 80 620 C 130 820, 30 1020, 80 1220 C 130 1420, 30 1620, 80 1800"
+            stroke="#38BDF8"
+            strokeWidth="1.5"
+            strokeDasharray="6 10"
+            fill="none"
+            opacity="0.6"
+          />
+        </svg>
+        {posts.map((post, index) => (
           <PostCard
             key={post.id}
             post={post}
+            index={index}
             justFinished={post.id === finishedId}
             showDetail
-            onOpen={() => setSelectedPost(post)}
+            onOpen={() => setSelectedPostId(post.id)}
           />
         ))}
       </div>
       {selectedPost && (
-        <PostDetailModal post={selectedPost} onClose={() => setSelectedPost(null)} />
+        <PostDetailModal post={selectedPost} onClose={() => setSelectedPostId(null)} />
       )}
     </>
   );
@@ -79,8 +140,8 @@ export function PostList() {
     }, 5000);
     return () => clearTimeout(timeout);
   }, [finished]);
-  const dialog = useRef<HTMLDialogElement>(null);
   const events = useRef<PostEvents | null>(null);
+
   useEffect(() => {
     let controller: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -128,12 +189,17 @@ export function PostList() {
       client.stop();
     };
   }, []);
+
   const filtered = useMemo(
     () =>
       state.status === "success" ? filterPosts(state.posts, query, status, tag, gachaOnly) : [],
     [state, query, status, tag, gachaOnly],
   );
   const tags = useMemo(() => (state.status === "success" ? getPostTags(state.posts) : []), [state]);
+  const quickTags = useMemo(
+    () => (state.status === "success" ? getQuickFilterTags(state.posts) : []),
+    [state],
+  );
   const hasFilters = Boolean(gachaOnly || query || tag || status !== "all");
   const resetFilters = () => {
     setGachaOnly(false);
@@ -141,71 +207,110 @@ export function PostList() {
     setTag("");
     setStatus("all");
   };
+
   return (
-    <main id="main-content" className="shell page gallery-page">
-      <div className="gallery-heading">
-        <h1>作品一覧</h1>
-        {state.status === "success" && <span aria-live="polite">{filtered.length}件</span>}
-        <button
-          type="button"
-          className="register-button"
-          onClick={() => dialog.current?.showModal()}
-        >
-          ＋ 作品を登録
-        </button>
-      </div>
-      <div className="gallery-controls">
-        <label className="sr-only" htmlFor="gallery-search">
-          作品名・技術タグで検索
-        </label>
-        <input
-          id="gallery-search"
-          type="search"
-          placeholder="作品名・技術タグで検索"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-        <label className="sr-only" htmlFor="gallery-sort">
-          並べ替え
-        </label>
-        <select id="gallery-sort" defaultValue="new">
-          <option value="new">並べ替え：新着順</option>
-          <option disabled>人気順（準備中）</option>
-          <option disabled>コメント数順（準備中）</option>
-        </select>
-        <label className="sr-only" htmlFor="gallery-status">
-          公開状態
-        </label>
-        <select
-          id="gallery-status"
-          value={status}
-          onChange={(event) => setStatus(event.target.value)}
-        >
-          <option value="all">ステータス：すべて</option>
-          <option value="published">公開中</option>
-          <option value="wip">開発中</option>
-        </select>
-      </div>
-      {state.status === "success" && (
-        <div className="gallery-filter-actions">
-          <TagFilter tags={tags} selectedTag={tag} onChange={setTag} />
-          {hasFilters && (
-            <button type="button" onClick={resetFilters}>
-              条件をリセット
-            </button>
-          )}
+    <main id="main-content" className="shell flex-1 pt-5 pb-12 flex flex-col gap-4">
+      <h1 className="sr-only">LoGeek 作品一覧</h1>
+
+      <div className="orbital-controls">
+        <div className="orbital-search-row">
+          <div className="orbital-search-box">
+            <svg
+              viewBox="0 0 24 24"
+              className="w-4 h-4 shrink-0 text-starlight-muted"
+              aria-hidden="true"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <circle cx="10" cy="10" r="6.7" />
+              <path d="m15 15 6 6" />
+            </svg>
+            <label className="sr-only" htmlFor="gallery-search">
+              作品・作者・技術を検索
+            </label>
+            <input
+              id="gallery-search"
+              type="search"
+              placeholder="作品・作者・技術を検索"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </div>
+
+          <div className="orbital-meta-controls">
+            <label className="sr-only" htmlFor="gallery-status">
+              公開状態
+            </label>
+            <select
+              id="gallery-status"
+              className="orbital-select"
+              value={status}
+              onChange={(event) => setStatus(event.target.value)}
+            >
+              <option value="all">ステータス：すべて</option>
+              <option value="published">公開中</option>
+              <option value="wip">開発中</option>
+            </select>
+
+            {state.status === "success" && (
+              <span className="orbital-count" aria-live="polite">
+                {filtered.length}件
+              </span>
+            )}
+
+            {hasFilters && (
+              <button type="button" className="orbital-reset-btn" onClick={resetFilters}>
+                条件をリセット
+              </button>
+            )}
+          </div>
         </div>
-      )}
+        {state.status === "success" && tags.length > 0 && (
+          <div className="flex flex-col items-center gap-2.5 w-full min-w-0">
+            <div className="tech-filters" role="group" aria-label="技術ノードで絞り込み">
+              <button
+                type="button"
+                className="orb-node-btn"
+                aria-pressed={tag === ""}
+                onClick={() => setTag("")}
+              >
+                ALL NODES
+              </button>
+              {quickTags.map((quickTag) => {
+                const isSelected = tag.toLocaleLowerCase() === quickTag.toLocaleLowerCase();
+                return (
+                  <button
+                    key={quickTag}
+                    type="button"
+                    className="orb-node-btn"
+                    aria-pressed={isSelected}
+                    onClick={() => setTag(isSelected ? "" : quickTag)}
+                  >
+                    #{quickTag}
+                  </button>
+                );
+              })}
+            </div>
+            {tags.length > MAX_QUICK_TAG_PILLS && (
+              <TagFilter tags={tags} selectedTag={tag} onChange={setTag} />
+            )}
+          </div>
+        )}
+      </div>
+
       {syncFailed && (
         <p role="status" className="muted">
           挑戦一覧を再取得しています。表示が古い場合があります。{" "}
-          <button type="button" onClick={() => retry.current()}>
+          <button type="button" className="underline text-cyan" onClick={() => retry.current()}>
             再試行
           </button>
         </p>
       )}
       <ChallengeRail items={challenges} finished={finished} />
-      <div className="gallery-categories" aria-label="カテゴリ">
+      <div className="gallery-categories" role="group" aria-label="カテゴリ">
         <button type="button" aria-pressed={!gachaOnly} onClick={() => setGachaOnly(false)}>
           すべて
         </button>
@@ -213,9 +318,10 @@ export function PostList() {
           お題ガチャ作品
         </button>
       </div>
+
       <section id="works" aria-label="作品一覧">
         {state.status === "loading" && (
-          <p role="status" className="muted">
+          <p role="status" className="muted text-center py-8">
             作品を読み込んでいます...
           </p>
         )}
@@ -238,29 +344,17 @@ export function PostList() {
             <PostGrid posts={filtered} finishedId={finished?.post.id} />
           ) : (
             <div className="empty">
-              {state.posts.length ? "条件に合う作品がありません。" : "作品はまだありません。"}
+              <p>
+                {state.posts.length ? "条件に合う作品がありません。" : "作品はまだありません。"}
+              </p>
+              {hasFilters && (
+                <button type="button" onClick={resetFilters}>
+                  条件をリセット
+                </button>
+              )}
             </div>
           ))}
       </section>
-      <dialog ref={dialog} className="register-dialog" aria-labelledby="register-title">
-        <div className="dialog-heading">
-          <h2 id="register-title">作品の登録方法</h2>
-          <form method="dialog">
-            <button aria-label="閉じる">×</button>
-          </form>
-        </div>
-        <p>サークルメンバーは、Discordの登録が許可されたチャンネルから作品を登録できます。</p>
-        <ol>
-          <li>
-            登録用チャンネルで <code>/register</code> を実行します。
-          </li>
-          <li>フォームにタイトルと作品URLを入力します。コメントとタグは任意です。</li>
-          <li>公開ステータスを選んで送信します。未選択の場合は「開発中」になります。</li>
-        </ol>
-        <p>
-          接続中は作品一覧が自動更新されます。反映されない場合はページを再読み込みしてください。
-        </p>
-      </dialog>
     </main>
   );
 }

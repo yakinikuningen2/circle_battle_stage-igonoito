@@ -456,4 +456,124 @@ describe("PostEvents", () => {
     expect(fetchPosts).toHaveBeenCalledTimes(2);
     client.stop();
   });
+
+  it("resyncs from the API on same-updatedAt author mismatches without restoring stale unlinked links", async () => {
+    const staleWithOldX: PostResponse = {
+      ...base,
+      author: {
+        displayName: "Kento",
+        githubUrl: "https://github.com/kento-dev",
+        xUrl: "https://x.com/old_x",
+      },
+    };
+    const latestUnlinked: PostResponse = {
+      ...base,
+      author: {
+        displayName: "Kento",
+        githubUrl: "https://github.com/kento-dev",
+        xUrl: null,
+      },
+    };
+
+    let finishInitialSync!: (posts: PostResponse[]) => void;
+    vi.mocked(fetchPosts)
+      .mockResolvedValueOnce([staleWithOldX])
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishInitialSync = resolve;
+          }),
+      )
+      .mockResolvedValueOnce([latestUnlinked]);
+
+    const publish = vi.fn();
+    const client = new PostEvents(publish);
+    client.start();
+    await flush();
+
+    const socket = FakeSocket.instances[0]!;
+    socket.message({ ...envelope, type: "connected" });
+    // 同期中に古い X リンクを含む同一 updatedAt の更新通知を受信した直後に解除後スナップショットが返る
+    socket.message({ ...envelope, type: "post.updated", post: staleWithOldX });
+    finishInitialSync([latestUnlinked]);
+    await flush();
+    await flush();
+
+    expect(fetchPosts).toHaveBeenCalledTimes(3);
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [latestUnlinked] });
+    // 同一作者情報での同一 updatedAt 通知では不要な再同期を行わない
+    socket.message({ ...envelope, type: "post.updated", post: latestUnlinked });
+    expect(fetchPosts).toHaveBeenCalledTimes(3);
+    client.stop();
+  });
+
+  it("resyncs from the API when live post.updated arrives with the same updatedAt and newly attached author", async () => {
+    const withAuthor: PostResponse = {
+      ...base,
+      author: {
+        displayName: "Kento",
+        githubUrl: "https://github.com/kento-dev",
+        xUrl: "https://x.com/kento_x",
+      },
+    };
+    vi.mocked(fetchPosts).mockResolvedValueOnce([]).mockResolvedValueOnce([withAuthor]);
+    const publish = vi.fn();
+    const client = new PostEvents(publish);
+    client.start();
+    await flush();
+
+    const socket = FakeSocket.instances[0]!;
+    socket.message({ ...envelope, type: "post.created", post: base });
+    socket.message({ ...envelope, type: "post.updated", post: withAuthor });
+    await flush();
+
+    expect(fetchPosts).toHaveBeenCalledTimes(2);
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [withAuthor] });
+    client.stop();
+  });
+
+  it("resyncs from the API when buffered post.created has the same updatedAt but different author", async () => {
+    const withOldX: PostResponse = {
+      ...base,
+      author: {
+        displayName: "Kento",
+        githubUrl: "https://github.com/kento-dev",
+        xUrl: "https://x.com/old_x",
+      },
+    };
+    const withUnlinkedX: PostResponse = {
+      ...base,
+      author: {
+        displayName: "Kento",
+        githubUrl: "https://github.com/kento-dev",
+        xUrl: null,
+      },
+    };
+    let finishSync!: (posts: PostResponse[]) => void;
+    vi.mocked(fetchPosts)
+      .mockResolvedValueOnce([])
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishSync = resolve;
+          }),
+      )
+      .mockResolvedValueOnce([withUnlinkedX]);
+
+    const publish = vi.fn();
+    const client = new PostEvents(publish);
+    client.start();
+    await flush();
+
+    const socket = FakeSocket.instances[0]!;
+    socket.message({ ...envelope, type: "connected" });
+    socket.message({ ...envelope, type: "post.created", post: withOldX });
+    finishSync([withUnlinkedX]);
+    await flush();
+    await flush();
+
+    expect(fetchPosts).toHaveBeenCalledTimes(3);
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [withUnlinkedX] });
+    client.stop();
+  });
 });
