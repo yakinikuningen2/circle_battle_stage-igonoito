@@ -456,4 +456,27 @@ describe("PostEvents", () => {
     expect(fetchPosts).toHaveBeenCalledTimes(2);
     client.stop();
   });
+
+  it("applies post.updated with the same updatedAt when author info arrives later, while ignoring duplicate post.created", async () => {
+    const withAuthor: PostResponse = {
+      ...base,
+      author: {
+        displayName: "Kento",
+        githubUrl: "https://github.com/kento-dev",
+        xUrl: "https://x.com/kento_x",
+      },
+    };
+    vi.mocked(fetchPosts).mockResolvedValue([]);
+    const publish = vi.fn();
+    const client = new PostEvents(publish);
+    client.start();
+    await flush();
+    const socket = FakeSocket.instances[0]!;
+    socket.message({ ...envelope, type: "post.created", post: base });
+    socket.message({ ...envelope, type: "post.updated", post: withAuthor });
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [withAuthor] });
+    socket.message({ ...envelope, type: "post.created", post: base });
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [withAuthor] });
+    client.stop();
+  });
 });

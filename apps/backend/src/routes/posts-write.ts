@@ -158,7 +158,12 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
         result = committed;
       } else {
         if (input.challengeId && committed.post.prompt) {
-          announced = committed.post;
+          // Idempotency-Key 付きの Phase 1 では responsePayload 固定のため committed.post に author が
+          // 未付与の場合があるが、即時配信する post.created には判明済みの公開プロフィールを載せる
+          announced =
+            publicAuthor !== undefined && committed.post.author === undefined
+              ? { ...committed.post, author: publicAuthor }
+              : committed.post;
           dispatchPostEventBestEffort(c, deps, {
             type: "post.created",
             post: announced,

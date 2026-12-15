@@ -96,7 +96,12 @@ export class PostEvents {
     if (event.type === "post.created" && event.completedChallengeId)
       this.refreshChallenges?.({ id: event.completedChallengeId, post: event.post });
     const previous = posts.find((post) => post.id === event.post.id);
-    if (previous && Date.parse(previous.updatedAt) >= Date.parse(event.post.updatedAt))
+    if (
+      previous &&
+      (Date.parse(previous.updatedAt) > Date.parse(event.post.updatedAt) ||
+        (event.type === "post.created" &&
+          Date.parse(previous.updatedAt) === Date.parse(event.post.updatedAt)))
+    )
       return posts;
     return [...posts.filter((post) => post.id !== event.post.id), event.post];
   }

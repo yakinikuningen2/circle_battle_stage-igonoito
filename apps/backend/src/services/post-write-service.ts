@@ -804,11 +804,17 @@ export const enrichPostMetadataBestEffort = async (
     return { ...target, author: latestAuthor };
   };
 
-  const finalizeWithoutPhase3Write = async (target: PostResponse): Promise<PostResponse> => {
+  const finalizeWithoutPhase3Write = async (
+    target: PostResponse,
+    refreshOptions: { skipWhenFallbackMissing?: boolean } = {},
+  ): Promise<PostResponse> => {
     if (options.authorLookupFailed) {
       return applyLatestAuthor(target, undefined);
     }
-    if (fallbackAuthor === undefined || !options.authorDiscordId) {
+    if (
+      !options.authorDiscordId ||
+      (refreshOptions.skipWhenFallbackMissing && fallbackAuthor === undefined)
+    ) {
       return applyLatestAuthor(target, fallbackAuthor);
     }
     try {
@@ -837,7 +843,7 @@ export const enrichPostMetadataBestEffort = async (
     console.warn("Metadata extraction failed after post commit", {
       name: error instanceof Error ? error.name : "UnknownError",
     });
-    return finalizeWithoutPhase3Write(post);
+    return finalizeWithoutPhase3Write(post, { skipWhenFallbackMissing: true });
   }
 
   const mayClearAutoTags =
@@ -849,6 +855,7 @@ export const enrichPostMetadataBestEffort = async (
     !mayClearAutoTags &&
     !mayClearOgp
   ) {
+    // 抽出結果が0件でも、解析中に /profile で初登録・解除された作者情報を反映する
     return finalizeWithoutPhase3Write(post);
   }
 
