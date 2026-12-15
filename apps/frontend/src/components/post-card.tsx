@@ -246,7 +246,7 @@ export function PostCard({
 
   const nodeDot = (
     <span
-      className={`w-4 h-4 md:w-5 md:h-5 rounded-full ${accent === "coral" ? "bg-coral" : "bg-cyan"} border-[3px] md:border-4 border-abyss shrink-0`}
+      className={`orb-node-dot w-4 h-4 md:w-5 md:h-5 rounded-full ${accent === "coral" ? "bg-coral" : "bg-cyan"} border-[3px] md:border-4 border-abyss shrink-0`}
       aria-hidden="true"
     />
   );

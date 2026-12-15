@@ -724,7 +724,8 @@ input[type="search"]::-webkit-search-cancel-button {
   .orb-item.entered .node-info {
     animation: node-in 0.48s 0.08s cubic-bezier(0.2, 0.8, 0.22, 1) backwards;
   }
-  .orb-item.entered .node-info > span {
+  .orb-item.entered .node-info > span,
+  .orb-item.entered .orb-node-dot {
     animation: node-pop 0.48s 0.15s ease-out backwards;
   }
   @keyframes card-in {
