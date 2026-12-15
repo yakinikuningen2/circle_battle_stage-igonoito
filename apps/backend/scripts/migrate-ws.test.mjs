@@ -381,6 +381,7 @@ describe("migrate-ws ローカル定義・既存 TCP マイグレーションと
       "0002_add_post_tags_source",
       "0003_add_authors",
       "0004_shorten_author_display_name",
+      "0005_update_author_display_and_x_username_lengths",
     ]);
     expect(local[0].snapshotTables).toEqual(["post_tags", "posts", "tags"]);
     expect(local[1].snapshotTables).toEqual([
@@ -593,7 +594,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
     indexes: [],
   });
 
-  it("初回空 DB・部分適用（0000 のみ）・全適用済み（0000〜0004）の pending 判定が正確である", () => {
+  it("初回空 DB・部分適用（0000 のみ）・全適用済み（0000〜0005）の pending 判定が正確である", () => {
     const emptyPlan = evaluateMigrationState({
       before: makeEmptyState(),
       localEntries,
@@ -601,14 +602,15 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
     });
     expect(emptyPlan).toEqual({
       appliedCount: 0,
-      totalLocalCount: 5,
-      pendingCount: 5,
+      totalLocalCount: 6,
+      pendingCount: 6,
       pendingTags: [
         "0000_sad_joystick",
         "0001_add_post_idempotency_keys",
         "0002_add_post_tags_source",
         "0003_add_authors",
         "0004_shorten_author_display_name",
+        "0005_update_author_display_and_x_username_lengths",
       ],
       historyMatchesJournal: true,
     });
@@ -620,25 +622,26 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
     });
     expect(partialPlan).toEqual({
       appliedCount: 1,
-      totalLocalCount: 5,
-      pendingCount: 4,
+      totalLocalCount: 6,
+      pendingCount: 5,
       pendingTags: [
         "0001_add_post_idempotency_keys",
         "0002_add_post_tags_source",
         "0003_add_authors",
         "0004_shorten_author_display_name",
+        "0005_update_author_display_and_x_username_lengths",
       ],
       historyMatchesJournal: true,
     });
 
     const fullPlan = evaluateMigrationState({
-      before: makeAppliedState(5),
+      before: makeAppliedState(6),
       localEntries,
       targetMeta,
     });
     expect(fullPlan).toEqual({
-      appliedCount: 5,
-      totalLocalCount: 5,
+      appliedCount: 6,
+      totalLocalCount: 6,
       pendingCount: 0,
       pendingTags: [],
       historyMatchesJournal: true,
@@ -738,7 +741,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
   it("適用後検証（verifyPostMigrationState）は履歴不足・currentSchema 不一致・public.post_idempotency_keys 欠落を検知する", () => {
     expect(
       verifyPostMigrationState({
-        after: makeAppliedState(5),
+        after: makeAppliedState(6),
         localEntries,
         targetMeta,
       }),
@@ -746,7 +749,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
 
     expect(() =>
       verifyPostMigrationState({
-        after: makeAppliedState(4),
+        after: makeAppliedState(5),
         localEntries,
         targetMeta,
       }),
@@ -756,7 +759,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
     expect(() =>
       verifyPostMigrationState({
         after: {
-          ...makeAppliedState(5),
+          ...makeAppliedState(6),
           publicTables: ["authors", "post_tags", "posts", "tags"],
         },
         localEntries,
@@ -768,7 +771,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
     expect(() =>
       verifyPostMigrationState({
         after: {
-          ...makeAppliedState(5),
+          ...makeAppliedState(6),
           currentSchema: "neondb_owner",
         },
         localEntries,
@@ -804,6 +807,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
       "0002_add_post_tags_source",
       "0003_add_authors",
       "0004_shorten_author_display_name",
+      "0005_update_author_display_and_x_username_lengths",
     ]);
     expect(migrateSpy).not.toHaveBeenCalled();
     expect(inspectSpy).toHaveBeenCalledTimes(1);
@@ -817,7 +821,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
   it("適用モードは事前検査 → migrate() → 事後ハッシュ照合を実行し、異常時も必ず接続解放する", async () => {
     const closeSpy = vi.fn(async () => {});
     let applied = false;
-    const inspectSpy = vi.fn(async () => (applied ? makeAppliedState(5) : makeEmptyState()));
+    const inspectSpy = vi.fn(async () => (applied ? makeAppliedState(6) : makeEmptyState()));
     const migrateSpy = vi.fn(async () => {
       applied = true;
     });
@@ -849,6 +853,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
       "0002_add_post_tags_source",
       "0003_add_authors",
       "0004_shorten_author_display_name",
+      "0005_update_author_display_and_x_username_lengths",
     ]);
     expect(createConnectionSpy).toHaveBeenCalledTimes(1);
     expect(createConnectionSpy).toHaveBeenCalledWith({
@@ -998,7 +1003,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
       },
       deps: {
         createConnection: prodConnectSpy,
-        inspectDbState: vi.fn(async () => (prodApplied ? makeAppliedState(5) : makeEmptyState())),
+        inspectDbState: vi.fn(async () => (prodApplied ? makeAppliedState(6) : makeEmptyState())),
         migrate: vi.fn(async () => {
           prodApplied = true;
         }),

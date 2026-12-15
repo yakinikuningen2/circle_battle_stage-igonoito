@@ -87,9 +87,9 @@ export const postIdempotencyKeys = pgTable(
 export const authors = pgTable("authors", {
   id: uuid("id").defaultRandom().primaryKey(),
   discordUserId: varchar("discord_user_id", { length: 64 }).notNull().unique(),
-  displayName: varchar("display_name", { length: 30 }).notNull(),
+  displayName: varchar("display_name", { length: 50 }).notNull(),
   githubUsername: varchar("github_username", { length: 39 }),
-  xUsername: varchar("x_username", { length: 15 }),
+  xUsername: varchar("x_username", { length: 30 }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

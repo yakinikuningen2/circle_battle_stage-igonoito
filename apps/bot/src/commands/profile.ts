@@ -58,7 +58,7 @@ const truncateDisplayNameSafely = (value: string, maxUtf16Length: number): strin
 
 /**
  * Discord Interaction ペイロードから追加の REST 通信なしで表示名候補を取得する。
- * 優先順位: nick → global_name → username（空白のみは除外し 30 文字以内に収める）。
+ * 優先順位: nick → global_name → username（空白のみは除外し 50 文字以内に収める）。
  */
 export const resolveDiscordDisplayName = (source: DiscordDisplayNameSource): string | undefined => {
   const candidates = [

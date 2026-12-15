@@ -1,15 +1,15 @@
 import { z } from "zod";
 import { httpUrlSchema } from "./post-schema";
 
-export const AUTHOR_DISPLAY_NAME_MAX_LENGTH = 30;
+export const AUTHOR_DISPLAY_NAME_MAX_LENGTH = 50;
 export const GITHUB_USERNAME_MAX_LENGTH = 39;
-export const X_USERNAME_MAX_LENGTH = 15;
+export const X_USERNAME_MAX_LENGTH = 30;
 
 // GitHub ユーザー名: 1〜39文字、半角英数字と単一ハイフン（先頭・末尾のハイフンおよび連続ハイフン不可）
 const GITHUB_USERNAME_REGEX = /^[a-zA-Z0-9](?:[a-zA-Z0-9]|-(?=[a-zA-Z0-9])){0,38}$/;
 
-// X（旧Twitter）ユーザー名: 1〜15文字、半角英数字とアンダースコア
-const X_USERNAME_REGEX = /^[a-zA-Z0-9_]{1,15}$/;
+// X（旧Twitter）ユーザー名: 1〜30文字、半角英数字とアンダースコア
+const X_USERNAME_REGEX = /^[a-zA-Z0-9_]{1,30}$/;
 
 export const authorIdSchema = z.string().uuid("有効な作者IDを指定してください");
 
@@ -41,7 +41,7 @@ export const xUsernameSchema = z
   .trim()
   .regex(
     X_USERNAME_REGEX,
-    "Xユーザー名は1〜15文字の半角英数字・アンダースコア（@なし）で入力してください",
+    `Xユーザー名は1〜${X_USERNAME_MAX_LENGTH}文字の半角英数字・アンダースコア（@なし）で入力してください`,
   );
 
 export const authorProfileQueryInputSchema = z.object({

@@ -63,28 +63,28 @@ describe("author-schema", () => {
     expect(
       upsertAuthorProfileInputSchema.parse({
         discordUserId: "123",
-        displayName: "あ".repeat(30),
+        displayName: "あ".repeat(50),
       }).displayName,
-    ).toHaveLength(30);
+    ).toHaveLength(50);
 
     expect(
       upsertAuthorProfileInputSchema.parse({
         discordUserId: "123",
-        displayName: "🚀".repeat(15),
+        displayName: "🚀".repeat(25),
       }).displayName,
-    ).toHaveLength(30);
+    ).toHaveLength(50);
 
     expect(() =>
       upsertAuthorProfileInputSchema.parse({
         discordUserId: "123",
-        displayName: "あ".repeat(31),
+        displayName: "あ".repeat(51),
       }),
     ).toThrow();
 
     expect(() =>
       upsertAuthorProfileInputSchema.parse({
         discordUserId: "123",
-        displayName: "🚀".repeat(16),
+        displayName: "🚀".repeat(26),
       }),
     ).toThrow();
 
@@ -102,8 +102,9 @@ describe("author-schema", () => {
       expect(githubUsernameSchema.safeParse(invalid).success, `github: ${invalid}`).toBe(false);
     }
 
-    // X: @付き、ハイフン、URL、16文字超は拒否
-    for (const invalid of ["", "@logeek", "lo-geek", "https://x.com/logeek", "a".repeat(16)]) {
+    // X: 30文字以内は受理、@付き、ハイフン、URL、31文字超は拒否
+    expect(xUsernameSchema.safeParse("a".repeat(30)).success).toBe(true);
+    for (const invalid of ["", "@logeek", "lo-geek", "https://x.com/logeek", "a".repeat(31)]) {
       expect(xUsernameSchema.safeParse(invalid).success, `x: ${invalid}`).toBe(false);
     }
   });

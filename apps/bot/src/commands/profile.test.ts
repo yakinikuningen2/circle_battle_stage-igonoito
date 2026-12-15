@@ -57,13 +57,13 @@ describe("profile command helpers (#71)", () => {
       resolveDiscordDisplayName({
         member: { nick: "あ".repeat(60) },
       }),
-    ).toHaveLength(30);
+    ).toHaveLength(50);
 
-    // 29文字 + サロゲートペア絵文字(2コード単位) の場合、絵文字を途中で割らず 29 文字で止める
+    // 49文字 + サロゲートペア絵文字(2コード単位) の場合、絵文字を途中で割らず 49 文字で止める
     const emojiBoundary = resolveDiscordDisplayName({
-      member: { nick: `${"あ".repeat(29)}🚀太郎` },
+      member: { nick: `${"あ".repeat(49)}🚀太郎` },
     });
-    expect(emojiBoundary).toBe("あ".repeat(29));
+    expect(emojiBoundary).toBe("あ".repeat(49));
     expect(/[\uD800-\uDFFF]/.test(emojiBoundary ?? "")).toBe(false);
 
     expect(resolveDiscordDisplayName({})).toBeUndefined();
@@ -121,6 +121,14 @@ describe("profile command helpers (#71)", () => {
     });
     expect(badGithub.success).toBe(false);
 
+    const maxX = parseProfileModalInput({
+      displayName: "LoGeek太郎",
+      githubUsername: "",
+      xUsername: "a".repeat(30),
+      discordUserId: "555",
+    });
+    expect(maxX.success).toBe(true);
+
     const badX = parseProfileModalInput({
       displayName: "LoGeek太郎",
       githubUsername: "",
@@ -128,5 +136,13 @@ describe("profile command helpers (#71)", () => {
       discordUserId: "555",
     });
     expect(badX.success).toBe(false);
+
+    const overMaxX = parseProfileModalInput({
+      displayName: "LoGeek太郎",
+      githubUsername: "",
+      xUsername: "a".repeat(31),
+      discordUserId: "555",
+    });
+    expect(overMaxX.success).toBe(false);
   });
 });
