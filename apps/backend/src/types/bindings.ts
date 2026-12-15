@@ -33,6 +33,7 @@ export interface PostBroadcastHubNamespace {
 export interface BackendBindings {
   CORS_ORIGIN?: string;
   INTERNAL_API_SECRET?: string;
+  GITHUB_TOKEN?: string;
   HYPERDRIVE?: HyperdriveBinding;
   POST_BROADCAST_HUB?: PostBroadcastHubNamespace;
 }
@@ -49,14 +50,17 @@ export interface BackendAppEnv {
 export interface RuntimeEnvReader {
   getCorsOrigin: (env: BackendBindings | undefined) => string | undefined;
   getInternalApiSecret: (env: BackendBindings | undefined) => string | undefined;
+  getGithubToken?: (env: BackendBindings | undefined) => string | undefined;
 }
 
 export const workerRuntimeEnvReader: RuntimeEnvReader = {
   getCorsOrigin: (env) => env?.CORS_ORIGIN,
   getInternalApiSecret: (env) => env?.INTERNAL_API_SECRET,
+  getGithubToken: (env) => env?.GITHUB_TOKEN,
 };
 
 export const nodeRuntimeEnvReader: RuntimeEnvReader = {
   getCorsOrigin: (env) => env?.CORS_ORIGIN ?? process.env.CORS_ORIGIN,
   getInternalApiSecret: (env) => env?.INTERNAL_API_SECRET ?? process.env.INTERNAL_API_SECRET,
+  getGithubToken: (env) => env?.GITHUB_TOKEN ?? process.env.GITHUB_TOKEN,
 };

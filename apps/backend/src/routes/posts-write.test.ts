@@ -8,7 +8,7 @@ import { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app";
 import type { Database } from "../db/client";
-import { postIdempotencyKeys, postTags, posts, tags } from "../db/schema";
+import { authors, postIdempotencyKeys, postTags, posts, tags } from "../db/schema";
 import { handleError, handleNotFound } from "../middleware/error-handler";
 import { createPost, deletePost, updatePost } from "../services/post-write-service";
 import { createPostsWriteRoutes, type PostsWriteRouteDeps } from "./posts-write";
@@ -43,6 +43,7 @@ interface FakeDbOptions {
   existingPosts?: FakePostRecord[];
   existingTags?: Array<{ id: string; name: string }>;
   existingPostTags?: Array<{ postId: string; tagId: string; source?: "manual" | "auto" }>;
+  existingAuthors?: Array<{ discordUserId: string; githubUsername: string | null }>;
   failOnPostTagsInsert?: boolean;
 }
 
@@ -57,6 +58,9 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
   );
   const tagStore = new Map<string, string>(
     (options.existingTags ?? []).map((tag) => [tag.name, tag.id]),
+  );
+  const authorStore = new Map<string, string | null>(
+    (options.existingAuthors ?? []).map((author) => [author.discordUserId, author.githubUsername]),
   );
   let postTagStore: Array<{ postId: string; tagId: string; source?: "manual" | "auto" }> = (
     options.existingPostTags ?? []
@@ -347,6 +351,17 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
                 },
               }),
             }),
+          };
+        }
+        if (table === authors) {
+          return {
+            where: async (condition: unknown) => {
+              const [targetDiscordId] = extractStringParams(condition);
+              if (!targetDiscordId || !authorStore.has(targetDiscordId)) {
+                return [];
+              }
+              return [{ githubUsername: authorStore.get(targetDiscordId) ?? null }];
+            },
           };
         }
         throw new Error("Unexpected select table");
@@ -1469,5 +1484,79 @@ describe("メタデータ抽出の接続分離・冪等性スキップ・403/404
     expect(postResponseSchema.parse(await replayRes.json())).toEqual(firstBody);
     expect(emittedEvents).toHaveLength(1);
     expect(extractMetadata).toHaveBeenCalledTimes(1);
+  });
+
+  it("POST / と PATCH /:id で投稿者の authors.githubUsername と GITHUB_TOKEN をメタデータ抽出へ引き渡す", async () => {
+    const fake = createFakeDb({
+      existingAuthors: [{ discordUserId: OWNER_ID, githubUsername: "alice-dev" }],
+    });
+    const extractMetadata = vi
+      .fn()
+      .mockResolvedValueOnce({
+        tags: ["TypeScript", "Next.js", "Vercel"],
+        ogpImageUrl: null,
+        preserveExistingAutoTags: false,
+        preserveExistingOgp: true,
+      })
+      .mockResolvedValueOnce({
+        tags: ["Python", "FastAPI"],
+        ogpImageUrl: null,
+        preserveExistingAutoTags: false,
+        preserveExistingOgp: true,
+      });
+
+    const testApp = createTestApp({
+      internalApiSecret: TEST_SECRET,
+      resolveDbRunner: () => async (operation) => operation(fake.db),
+      extractMetadata,
+      envReader: {
+        getInternalApiSecret: () => TEST_SECRET,
+        getGithubToken: () => "ghp_route_token_value",
+      },
+    });
+
+    const createRes = await testApp.request("/api/posts", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        title: "作者GitHub連携作品",
+        url: "https://my-app.vercel.app/",
+        comment: "自動タグ補完テスト",
+        status: "published",
+        tags: ["Demo"],
+        authorDiscordId: OWNER_ID,
+      }),
+    });
+
+    expect(createRes.status).toBe(201);
+    const createdBody = postResponseSchema.parse(await createRes.json());
+    expect(createdBody.tags).toEqual(["Demo", "TypeScript", "Next.js", "Vercel"]);
+    expect(extractMetadata).toHaveBeenNthCalledWith(1, "https://my-app.vercel.app/", {
+      authorGithubUsername: "alice-dev",
+      githubToken: "ghp_route_token_value",
+    });
+
+    const patchRes = await testApp.request(`/api/posts/${SAMPLE_POST_ID}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": TEST_SECRET,
+      },
+      body: JSON.stringify({
+        url: "https://ml-api.onrender.com/",
+        authorDiscordId: OWNER_ID,
+      }),
+    });
+
+    expect(patchRes.status).toBe(200);
+    const patchedBody = postResponseSchema.parse(await patchRes.json());
+    expect(patchedBody.tags).toEqual(["Demo", "Python", "FastAPI"]);
+    expect(extractMetadata).toHaveBeenNthCalledWith(2, "https://ml-api.onrender.com/", {
+      authorGithubUsername: "alice-dev",
+      githubToken: "ghp_route_token_value",
+    });
   });
 });

@@ -22,6 +22,27 @@
       "when": 1797087124735,
       "tag": "0002_add_post_tags_source",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797267308732,
+      "tag": "0003_add_authors",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797270627450,
+      "tag": "0004_shorten_author_display_name",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797293392273,
+      "tag": "0005_update_author_display_and_x_username_lengths",
+      "breakpoints": true
     }
   ]
 }

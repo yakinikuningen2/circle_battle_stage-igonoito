@@ -1,12 +1,14 @@
 import type { CreatePostInput, UpdatePostInput } from "@logeek/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Database } from "../db/client";
-import { postIdempotencyKeys, postTags, posts, tags } from "../db/schema";
+import { authors, postIdempotencyKeys, postTags, posts, tags } from "../db/schema";
 import { computeCreatePostRequestHash } from "../utils/idempotency";
 import {
   extractMetadataFromUrl,
   extractMetadataSafely,
+  extractTechTagsFromPackageJsonText,
   mergePostTags,
+  parseGitHubPagesUrl,
   parseGitHubRepositoryUrl,
 } from "./metadata-extractor";
 import { createPost, createPostWithIdempotency, updatePost } from "./post-write-service";
@@ -60,8 +62,15 @@ describe("extractMetadataFromUrl / extractMetadataSafely", () => {
   });
 
   it("GitHub リポジトリの使用言語比率上位から技術タグを生成し、トークンは api.github.com のみに送る", async () => {
-    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
-      new Response(
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "https://api.github.com/repos/logeek/gallery") {
+        return new Response(JSON.stringify({ private: false, visibility: "public" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(
         JSON.stringify({
           CSS: 1200,
           TypeScript: 48000,
@@ -76,8 +85,8 @@ describe("extractMetadataFromUrl / extractMetadataSafely", () => {
           status: 200,
           headers: { "Content-Type": "application/json" },
         },
-      ),
-    );
+      );
+    });
 
     const extracted = await extractMetadataFromUrl("https://github.com/logeek/gallery", {
       githubToken: "ghp_dummy_token_value",
@@ -88,23 +97,348 @@ describe("extractMetadataFromUrl / extractMetadataSafely", () => {
       tags: ["TypeScript", "JavaScript", "CSS", "HTML", "Shell"],
       ogpImageUrl: null,
     });
-    expect(fetchFn).toHaveBeenCalledTimes(1);
-    expect(fetchFn.mock.calls[0]?.[0]).toBe(
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(fetchFn.mock.calls.map((call) => call[0])).toEqual([
+      "https://api.github.com/repos/logeek/gallery",
       "https://api.github.com/repos/logeek/gallery/languages",
-    );
-    const headers = new Headers(fetchFn.mock.calls[0]?.[1]?.headers);
-    expect(headers.get("authorization")).toBe("Bearer ghp_dummy_token_value");
+    ]);
+    for (const call of fetchFn.mock.calls) {
+      const headers = new Headers(call[1]?.headers);
+      expect(headers.get("authorization")).toBe("Bearer ghp_dummy_token_value");
+    }
   });
 
-  it("一般の外部 URL はセキュリティ保護のため外部取得を行わず空結果を返す", async () => {
+  it("一般の未許可 URL・ユーザー管理サブドメイン・予約ドメインには外部取得を行わず、安全な URL 判定のみ行う", async () => {
     const fetchFn = vi.fn<typeof fetch>();
 
-    const extracted = await extractMetadataSafely("https://example.com/my-app", {
+    expect(
+      await extractMetadataSafely("https://example.com/my-app", {
+        fetchFn,
+      }),
+    ).toEqual({
+      tags: [],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    });
+
+    expect(
+      await extractMetadataFromUrl("https://unlisted.logeek.dev/app", {
+        fetchFn,
+      }),
+    ).toEqual({
+      tags: [],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    });
+
+    expect(
+      await extractMetadataFromUrl("https://my-app.vercel.app/projects/1", {
+        allowedWebHosts: ["my-app.vercel.app"],
+        fetchFn,
+      }),
+    ).toEqual({
+      tags: ["Vercel"],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    });
+
+    expect(
+      await extractMetadataFromUrl("https://docs-site.pages.dev/", {
+        fetchFn,
+      }),
+    ).toEqual({
+      tags: ["Cloudflare Pages"],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    });
+
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("明示許可された Web ホスト（allowedWebHosts）からは OGP 画像と技術タグを抽出し、コメントアウト内の偽 OGP・技術タグは除外する", async () => {
+    const html = `
+      <!doctype html>
+      <html>
+        <head>
+          <!-- <meta property="og:image" content="https://cdn.logeek.dev/commented.png" /> -->
+          <!-- <script src="/_nuxt/commented.js"></script> -->
+          <meta property="og:image" content="/og-image.png?v=1&amp;size=lg" />
+          <script src="/_next/static/chunks/main.js"></script>
+        </head>
+        <body><script id="__NEXT_DATA__" type="application/json">{}</script></body>
+      </html>
+    `;
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(html, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "X-Vercel-Id": "hnd1::12345",
+        },
+      }),
+    );
+
+    const extracted = await extractMetadataFromUrl("https://showcase.logeek.dev/projects/1", {
+      allowedWebHosts: ["showcase.logeek.dev"],
       fetchFn,
     });
 
-    expect(extracted).toEqual({ tags: [], ogpImageUrl: null });
-    expect(fetchFn).not.toHaveBeenCalled();
+    expect(extracted).toEqual({
+      tags: ["Next.js", "Vercel"],
+      ogpImageUrl: "https://showcase.logeek.dev/og-image.png?v=1&size=lg",
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("許可された Web ホストで Streamlit / Astro / Vite+Netlify の特徴を判定し、危険な og:image URL をスキップする", async () => {
+    const streamlitFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        `<html><head><meta name="twitter:image" content="http://127.0.0.1/secret.png" /><title>Streamlit</title></head><body><div class="st-emotion-cache"></div></body></html>`,
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "text/html",
+            "X-Render-Origin-Server": "render",
+          },
+        },
+      ),
+    );
+    expect(
+      await extractMetadataFromUrl("https://ai.logeek.dev/", {
+        allowedWebHosts: ["ai.logeek.dev"],
+        fetchFn: streamlitFetch,
+      }),
+    ).toEqual({
+      tags: ["Streamlit", "Python", "Render"],
+      ogpImageUrl: null,
+    });
+
+    const astroFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        `<html><head><meta name="generator" content="Astro v5.0.0" /><meta property="og:image" content="https://cdn.logeek.dev/astro.png" /><script type="module" src="/assets/hoisted-123.js"></script></head><body><astro-island></astro-island></body></html>`,
+        {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        },
+      ),
+    );
+    expect(
+      await extractMetadataFromUrl("https://astro.logeek.dev/", {
+        allowedWebHosts: ["astro.logeek.dev"],
+        fetchFn: astroFetch,
+      }),
+    ).toEqual({
+      tags: ["Astro"],
+      ogpImageUrl: "https://cdn.logeek.dev/astro.png",
+    });
+
+    const viteNetlifyFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        `<html><head><script type="module" crossorigin src="/assets/index-deadbeef.js"></script></head><body><div id="root"></div></body></html>`,
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "text/html",
+            "X-Nf-Request-Id": "req-1",
+          },
+        },
+      ),
+    );
+    expect(
+      await extractMetadataFromUrl("https://vite.logeek.dev/", {
+        allowedWebHosts: ["vite.logeek.dev"],
+        fetchFn: viteNetlifyFetch,
+      }),
+    ).toEqual({
+      tags: ["Vite", "Netlify"],
+      ogpImageUrl: null,
+    });
+
+    const multiOgpFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        `<html><head><meta property="og:image" content="http://127.0.0.1/blocked.png" /><meta property="og:image" content="https://cdn.logeek.dev/fallback.png" /><script src="/_next/static/app.js"></script></head></html>`,
+        {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        },
+      ),
+    );
+    expect(
+      await extractMetadataFromUrl("https://showcase.logeek.dev/", {
+        allowedWebHosts: ["showcase.logeek.dev"],
+        fetchFn: multiOgpFetch,
+        maxTags: 0,
+      }),
+    ).toEqual({
+      tags: [],
+      ogpImageUrl: "https://cdn.logeek.dev/fallback.png",
+    });
+  });
+
+  it("GitHub Pages URL では api.github.com のみを使って言語タグと GitHub Pages タグを統合し、API 失敗時は部分失敗フラグを返す", async () => {
+    expect(parseGitHubPagesUrl("https://alice.github.io/my-game/")).toEqual({
+      owner: "alice",
+      repo: "my-game",
+    });
+    expect(parseGitHubPagesUrl("https://alice.github.io/")).toEqual({
+      owner: "alice",
+      repo: "alice.github.io",
+    });
+
+    const fetchOk = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(JSON.stringify({ "C#": 24000, HLSL: 3000 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    const extracted = await extractMetadataFromUrl("https://alice.github.io/my-game/", {
+      fetchFn: fetchOk,
+    });
+
+    expect(fetchOk).toHaveBeenCalledTimes(1);
+    expect(fetchOk.mock.calls[0]?.[0]).toBe("https://api.github.com/repos/alice/my-game/languages");
+    expect(extracted).toEqual({
+      tags: ["C#", "HLSL", "GitHub Pages"],
+      ogpImageUrl: null,
+      preserveExistingOgp: true,
+    });
+
+    const fetchFail = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response("Service Unavailable", {
+        status: 503,
+      }),
+    );
+    expect(
+      await extractMetadataFromUrl("https://alice.github.io/my-game/", {
+        fetchFn: fetchFail,
+      }),
+    ).toEqual({
+      tags: ["GitHub Pages"],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    });
+  });
+
+  it("HTMLRewriter が存在する Workers 環境では許可ホストに対して HTMLRewriter 経路で OGP と generator/script を抽出する", async () => {
+    const originalHtmlRewriter = (globalThis as Record<string, unknown>).HTMLRewriter;
+    const handlers: Array<{
+      selector: string;
+      handler: { element?: (el: { getAttribute: (name: string) => string | null }) => void };
+    }> = [];
+
+    class MockHTMLRewriter {
+      on(
+        selector: string,
+        handler: { element?: (el: { getAttribute: (name: string) => string | null }) => void },
+      ) {
+        handlers.push({ selector, handler });
+        return this;
+      }
+
+      transform(response: Response): Response {
+        for (const entry of handlers) {
+          if (entry.selector === "meta") {
+            entry.handler.element?.({
+              getAttribute: (name: string) =>
+                name === "property"
+                  ? "og:image"
+                  : name === "content"
+                    ? "https://cdn.logeek.dev/workers-og.png"
+                    : null,
+            });
+            entry.handler.element?.({
+              getAttribute: (name: string) =>
+                name === "name" ? "generator" : name === "content" ? "VitePress 1.5" : null,
+            });
+          } else if (entry.selector === "script[src]") {
+            entry.handler.element?.({
+              getAttribute: (name: string) => (name === "src" ? "/assets/app-123.js" : null),
+            });
+          }
+        }
+        return response;
+      }
+    }
+
+    (globalThis as Record<string, unknown>).HTMLRewriter = MockHTMLRewriter;
+    try {
+      const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
+        new Response("<html></html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        }),
+      );
+      const extracted = await extractMetadataFromUrl("https://docs.logeek.dev/", {
+        allowedWebHosts: ["docs.logeek.dev"],
+        fetchFn,
+      });
+      expect(extracted).toEqual({
+        tags: ["VitePress"],
+        ogpImageUrl: "https://cdn.logeek.dev/workers-og.png",
+      });
+    } finally {
+      (globalThis as Record<string, unknown>).HTMLRewriter = originalHtmlRewriter;
+    }
+  });
+
+  it("Vite と Godot は誤検知しやすい汎用パターンを除外し、固有シグナルのみ検出する", async () => {
+    // 記事本文に Godot や new Engine( が登場し、汎用 /assets/app.js を読み込むだけでは誤検知しない
+    const blogHtml = `
+      <html>
+        <head>
+          <script type="module" src="/assets/app.js"></script>
+        </head>
+        <body>
+          <article>Godot の解説記事: サンプルでは new Engine() を呼び出します。</article>
+        </body>
+      </html>
+    `;
+    const blogFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(blogHtml, {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      }),
+    );
+    expect(
+      await extractMetadataFromUrl("https://blog.logeek.dev/godot-intro", {
+        allowedWebHosts: ["blog.logeek.dev"],
+        fetchFn: blogFetch,
+      }),
+    ).toEqual({
+      tags: [],
+      ogpImageUrl: null,
+    });
+
+    // 実際の Godot Web Export (GODOT_CONFIG) は正しく検出する
+    const godotHtml = `
+      <html>
+        <head><script src="index.js"></script></head>
+        <body>
+          <script>const GODOT_CONFIG = {}; const engine = new Engine(GODOT_CONFIG);</script>
+        </body>
+      </html>
+    `;
+    const godotFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(godotHtml, {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      }),
+    );
+    expect(
+      await extractMetadataFromUrl("https://game.logeek.dev/", {
+        allowedWebHosts: ["game.logeek.dev"],
+        fetchFn: godotFetch,
+      }),
+    ).toEqual({
+      tags: ["Godot"],
+      ogpImageUrl: null,
+    });
   });
 
   it("GitHub API の障害・不正 JSON・タイムアウト時も例外を投げず空結果にフォールバックし、トークンをログに出さない", async () => {
@@ -166,7 +500,9 @@ interface FakePostTagEntry {
 
 const createMinimalWriteFakeDb = (initial?: {
   url?: string;
+  ogpImageUrl?: string | null;
   tags?: Array<{ name: string; source: "manual" | "auto" }>;
+  authorGithubUsername?: string | null;
 }) => {
   const postStore = new Map<
     string,
@@ -190,7 +526,7 @@ const createMinimalWriteFakeDb = (initial?: {
       url: initial.url ?? "https://example.com/old",
       comment: "",
       status: "wip",
-      ogpImageUrl: null,
+      ogpImageUrl: initial.ogpImageUrl ?? null,
       authorDiscordId: SAMPLE_OWNER_ID,
       tagVersion: 1,
       createdAt: FIXED_NOW,
@@ -401,6 +737,14 @@ const createMinimalWriteFakeDb = (initial?: {
                       return row ? [row] : [];
                     },
                   }),
+                };
+              }
+              if (table === authors) {
+                return {
+                  where: async () =>
+                    initial?.authorGithubUsername !== undefined
+                      ? [{ githubUsername: initial.authorGithubUsername }]
+                      : [],
                 };
               }
               return { where: async () => [] };
@@ -974,5 +1318,1261 @@ describe("post-write-service とメタデータ抽出連携", () => {
     });
     expect(extractMetadata).toHaveBeenCalledTimes(1);
     expect(titleUpdated.tags).toEqual(["Go", "Manual"]);
+  });
+
+  it("許可 Web ホストの createPost / updatePost で OGP 画像の保存・同一 URL 再取得での削除・通信失敗時の保持を行う", async () => {
+    const fake = createMinimalWriteFakeDb();
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          `<html><head><meta property="og:image" content="/cover.png" /><script src="/_next/static/app.js"></script></head></html>`,
+          {
+            status: 200,
+            headers: {
+              "Content-Type": "text/html",
+              "X-Vercel-Id": "hnd1::xyz",
+            },
+          },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(`<html><head><title>Plain Site</title></head><body></body></html>`, {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        }),
+      );
+
+    const created = await createPost(
+      {
+        title: "公開サイト作品",
+        url: "https://showcase.logeek.dev/",
+        comment: "OGP とタグ自動抽出",
+        status: "published",
+        tags: ["Portfolio"],
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: (url) =>
+          extractMetadataFromUrl(url, {
+            allowedWebHosts: ["showcase.logeek.dev"],
+            fetchFn: fetchMock,
+          }),
+      },
+    );
+
+    expect(created.ogpImageUrl).toBe("https://showcase.logeek.dev/cover.png");
+    expect(created.tags).toEqual(["Portfolio", "Next.js", "Vercel"]);
+    expect(fake.getAttachedTagsWithSource()).toEqual([
+      { name: "Portfolio", source: "manual" },
+      { name: "Next.js", source: "auto" },
+      { name: "Vercel", source: "auto" },
+    ]);
+
+    // 同一 URL の正常再取得で og:image が消えていたら古い ogpImageUrl と自動タグをクリアする
+    const clearedSameUrl = await updatePost(
+      created.id,
+      {
+        url: "https://showcase.logeek.dev/",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: (url) =>
+          extractMetadataFromUrl(url, {
+            allowedWebHosts: ["showcase.logeek.dev"],
+            fetchFn: fetchMock,
+          }),
+      },
+    );
+
+    expect(clearedSameUrl.ogpImageUrl).toBeNull();
+    expect(clearedSameUrl.tags).toEqual(["Portfolio"]);
+
+    // 別の許可サイトで一度 OGP を設定したあと、通信失敗時は既存 OGP 画像を維持する
+    const reAdded = await updatePost(
+      created.id,
+      {
+        url: "https://showcase.logeek.dev/",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: vi.fn().mockResolvedValue({
+          tags: ["Astro"],
+          ogpImageUrl: "https://showcase.logeek.dev/new.png",
+        }),
+      },
+    );
+    expect(reAdded.ogpImageUrl).toBe("https://showcase.logeek.dev/new.png");
+
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const preservedOnFail = await updatePost(
+      created.id,
+      {
+        url: "https://showcase.logeek.dev/",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: vi.fn().mockRejectedValue(new Error("fetch timeout")),
+      },
+    );
+    expect(preservedOnFail.ogpImageUrl).toBe("https://showcase.logeek.dev/new.png");
+    expect(preservedOnFail.tags).toEqual(["Astro", "Portfolio"]);
+  });
+
+  it("同一 URL の並行 PATCH で再取得開始時に tagVersion を進め、遅延した古い OGP 画像で上書きしない", async () => {
+    const fake = createMinimalWriteFakeDb();
+    let resolveSlow!: (value: { tags: string[]; ogpImageUrl: string | null }) => void;
+    let markSlowStarted!: () => void;
+    const slowStarted = new Promise<void>((resolve) => {
+      markSlowStarted = resolve;
+    });
+
+    const slowExtract = vi.fn(() => {
+      markSlowStarted();
+      return new Promise<{ tags: string[]; ogpImageUrl: string | null }>((resolve) => {
+        resolveSlow = resolve;
+      });
+    });
+
+    const postPromise = createPost(
+      {
+        title: "OGP競合テスト",
+        url: "https://showcase.logeek.dev/",
+        comment: "",
+        status: "published",
+        tags: ["Portfolio"],
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      { extractMetadata: slowExtract },
+    );
+
+    await slowStarted;
+
+    const fasterUpdated = await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://showcase.logeek.dev/",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: vi.fn().mockResolvedValue({
+          tags: [],
+          ogpImageUrl: "https://showcase.logeek.dev/fresh.png",
+        }),
+      },
+    );
+    expect(fasterUpdated.ogpImageUrl).toBe("https://showcase.logeek.dev/fresh.png");
+
+    resolveSlow({
+      tags: ["Next.js"],
+      ogpImageUrl: "https://showcase.logeek.dev/stale.png",
+    });
+    await postPromise;
+
+    expect(fake.postStore.get(SAMPLE_POST_ID)?.ogpImageUrl).toBe(
+      "https://showcase.logeek.dev/fresh.png",
+    );
+    expect(fake.getAttachedTagsWithSource()).toEqual([{ name: "Portfolio", source: "manual" }]);
+  });
+
+  it("GitHub Pages URL の再取得で言語 API のみ失敗した場合は既存の自動言語タグを保持し、自動タグ上限5件を超えない", async () => {
+    const fake = createMinimalWriteFakeDb({
+      url: "https://alice.github.io/my-game/",
+      tags: [
+        { name: "Manual", source: "manual" },
+        { name: "TypeScript", source: "auto" },
+        { name: "JavaScript", source: "auto" },
+        { name: "CSS", source: "auto" },
+        { name: "HTML", source: "auto" },
+        { name: "Shell", source: "auto" },
+      ],
+    });
+
+    const fetchFail = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response("Service Unavailable", {
+        status: 503,
+      }),
+    );
+
+    const updated = await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://alice.github.io/my-game/",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: (url) => extractMetadataFromUrl(url, { fetchFn: fetchFail }),
+      },
+    );
+
+    expect(updated.tags).toEqual(["CSS", "HTML", "JavaScript", "Manual", "Shell", "TypeScript"]);
+    const attached = fake.getAttachedTagsWithSource();
+    expect(attached.filter((item) => item.source === "auto")).toEqual([
+      { name: "TypeScript", source: "auto" },
+      { name: "JavaScript", source: "auto" },
+      { name: "CSS", source: "auto" },
+      { name: "HTML", source: "auto" },
+      { name: "Shell", source: "auto" },
+    ]);
+    expect(attached.some((item) => item.name === "GitHub Pages")).toBe(false);
+  });
+
+  it("HTML 未取得の URL や 64KB 打ち切りレスポンスの同一 URL 再取得では既存の OGP 画像と自動タグを消さない", async () => {
+    const unfetchedFake = createMinimalWriteFakeDb({
+      url: "https://unlisted.logeek.dev/",
+      ogpImageUrl: "https://cdn.logeek.dev/saved.png",
+      tags: [
+        { name: "Manual", source: "manual" },
+        { name: "Next.js", source: "auto" },
+      ],
+    });
+    const fetchSpy = vi.fn<typeof fetch>();
+
+    const afterUnfetched = await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://unlisted.logeek.dev/",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      unfetchedFake.db,
+      {
+        extractMetadata: (url) => extractMetadataFromUrl(url, { fetchFn: fetchSpy }),
+      },
+    );
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(afterUnfetched.ogpImageUrl).toBe("https://cdn.logeek.dev/saved.png");
+    expect(afterUnfetched.tags).toEqual(["Manual", "Next.js"]);
+
+    // 64KB（ここでは maxBytes: 40）で打ち切られたレスポンスでは og:image 等が後ろにあっても既存値を維持する
+    const truncatedFake = createMinimalWriteFakeDb({
+      url: "https://showcase.logeek.dev/",
+      ogpImageUrl: "https://cdn.logeek.dev/saved.png",
+      tags: [
+        { name: "Manual", source: "manual" },
+        { name: "Next.js", source: "auto" },
+      ],
+    });
+    const truncatedFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        `<html><head><style>${"x".repeat(100)}</style><meta property="og:image" content="https://cdn.logeek.dev/late.png" /></head></html>`,
+        {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        },
+      ),
+    );
+
+    const afterTruncated = await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://showcase.logeek.dev/",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      truncatedFake.db,
+      {
+        extractMetadata: (url) =>
+          extractMetadataFromUrl(url, {
+            allowedWebHosts: ["showcase.logeek.dev"],
+            maxBytes: 40,
+            fetchFn: truncatedFetch,
+          }),
+      },
+    );
+
+    expect(afterTruncated.ogpImageUrl).toBe("https://cdn.logeek.dev/saved.png");
+    expect(afterTruncated.tags).toEqual(["Manual", "Next.js"]);
+  });
+
+  it("作者の github_username と homepage 一致から公開リポを特定し、言語・package.json・topics・ホスティングを抽出する", async () => {
+    const packageJsonContent = Buffer.from(
+      JSON.stringify({
+        dependencies: {
+          next: "15.0.0",
+          react: "19.0.0",
+          "react-dom": "19.0.0",
+          "drizzle-orm": "0.40.0",
+        },
+        devDependencies: {
+          tailwindcss: "4.0.0",
+          typescript: "5.8.0",
+        },
+      }),
+      "utf-8",
+    ).toString("base64");
+
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/alice-dev/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "other-project",
+              owner: { login: "alice-dev" },
+              homepage: "https://other.example.com",
+              language: "Python",
+              topics: ["django"],
+              fork: false,
+              archived: false,
+            },
+            {
+              name: "showcase-web",
+              owner: { login: "alice-dev" },
+              homepage: "https://my-showcase.vercel.app",
+              language: "TypeScript",
+              topics: ["nextjs", "hackathon-2026", "drizzle-orm"],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/alice-dev/showcase-web/languages") {
+        return new Response(JSON.stringify({ TypeScript: 45000, CSS: 3000, HTML: 500 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/alice-dev/showcase-web/contents/package.json") {
+        return new Response(
+          JSON.stringify({
+            encoding: "base64",
+            content: `${packageJsonContent.slice(0, 20)}\n${packageJsonContent.slice(20)}`,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const extracted = await extractMetadataFromUrl("https://my-showcase.vercel.app/", {
+      authorGithubUsername: "alice-dev",
+      githubToken: "ghp_author_token",
+      fetchFn,
+    });
+
+    // 主要言語(TypeScript) -> package.json(Next.js, React, Tailwind CSS, Drizzle) が優先され、最大5件に収まる
+    expect(extracted).toEqual({
+      tags: ["TypeScript", "Next.js", "React", "Tailwind CSS", "Drizzle"],
+      ogpImageUrl: null,
+      preserveExistingOgp: true,
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    const firstCallHeaders = new Headers(fetchFn.mock.calls[0]?.[1]?.headers);
+    expect(firstCallHeaders.get("authorization")).toBe("Bearer ghp_author_token");
+  });
+
+  it("homepage 未設定でも一意なサブドメイン名・パススラッグ一致と Python/Rust/Go マニフェスト解析が動作する", async () => {
+    const pyprojectB64 = Buffer.from(
+      '[project]\ndependencies = ["fastapi>=0.115", "pydantic>=2.0"]\n',
+      "utf-8",
+    ).toString("base64");
+
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/bob-ml/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "ai-inference-api",
+              owner: { login: "bob-ml" },
+              homepage: null,
+              language: "Python",
+              topics: ["llm"],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/bob-ml/ai-inference-api/languages") {
+        return new Response(JSON.stringify({ Python: 24000, Dockerfile: 400 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/bob-ml/ai-inference-api/contents/pyproject.toml") {
+        return new Response(JSON.stringify({ encoding: "base64", content: pyprojectB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const extracted = await extractMetadataFromUrl("https://ai-inference-api.onrender.com/", {
+      authorGithubUsername: "bob-ml",
+      fetchFn,
+    });
+
+    expect(extracted).toEqual({
+      tags: ["Python", "FastAPI", "Pydantic", "LLM", "Render"],
+      ogpImageUrl: null,
+      preserveExistingOgp: true,
+    });
+  });
+
+  it("マルチテナントルート・汎用スラッグの誤一致や不正ユーザー名での不要通信を防ぎ、API失敗時も安全にフォールバックする", async () => {
+    const zennFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify([
+          {
+            name: "my-blog-post",
+            owner: { login: "carol" },
+            homepage: "https://zenn.dev",
+            language: "Rust",
+            topics: ["rust"],
+            fork: false,
+            archived: false,
+          },
+          {
+            name: "app",
+            owner: { login: "carol" },
+            homepage: null,
+            language: "Go",
+            topics: [],
+            fork: false,
+            archived: false,
+          },
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    // zenn.dev のルート homepage や汎用名 "app" サブドメインには誤一致しない
+    const zennResult = await extractMetadataFromUrl("https://zenn.dev/carol/articles/hello", {
+      authorGithubUsername: "carol",
+      fetchFn: zennFetch,
+    });
+    expect(zennResult).toEqual({
+      tags: [],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    });
+    expect(zennFetch).toHaveBeenCalledTimes(1);
+
+    const genericSubdomainResult = await extractMetadataFromUrl("https://app.vercel.app/", {
+      authorGithubUsername: "carol",
+      fetchFn: zennFetch,
+    });
+    expect(genericSubdomainResult).toEqual({
+      tags: ["Vercel"],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    });
+
+    // 不正ユーザー名では外部通信を行わない
+    const invalidFetch = vi.fn<typeof fetch>();
+    expect(
+      await extractMetadataFromUrl("https://my-site.pages.dev/", {
+        authorGithubUsername: "settings",
+        fetchFn: invalidFetch,
+      }),
+    ).toEqual({
+      tags: ["Cloudflare Pages"],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    });
+    expect(invalidFetch).not.toHaveBeenCalled();
+
+    // GitHub API 障害時はホスティングタグ＋既存タグ保護にフォールバックする
+    const failingFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response("rate limited", { status: 403 }));
+    expect(
+      await extractMetadataFromUrl("https://my-site.pages.dev/", {
+        authorGithubUsername: "carol",
+        fetchFn: failingFetch,
+      }),
+    ).toEqual({
+      tags: ["Cloudflare Pages"],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    });
+  });
+
+  it("extractTechTagsFromPackageJsonText は Vite 派生フレームワーク優先と安全パースを守る", () => {
+    expect(
+      extractTechTagsFromPackageJsonText(
+        JSON.stringify({
+          dependencies: {
+            astro: "5.0.0",
+            react: "19.0.0",
+          },
+          devDependencies: {
+            vite: "6.0.0",
+            tailwindcss: "4.0.0",
+          },
+        }),
+      ),
+    ).toEqual(["Astro", "React", "Tailwind CSS"]);
+
+    expect(extractTechTagsFromPackageJsonText("{invalid-json")).toEqual([]);
+  });
+
+  it("createPost で authors.githubUsername を取得し、トランザクション外で一般 URL からリポジトリ技術タグを自動保存する", async () => {
+    const fake = createMinimalWriteFakeDb({ authorGithubUsername: "alice-dev" });
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/alice-dev/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "my-shader",
+              owner: { login: "alice-dev" },
+              homepage: "https://shader-demo.pages.dev",
+              language: "TypeScript",
+              topics: ["webgl"],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/alice-dev/my-shader/languages") {
+        return new Response(JSON.stringify({ TypeScript: 9000, GLSL: 4000 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/alice-dev/my-shader/contents/package.json") {
+        return new Response(
+          JSON.stringify({
+            encoding: "base64",
+            content: Buffer.from(JSON.stringify({ dependencies: { three: "0.170.0" } })).toString(
+              "base64",
+            ),
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const created = await createPost(
+      {
+        title: "WebGL シェーダー作品",
+        url: "https://shader-demo.pages.dev/",
+        comment: "一般URLから作者GitHubリポを探索",
+        status: "published",
+        tags: ["Manual"],
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        githubToken: "ghp_create_post_token",
+        extractMetadata: (url, opts) => extractMetadataFromUrl(url, { ...opts, fetchFn }),
+      },
+    );
+
+    expect(created.tags).toEqual([
+      "Manual",
+      "TypeScript",
+      "Three.js",
+      "WebGL",
+      "Cloudflare Pages",
+      "GLSL",
+    ]);
+    expect(fake.getAttachedTagsWithSource()).toEqual([
+      { name: "Manual", source: "manual" },
+      { name: "TypeScript", source: "auto" },
+      { name: "Three.js", source: "auto" },
+      { name: "WebGL", source: "auto" },
+      { name: "Cloudflare Pages", source: "auto" },
+      { name: "GLSL", source: "auto" },
+    ]);
+  });
+
+  it("クエリパラメータで別作品を指す URL と別 homepage 設定済みリポジトリを誤一致させない", async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/alice-dev/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "work-a",
+              owner: { login: "alice-dev" },
+              homepage: "https://www.youtube.com/watch?v=workA",
+              language: "Go",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+            {
+              name: "cool-app",
+              owner: { login: "alice-dev" },
+              homepage: "https://another-domain.example.dev/released",
+              language: "Rust",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/alice-dev/work-a/languages") {
+        return new Response(JSON.stringify({ Go: 12000 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    // workB は workA の homepage とクエリが異なるため Go が付与されない
+    const workB = await extractMetadataFromUrl("https://youtube.com/watch?v=workB", {
+      authorGithubUsername: "alice-dev",
+      fetchFn,
+    });
+    expect(workB).toEqual({
+      tags: [],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    });
+
+    // cool-app.vercel.app はリポ名が一致しても別の有効 homepage が設定されているため採用しない
+    const conflictingSlug = await extractMetadataFromUrl("https://cool-app.vercel.app/", {
+      authorGithubUsername: "alice-dev",
+      fetchFn,
+    });
+    expect(conflictingSlug).toEqual({
+      tags: ["Vercel"],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    });
+  });
+
+  it("package.json 取得のみ 503 で失敗した場合は既存自動タグを保持し、Python コメント内の偽依存を誤検出しない", async () => {
+    const fake = createMinimalWriteFakeDb({
+      url: "https://my-showcase.vercel.app/",
+      authorGithubUsername: "alice-dev",
+      tags: [
+        { name: "Manual", source: "manual" },
+        { name: "TypeScript", source: "auto" },
+        { name: "Next.js", source: "auto" },
+        { name: "React", source: "auto" },
+        { name: "Vercel", source: "auto" },
+      ],
+    });
+
+    const partialErrorFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/alice-dev/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "showcase",
+              owner: { login: "alice-dev" },
+              homepage: "https://my-showcase.vercel.app",
+              language: "TypeScript",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/alice-dev/showcase/languages") {
+        return new Response(JSON.stringify({ TypeScript: 30000 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/alice-dev/showcase/contents/package.json") {
+        return new Response("service unavailable", { status: 503 });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const updated = await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://my-showcase.vercel.app/",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: (url, opts) =>
+          extractMetadataFromUrl(url, { ...opts, fetchFn: partialErrorFetch }),
+      },
+    );
+
+    expect(updated.tags).toEqual(["Manual", "Next.js", "React", "TypeScript", "Vercel"]);
+
+    // Python マニフェストの # コメント行からはタグを誤検出しない
+    const commentedPyprojectB64 = Buffer.from(
+      '# fastapi torch\n[project]\nname = "cli-tool"\n# TODO: add django later\ndependencies = ["pydantic>=2.0"] # flask\n',
+      "utf-8",
+    ).toString("base64");
+    const pyFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/py-dev/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "cli-tool",
+              owner: { login: "py-dev" },
+              homepage: "https://cli-tool.example.dev",
+              language: "Python",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/py-dev/cli-tool/languages") {
+        return new Response(JSON.stringify({ Python: 10000 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/py-dev/cli-tool/contents/pyproject.toml") {
+        return new Response(
+          JSON.stringify({ encoding: "base64", content: commentedPyprojectB64 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const pyExtracted = await extractMetadataFromUrl("https://cli-tool.example.dev/", {
+      authorGithubUsername: "py-dev",
+      fetchFn: pyFetch,
+    });
+    expect(pyExtracted.tags).toEqual(["Python", "Pydantic"]);
+  });
+
+  it("外部通信全体に共通の totalTimeoutMs 制限を適用し、遅延連鎖による長時間待機を防ぐ", async () => {
+    const delayedFetch = vi.fn<typeof fetch>().mockImplementation((input, init) => {
+      const url = String(input);
+      return new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          if (url.startsWith("https://api.github.com/users/slow-dev/repos")) {
+            resolve(
+              new Response(
+                JSON.stringify([
+                  {
+                    name: "slow-app",
+                    owner: { login: "slow-dev" },
+                    homepage: "https://slow-app.vercel.app",
+                    language: "Python",
+                    topics: [],
+                    fork: false,
+                    archived: false,
+                  },
+                ]),
+                { status: 200, headers: { "Content-Type": "application/json" } },
+              ),
+            );
+            return;
+          }
+          resolve(new Response("not found", { status: 404 }));
+        }, 75);
+
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(timer);
+            reject(new DOMException("Aborted", "AbortError"));
+          },
+          { once: true },
+        );
+      });
+    });
+
+    const startedAt = Date.now();
+    const extracted = await extractMetadataFromUrl("https://slow-app.vercel.app/", {
+      authorGithubUsername: "slow-dev",
+      timeoutMs: 120,
+      totalTimeoutMs: 110,
+      fetchFn: delayedFetch,
+    });
+    const elapsedMs = Date.now() - startedAt;
+
+    expect(elapsedMs).toBeLessThan(200);
+    expect(extracted).toEqual({
+      tags: ["Python", "Vercel"],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    });
+  });
+
+  it("非公開リポジトリ（private: true / visibility !== public）は GITHUB_TOKEN 設定時でも公開タグへ露出しない", async () => {
+    const privateDirectFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "https://api.github.com/repos/org/secret-repo") {
+        return new Response(JSON.stringify({ private: true, visibility: "private" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/org/secret-repo/languages") {
+        return new Response(JSON.stringify({ Rust: 80000 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    expect(
+      await extractMetadataFromUrl("https://github.com/org/secret-repo", {
+        githubToken: "ghp_overprivileged_token",
+        fetchFn: privateDirectFetch,
+      }),
+    ).toEqual({
+      tags: [],
+      ogpImageUrl: null,
+    });
+
+    const privateAuthorListFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify([
+          {
+            name: "secret-project",
+            owner: { login: "alice-dev" },
+            homepage: "https://secret-project.vercel.app",
+            language: "Rust",
+            topics: ["rust"],
+            private: true,
+            visibility: "private",
+            fork: false,
+            archived: false,
+          },
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    expect(
+      await extractMetadataFromUrl("https://secret-project.vercel.app/", {
+        authorGithubUsername: "alice-dev",
+        githubToken: "ghp_overprivileged_token",
+        fetchFn: privateAuthorListFetch,
+      }),
+    ).toEqual({
+      tags: ["Vercel"],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    });
+  });
+
+  it("authors テーブル参照権限がない DB 環境でも Phase 1 トランザクションを失敗させず投稿を登録できる", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fake = createMinimalWriteFakeDb();
+    const dbWithSelectFailure = Object.assign(Object.create(null), fake.db, {
+      select: () => ({
+        from: () => ({
+          where: async () => {
+            throw new Error("permission denied for table authors");
+          },
+        }),
+      }),
+    }) as Database;
+
+    const extractMetadata = vi.fn().mockResolvedValue({
+      tags: ["Vercel"],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    });
+
+    const created = await createPost(
+      {
+        title: "権限未設定環境テスト",
+        url: "https://app.vercel.app/",
+        comment: "500 にならず投稿できる",
+        status: "published",
+        tags: ["Manual"],
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      dbWithSelectFailure,
+      { extractMetadata },
+    );
+
+    expect(created.tags).toEqual(["Manual", "Vercel"]);
+    expect(fake.postStore.has(SAMPLE_POST_ID)).toBe(true);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain("permission denied for table authors");
+  });
+
+  it("package.json の破損 JSON・不正デコード時も既存自動タグを維持する", async () => {
+    const fake = createMinimalWriteFakeDb({
+      url: "https://my-showcase.vercel.app/",
+      authorGithubUsername: "alice-dev",
+      tags: [
+        { name: "Manual", source: "manual" },
+        { name: "TypeScript", source: "auto" },
+        { name: "Next.js", source: "auto" },
+        { name: "React", source: "auto" },
+        { name: "Vercel", source: "auto" },
+      ],
+    });
+
+    const brokenJsonFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/alice-dev/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "showcase",
+              owner: { login: "alice-dev" },
+              homepage: "https://my-showcase.vercel.app",
+              language: "TypeScript",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/alice-dev/showcase/languages") {
+        return new Response(JSON.stringify({ TypeScript: 30000 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/alice-dev/showcase/contents/package.json") {
+        return new Response(
+          JSON.stringify({
+            encoding: "base64",
+            content: Buffer.from("{broken-json", "utf-8").toString("base64"),
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const updated = await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://my-showcase.vercel.app/",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: (url, opts) =>
+          extractMetadataFromUrl(url, { ...opts, fetchFn: brokenJsonFetch }),
+      },
+    );
+
+    expect(updated.tags).toEqual(["Manual", "Next.js", "React", "TypeScript", "Vercel"]);
+  });
+
+  it("ハッシュ・ポート番号の違いとサブドメイン/パス複数候補の曖昧一致を区別して誤付与を防ぐ", async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/alice-dev/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "game-a",
+              owner: { login: "alice-dev" },
+              homepage: "https://games.logeek.dev/#/game-a",
+              language: "Go",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+            {
+              name: "port-app",
+              owner: { login: "alice-dev" },
+              homepage: "https://demo.logeek.dev:8080/app",
+              language: "Rust",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+            {
+              name: "alpha",
+              owner: { login: "alice-dev" },
+              homepage: null,
+              language: "Ruby",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+            {
+              name: "beta",
+              owner: { login: "alice-dev" },
+              homepage: null,
+              language: "Elixir",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    // #/game-b は #/game-a とハッシュが異なるため一致しない
+    expect(
+      await extractMetadataFromUrl("https://games.logeek.dev/#/game-b", {
+        authorGithubUsername: "alice-dev",
+        fetchFn,
+      }),
+    ).toEqual({
+      tags: [],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    });
+
+    // ポート 9000 はポート 8080 の homepage と異なるため一致しない
+    expect(
+      await extractMetadataFromUrl("https://demo.logeek.dev:9000/app", {
+        authorGithubUsername: "alice-dev",
+        fetchFn,
+      }),
+    ).toEqual({
+      tags: [],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    });
+
+    // サブドメイン(alpha)とパス(beta)が別リポジトリに一致する場合は曖昧なため付与を見送る
+    expect(
+      await extractMetadataFromUrl("https://alpha.vercel.app/beta", {
+        authorGithubUsername: "alice-dev",
+        fetchFn,
+      }),
+    ).toEqual({
+      tags: ["Vercel"],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    });
+  });
+
+  it("pyproject.toml の説明文を誤検出せず、ツール設定のみの場合は requirements.txt を参照する", async () => {
+    const toolOnlyPyprojectB64 = Buffer.from(
+      '[tool.ruff]\nline-length = 100\n\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
+      "utf-8",
+    ).toString("base64");
+    const requirementsB64 = Buffer.from(
+      "# 以前は Django を検討\nfastapi[standard]>=0.115.0\nuvicorn>=0.30\n",
+      "utf-8",
+    ).toString("base64");
+
+    const toolOnlyFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/py-dev/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "api-server",
+              owner: { login: "py-dev" },
+              homepage: "https://api-server.onrender.com",
+              language: "Python",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/py-dev/api-server/languages") {
+        return new Response(JSON.stringify({ Python: 15000 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/py-dev/api-server/contents/pyproject.toml") {
+        return new Response(JSON.stringify({ encoding: "base64", content: toolOnlyPyprojectB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/py-dev/api-server/contents/requirements.txt") {
+        return new Response(JSON.stringify({ encoding: "base64", content: requirementsB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const fromReq = await extractMetadataFromUrl("https://api-server.onrender.com/", {
+      authorGithubUsername: "py-dev",
+      fetchFn: toolOnlyFetch,
+    });
+    expect(fromReq.tags).toEqual(["Python", "FastAPI", "Render"]);
+
+    // description に「以前はDjangoを使用」と書かれていても dependencies の FastAPI のみ検出する
+    const descPyprojectB64 = Buffer.from(
+      '[project]\nname = "modern-api"\ndescription = "以前はDjangoを使用していたがFastAPIへ移行"\ndependencies = ["fastapi>=0.115"]\n',
+      "utf-8",
+    ).toString("base64");
+    const descFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/py-dev/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "modern-api",
+              owner: { login: "py-dev" },
+              homepage: "https://modern-api.onrender.com",
+              language: "Python",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/py-dev/modern-api/languages") {
+        return new Response(JSON.stringify({ Python: 15000 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/py-dev/modern-api/contents/pyproject.toml") {
+        return new Response(JSON.stringify({ encoding: "base64", content: descPyprojectB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const fromPyproject = await extractMetadataFromUrl("https://modern-api.onrender.com/", {
+      authorGithubUsername: "py-dev",
+      fetchFn: descFetch,
+    });
+    expect(fromPyproject.tags).toEqual(["Python", "FastAPI", "Render"]);
+  });
+
+  it("pyproject.toml の複数行配列内の extras 角括弧と開発用依存のみのフォールバックを正しく処理する", async () => {
+    const multilineExtrasB64 = Buffer.from(
+      `[project]\nname = "extras-api"\ndependencies = [\n  "uvicorn[standard]",\n  "fastapi",\n  "pydantic",\n]\n`,
+      "utf-8",
+    ).toString("base64");
+
+    const extrasFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/py-dev/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "extras-api",
+              owner: { login: "py-dev" },
+              homepage: "https://extras-api.onrender.com",
+              language: "Python",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/py-dev/extras-api/languages") {
+        return new Response(JSON.stringify({ Python: 15000 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/py-dev/extras-api/contents/pyproject.toml") {
+        return new Response(JSON.stringify({ encoding: "base64", content: multilineExtrasB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const extrasResult = await extractMetadataFromUrl("https://extras-api.onrender.com/", {
+      authorGithubUsername: "py-dev",
+      fetchFn: extrasFetch,
+    });
+    expect(extrasResult.tags).toEqual(["Python", "FastAPI", "Pydantic", "Render"]);
+
+    // 開発用依存関係（[dependency-groups] dev = ["pytest"]）のみの場合は requirements.txt も確認する
+    const devOnlyPyprojectB64 = Buffer.from(
+      '[dependency-groups]\ndev = ["pytest>=8.0"]\n',
+      "utf-8",
+    ).toString("base64");
+    const runtimeReqB64 = Buffer.from("fastapi>=0.115.0\npydantic>=2.0\n", "utf-8").toString(
+      "base64",
+    );
+
+    const devOnlyFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/py-dev/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "dev-only-pyproject",
+              owner: { login: "py-dev" },
+              homepage: "https://dev-only.onrender.com",
+              language: "Python",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/py-dev/dev-only-pyproject/languages") {
+        return new Response(JSON.stringify({ Python: 15000 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (
+        url === "https://api.github.com/repos/py-dev/dev-only-pyproject/contents/pyproject.toml"
+      ) {
+        return new Response(JSON.stringify({ encoding: "base64", content: devOnlyPyprojectB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (
+        url === "https://api.github.com/repos/py-dev/dev-only-pyproject/contents/requirements.txt"
+      ) {
+        return new Response(JSON.stringify({ encoding: "base64", content: runtimeReqB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const devOnlyResult = await extractMetadataFromUrl("https://dev-only.onrender.com/", {
+      authorGithubUsername: "py-dev",
+      fetchFn: devOnlyFetch,
+    });
+    expect(devOnlyResult.tags).toEqual(["Python", "FastAPI", "Pydantic", "Render"]);
   });
 });

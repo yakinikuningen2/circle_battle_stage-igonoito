@@ -7,7 +7,14 @@ import {
 } from "@logeek/shared";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { getDb, type Database, type DbRunner } from "../db/client";
-import { postIdempotencyKeys, postTags, posts, tags, type PostTagSource } from "../db/schema";
+import {
+  authors,
+  postIdempotencyKeys,
+  postTags,
+  posts,
+  tags,
+  type PostTagSource,
+} from "../db/schema";
 import { AppError } from "../errors/app-error";
 import {
   computeCreatePostRequestHash,
@@ -17,8 +24,10 @@ import {
 } from "../utils/idempotency";
 import {
   extractMetadataFromUrl,
+  MAX_AUTO_EXTRACTED_TAGS,
   MAX_POST_TAGS,
   mergePostTags,
+  parseGitHubPagesUrl,
   parseGitHubRepositoryUrl,
   type ExtractedMetadata,
   type ExtractMetadataFn,
@@ -33,21 +42,25 @@ export interface CreatePostOptions {
   idempotencyKey?: string;
   now?: () => Date;
   extractMetadata?: ExtractMetadataFn;
+  githubToken?: string;
 }
 
 export interface UpdatePostOptions {
   extractMetadata?: ExtractMetadataFn;
+  githubToken?: string;
 }
 
 export interface CommittedPostCreationPhase1 {
   result: CreatePostResult;
   tagVersion: number;
+  authorGithubUsername: string | null;
 }
 
 export interface CommittedPostUpdatePhase1 {
   post: PostResponse;
   tagVersion: number;
   urlChanged: boolean;
+  authorGithubUsername: string | null;
 }
 
 export interface ApplyExtractedMetadataOptions {
@@ -55,12 +68,16 @@ export interface ApplyExtractedMetadataOptions {
   expectedUrl?: string;
   expectedTagVersion?: number;
   allowClearAutoTags?: boolean;
+  allowClearOgp?: boolean;
 }
 
 export interface EnrichPostMetadataOptions {
   extractMetadata?: ExtractMetadataFn;
   expectedTagVersion?: number;
   allowClearAutoTags?: boolean;
+  allowClearOgp?: boolean;
+  authorGithubUsername?: string | null;
+  githubToken?: string;
 }
 
 export type CreatePostFn = (input: CreatePostInput) => Promise<PostResponse>;
@@ -159,10 +176,55 @@ const orderExistingTags = (
   return ordered;
 };
 
+const shouldLookupAuthorGithubUsername = (url: string): boolean =>
+  parseGitHubRepositoryUrl(url) === null && parseGitHubPagesUrl(url) === null;
+
+const findAuthorGithubUsernameInTx = async (
+  tx: Transaction,
+  authorDiscordId: string,
+): Promise<string | null> => {
+  try {
+    const [authorRow] = await tx
+      .select({ githubUsername: authors.githubUsername })
+      .from(authors)
+      .where(eq(authors.discordUserId, authorDiscordId));
+    return authorRow?.githubUsername ?? null;
+  } catch (error: unknown) {
+    console.warn("Failed to resolve author GitHub username", {
+      name: error instanceof Error ? error.name : "UnknownError",
+    });
+    return null;
+  }
+};
+
+const findAuthorGithubUsernameOutsideTx = async (
+  db: Database,
+  authorDiscordId: string,
+): Promise<string | null> => {
+  try {
+    // authors テーブルの参照権限未付与（42501）や未マイグレーション（42P01）でも
+    // Phase 1 のトランザクションをアボートさせないよう、トランザクション外で best-effort 取得する
+    const [authorRow] = await db
+      .select({ githubUsername: authors.githubUsername })
+      .from(authors)
+      .where(eq(authors.discordUserId, authorDiscordId));
+    return authorRow?.githubUsername ?? null;
+  } catch (error: unknown) {
+    console.warn("Failed to resolve author GitHub username", {
+      name: error instanceof Error ? error.name : "UnknownError",
+    });
+    return null;
+  }
+};
+
+const hasDirectDbSelect = (db: Database): boolean =>
+  typeof (db as Partial<Database>).select === "function";
+
 const insertPostAndManualTagsInTx = async (
   tx: Transaction,
   input: CreatePostInput,
-): Promise<{ post: PostResponse; tagVersion: number }> => {
+  options: { lookupAuthorInTx?: boolean } = {},
+): Promise<{ post: PostResponse; tagVersion: number; authorGithubUsername: string | null }> => {
   // 手動タグの重複判定（大文字小文字非区別）と上限件数を自動タグ統合時と統一する
   const uniqueManualTags = mergePostTags(input.tags, [], MAX_POST_TAGS);
 
@@ -183,10 +245,15 @@ const insertPostAndManualTagsInTx = async (
   }
 
   await attachTagsToPost(tx, createdPost.id, uniqueManualTags, "manual");
+  const authorGithubUsername =
+    options.lookupAuthorInTx && shouldLookupAuthorGithubUsername(input.url)
+      ? await findAuthorGithubUsernameInTx(tx, input.authorDiscordId)
+      : null;
 
   return {
     post: postResponseSchema.parse(toPostResponse(createdPost, uniqueManualTags)),
     tagVersion: createdPost.tagVersion ?? 1,
+    authorGithubUsername,
   };
 };
 
@@ -199,9 +266,20 @@ export const commitPostCreationPhase1 = async (
   db: Database = getDb(),
   options: Pick<CreatePostOptions, "idempotencyKey" | "now"> = {},
 ): Promise<CommittedPostCreationPhase1> => {
+  const canQueryOutsideTx = hasDirectDbSelect(db);
   if (options.idempotencyKey === undefined) {
-    const committed = await db.transaction((tx) => insertPostAndManualTagsInTx(tx, input));
-    return { result: { post: committed.post, replayed: false }, tagVersion: committed.tagVersion };
+    const committed = await db.transaction((tx) =>
+      insertPostAndManualTagsInTx(tx, input, { lookupAuthorInTx: !canQueryOutsideTx }),
+    );
+    const authorGithubUsername =
+      canQueryOutsideTx && shouldLookupAuthorGithubUsername(committed.post.url)
+        ? await findAuthorGithubUsernameOutsideTx(db, input.authorDiscordId)
+        : committed.authorGithubUsername;
+    return {
+      result: { post: committed.post, replayed: false },
+      tagVersion: committed.tagVersion,
+      authorGithubUsername,
+    };
   }
 
   const key = validateIdempotencyKey(options.idempotencyKey);
@@ -210,7 +288,7 @@ export const commitPostCreationPhase1 = async (
   const now = options.now ? options.now() : new Date();
   const expiresAt = new Date(now.getTime() + IDEMPOTENCY_KEY_TTL_MS);
 
-  return db.transaction(
+  const phase1Result = await db.transaction(
     async (tx) => {
       const reserved = await tx
         .insert(postIdempotencyKeys)
@@ -270,6 +348,7 @@ export const commitPostCreationPhase1 = async (
         return {
           result: { post: parsedResponse.data, replayed: true },
           tagVersion: 1,
+          authorGithubUsername: null,
         };
       }
 
@@ -277,7 +356,11 @@ export const commitPostCreationPhase1 = async (
         throw new Error("Unexpected idempotency key reservation count");
       }
 
-      const { post, tagVersion } = await insertPostAndManualTagsInTx(tx, input);
+      const { post, tagVersion, authorGithubUsername } = await insertPostAndManualTagsInTx(
+        tx,
+        input,
+        { lookupAuthorInTx: !canQueryOutsideTx },
+      );
 
       // CHECK 制約（post_idempotency_keys_post_id_payload_check）と整合させるため、
       // post_id と Zod 検証済み response_payload を同一 UPDATE で設定する
@@ -294,10 +377,22 @@ export const commitPostCreationPhase1 = async (
         throw new Error("Failed to finalize idempotency key record");
       }
 
-      return { result: { post, replayed: false }, tagVersion };
+      return { result: { post, replayed: false }, tagVersion, authorGithubUsername };
     },
     { isolationLevel: "read committed" },
   );
+
+  if (
+    !phase1Result.result.replayed &&
+    canQueryOutsideTx &&
+    shouldLookupAuthorGithubUsername(phase1Result.result.post.url)
+  ) {
+    return {
+      ...phase1Result,
+      authorGithubUsername: await findAuthorGithubUsernameOutsideTx(db, input.authorDiscordId),
+    };
+  }
+  return phase1Result;
 };
 
 export const commitPostCreation = async (
@@ -319,7 +414,8 @@ export const commitPostUpdatePhase1 = async (
   db: Database = getDb(),
 ): Promise<CommittedPostUpdatePhase1> => {
   const id = rawId.toLowerCase();
-  return db.transaction(async (tx) => {
+  const canQueryOutsideTx = hasDirectDbSelect(db);
+  const phase1Result = await db.transaction(async (tx) => {
     // 同一作品への同時 PATCH / DELETE を直列化し、所有者確認後の競合を防ぐ
     const [existingPost] = await tx.select().from(posts).where(eq(posts.id, id)).for("update");
 
@@ -342,7 +438,9 @@ export const commitPostUpdatePhase1 = async (
     const urlChanged = input.url !== undefined && input.url !== existingPost.url;
     const tagsEdited = input.tags !== undefined;
     const currentTagVersion = existingPost.tagVersion ?? 1;
-    const nextTagVersion = tagsEdited || urlChanged ? currentTagVersion + 1 : currentTagVersion;
+    // URL を指定した再取得開始時にも version を進め、並行処理中の古い OGP / タグ結果での上書きを防ぐ
+    const nextTagVersion =
+      tagsEdited || input.url !== undefined ? currentTagVersion + 1 : currentTagVersion;
 
     const updateValues: Partial<typeof posts.$inferInsert> = {
       updatedAt: resolveMonotonicUpdatedAt(existingPost.updatedAt),
@@ -402,12 +500,30 @@ export const commitPostUpdatePhase1 = async (
       responseTags = existingTags.map((row) => row.name);
     }
 
+    const authorGithubUsername =
+      !canQueryOutsideTx && input.url !== undefined && shouldLookupAuthorGithubUsername(input.url)
+        ? await findAuthorGithubUsernameInTx(tx, input.authorDiscordId)
+        : null;
+
     return {
       post: postResponseSchema.parse(toPostResponse(updatedPost, responseTags)),
       tagVersion: updatedPost.tagVersion ?? nextTagVersion,
       urlChanged,
+      authorGithubUsername,
     };
   });
+
+  if (
+    canQueryOutsideTx &&
+    input.url !== undefined &&
+    shouldLookupAuthorGithubUsername(phase1Result.post.url)
+  ) {
+    return {
+      ...phase1Result,
+      authorGithubUsername: await findAuthorGithubUsernameOutsideTx(db, input.authorDiscordId),
+    };
+  }
+  return phase1Result;
 };
 
 export const commitPostUpdate = async (
@@ -433,10 +549,14 @@ export const applyExtractedMetadataToPost = async (
   db: Database = getDb(),
   options: ApplyExtractedMetadataOptions = {},
 ): Promise<PostResponse | null> => {
+  const mayClearAutoTags =
+    options.allowClearAutoTags === true && !extracted.preserveExistingAutoTags;
+  const mayClearOgp = options.allowClearOgp === true && !extracted.preserveExistingOgp;
   if (
     extracted.tags.length === 0 &&
     extracted.ogpImageUrl === null &&
-    !options.allowClearAutoTags
+    !mayClearAutoTags &&
+    !mayClearOgp
   ) {
     return null;
   }
@@ -475,16 +595,20 @@ export const applyExtractedMetadataToPost = async (
       .map((row) => row.name);
 
     const remainingDbSlotCount = Math.max(0, MAX_POST_TAGS - existingManualNames.length);
-    const mergedTags = mergePostTags(existingManualNames, extracted.tags, MAX_POST_TAGS);
+    const autoSlotLimit = Math.min(remainingDbSlotCount, MAX_AUTO_EXTRACTED_TAGS);
+    const mergedTags = extracted.preserveExistingAutoTags
+      ? mergePostTags([...existingManualNames, ...existingAutoNames], extracted.tags, MAX_POST_TAGS)
+      : mergePostTags(existingManualNames, extracted.tags, MAX_POST_TAGS);
     const existingManualLower = new Set(existingManualNames.map((name) => name.toLowerCase()));
-    // 既存作品に大文字小文字違いの手動タグが複数行ある場合でも、DB 上の post_tags 行数が 10 件を超えないよう制限する
+    // 既存作品に大文字小文字違いの手動タグがある場合でも、DB 上の post_tags 行数・自動タグ上限を超えないよう制限する
     const desiredAutoTags = mergedTags
       .filter((name) => !existingManualLower.has(name.toLowerCase()))
-      .slice(0, remainingDbSlotCount);
+      .slice(0, autoSlotLimit);
     const autoTagsChanged = !haveSameTagSet(existingAutoNames, desiredAutoTags);
     const responseTags = [...existingManualNames, ...desiredAutoTags];
-    const ogpChanged =
-      extracted.ogpImageUrl !== null && extracted.ogpImageUrl !== targetPost.ogpImageUrl;
+    const canClearOgp = options.allowClearOgp === true && !extracted.preserveExistingOgp;
+    const canUpdateOgp = extracted.ogpImageUrl !== null || canClearOgp;
+    const ogpChanged = canUpdateOgp && extracted.ogpImageUrl !== targetPost.ogpImageUrl;
 
     if (!autoTagsChanged && !ogpChanged) {
       return null;
@@ -505,10 +629,10 @@ export const applyExtractedMetadataToPost = async (
     const postUpdates: Partial<typeof posts.$inferInsert> = {
       updatedAt: resolveMonotonicUpdatedAt(targetPost.updatedAt),
     };
-    if (autoTagsChanged) {
+    if (autoTagsChanged || ogpChanged) {
       postUpdates.tagVersion = currentTagVersion + 1;
     }
-    if (ogpChanged && extracted.ogpImageUrl !== null) {
+    if (ogpChanged) {
       postUpdates.ogpImageUrl = extracted.ogpImageUrl;
     }
 
@@ -532,14 +656,20 @@ export const enrichPostMetadataBestEffort = async (
   runWithDb: DbRunner,
   options: EnrichPostMetadataOptions = {},
 ): Promise<PostResponse> => {
-  if (options.extractMetadata === undefined && parseGitHubRepositoryUrl(post.url) === null) {
-    return post;
-  }
-
   let extracted: ExtractedMetadata;
   try {
     // 正常な0件取得（空オブジェクト返却）と取得失敗（例外）を区別するため extractMetadataFromUrl を使用する
-    extracted = await (options.extractMetadata ?? extractMetadataFromUrl)(post.url);
+    const extractor = options.extractMetadata ?? extractMetadataFromUrl;
+    const hasExtractorOptions =
+      options.authorGithubUsername !== undefined || options.githubToken !== undefined;
+    extracted = hasExtractorOptions
+      ? await extractor(post.url, {
+          ...(options.authorGithubUsername !== undefined
+            ? { authorGithubUsername: options.authorGithubUsername }
+            : {}),
+          ...(options.githubToken !== undefined ? { githubToken: options.githubToken } : {}),
+        })
+      : await extractor(post.url);
   } catch (error: unknown) {
     console.warn("Metadata extraction failed after post commit", {
       name: error instanceof Error ? error.name : "UnknownError",
@@ -547,10 +677,14 @@ export const enrichPostMetadataBestEffort = async (
     return post;
   }
 
+  const mayClearAutoTags =
+    options.allowClearAutoTags === true && !extracted.preserveExistingAutoTags;
+  const mayClearOgp = options.allowClearOgp === true && !extracted.preserveExistingOgp;
   if (
     extracted.tags.length === 0 &&
     extracted.ogpImageUrl === null &&
-    !options.allowClearAutoTags
+    !mayClearAutoTags &&
+    !mayClearOgp
   ) {
     return post;
   }
@@ -562,6 +696,7 @@ export const enrichPostMetadataBestEffort = async (
         expectedUrl: post.url,
         expectedTagVersion: options.expectedTagVersion,
         allowClearAutoTags: options.allowClearAutoTags,
+        allowClearOgp: options.allowClearOgp,
       }),
     );
     return enriched ?? post;
@@ -576,12 +711,14 @@ export const enrichPostMetadataBestEffort = async (
 export const createPost = async (
   input: CreatePostInput,
   db: Database = getDb(),
-  options: { extractMetadata?: ExtractMetadataFn } = {},
+  options: { extractMetadata?: ExtractMetadataFn; githubToken?: string } = {},
 ): Promise<PostResponse> => {
-  const { result, tagVersion } = await commitPostCreationPhase1(input, db);
+  const { result, tagVersion, authorGithubUsername } = await commitPostCreationPhase1(input, db);
   return enrichPostMetadataBestEffort(result.post, (fn) => fn(db), {
     extractMetadata: options.extractMetadata,
     expectedTagVersion: tagVersion,
+    authorGithubUsername,
+    githubToken: options.githubToken,
   });
 };
 
@@ -602,7 +739,11 @@ export const createPostWithIdempotency = async (
   db: Database = getDb(),
   options: CreatePostOptions = {},
 ): Promise<CreatePostResult> => {
-  const { result: committed, tagVersion } = await commitPostCreationPhase1(input, db, options);
+  const {
+    result: committed,
+    tagVersion,
+    authorGithubUsername,
+  } = await commitPostCreationPhase1(input, db, options);
   if (committed.replayed) {
     return committed;
   }
@@ -610,6 +751,8 @@ export const createPostWithIdempotency = async (
   const enriched = await enrichPostMetadataBestEffort(committed.post, (fn) => fn(db), {
     extractMetadata: options.extractMetadata,
     expectedTagVersion: tagVersion,
+    authorGithubUsername,
+    githubToken: options.githubToken,
   });
 
   if (options.idempotencyKey !== undefined) {
@@ -625,7 +768,12 @@ export const updatePost = async (
   db: Database = getDb(),
   options: UpdatePostOptions = {},
 ): Promise<PostResponse> => {
-  const { post: committed, tagVersion, urlChanged } = await commitPostUpdatePhase1(id, input, db);
+  const {
+    post: committed,
+    tagVersion,
+    urlChanged,
+    authorGithubUsername,
+  } = await commitPostUpdatePhase1(id, input, db);
   if (input.url === undefined) {
     return committed;
   }
@@ -634,6 +782,9 @@ export const updatePost = async (
     extractMetadata: options.extractMetadata,
     expectedTagVersion: tagVersion,
     allowClearAutoTags: !urlChanged && committed.tags.length > 0,
+    allowClearOgp: !urlChanged && committed.ogpImageUrl !== null,
+    authorGithubUsername,
+    githubToken: options.githubToken,
   });
 };
 

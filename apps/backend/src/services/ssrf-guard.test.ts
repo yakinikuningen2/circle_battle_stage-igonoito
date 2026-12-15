@@ -81,6 +81,12 @@ describe("validateSafeExternalUrl", () => {
         allowedHosts: ["evil.pages.dev"],
       }),
     ).toThrow(SsrfGuardError);
+
+    expect(() =>
+      validateSafeExternalUrl("https://my-app.vercel.app/", {
+        skipAllowlistCheck: true,
+      }),
+    ).toThrow(SsrfGuardError);
   });
 });
 
@@ -281,5 +287,150 @@ describe("safeFetchExternalResource", () => {
         fetchFn,
       }),
     ).rejects.toThrow();
+  });
+
+  it("truncateOnMaxBytes 指定時はちょうど maxBytes 受信した時点で次のチャンクを待たずに読み取りを終了する", async () => {
+    const exactChunk = new TextEncoder().encode(
+      "<html><head><title>LoGeekExact60</title></head></html>",
+    );
+    const paddedChunk = new Uint8Array(60);
+    paddedChunk.set(exactChunk.subarray(0, Math.min(exactChunk.length, 60)));
+    let cancelCalled = false;
+    let pullCount = 0;
+
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pullCount += 1;
+        if (pullCount === 1) {
+          controller.enqueue(paddedChunk);
+          return;
+        }
+        // 2チャンク目が永遠に来ない（未クローズ）ストリームを模擬
+        return new Promise<void>(() => {});
+      },
+      cancel() {
+        cancelCalled = true;
+      },
+    });
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(stream, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "X-Vercel-Id": "hnd1::abc123",
+        },
+      }),
+    );
+
+    const result = await safeFetchExternalResource("https://showcase.logeek.dev/", {
+      allowedHosts: ["showcase.logeek.dev"],
+      allowedProtocols: ["https:"],
+      allowedContentTypes: ["text/html"],
+      maxBytes: 60,
+      truncateOnMaxBytes: true,
+      timeoutMs: 2_000,
+      fetchFn,
+    });
+
+    expect(result.status).toBe(200);
+    expect(result.headers["x-vercel-id"]).toBe("hnd1::abc123");
+    expect(result.truncated).toBe(true);
+    expect(new TextEncoder().encode(result.bodyText).byteLength).toBe(60);
+    expect(result.bodyText).toContain("<title>LoGeekExact60</title>");
+    expect(cancelCalled).toBe(true);
+
+    const completeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response("<html><head></head></html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      }),
+    );
+    const completeResult = await safeFetchExternalResource("https://showcase.logeek.dev/", {
+      allowedHosts: ["showcase.logeek.dev"],
+      allowedProtocols: ["https:"],
+      allowedContentTypes: ["text/html"],
+      maxBytes: 120,
+      truncateOnMaxBytes: true,
+      fetchFn: completeFetch,
+    });
+    expect(completeResult.truncated).toBe(false);
+  });
+
+  it("リダイレクト応答（302）およびエラー応答の未消費ボディストリームを確実にキャンセルする", async () => {
+    let redirectBodyCanceled = false;
+    let blockedRedirectBodyCanceled = false;
+    let errorBodyCanceled = false;
+
+    const redirectStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("redirecting..."));
+      },
+      cancel() {
+        redirectBodyCanceled = true;
+      },
+    });
+    const blockedRedirectStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("blocked redirect body"));
+      },
+      cancel() {
+        blockedRedirectBodyCanceled = true;
+      },
+    });
+    const errorStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("error body"));
+      },
+      cancel() {
+        errorBodyCanceled = true;
+      },
+    });
+
+    const fetchOkAfterRedirect = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(redirectStream, {
+          status: 302,
+          headers: { Location: "https://api.github.com/repos/logeek/gallery/languages" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ TypeScript: 100 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+
+    await safeFetchExternalResource("https://api.github.com/old", {
+      allowedHosts: ["api.github.com"],
+      allowedContentTypes: ["application/json"],
+      fetchFn: fetchOkAfterRedirect,
+    });
+    expect(redirectBodyCanceled).toBe(true);
+
+    const fetchBlockedRedirect = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(blockedRedirectStream, {
+        status: 302,
+        headers: { Location: "http://127.0.0.1/admin" },
+      }),
+    );
+    await expect(
+      safeFetchExternalResource("https://api.github.com/old", {
+        allowedHosts: ["api.github.com"],
+        fetchFn: fetchBlockedRedirect,
+      }),
+    ).rejects.toBeInstanceOf(SsrfGuardError);
+    expect(blockedRedirectBodyCanceled).toBe(true);
+
+    const fetchServerError = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(errorStream, { status: 502 }));
+    await expect(
+      safeFetchExternalResource("https://api.github.com/old", {
+        allowedHosts: ["api.github.com"],
+        fetchFn: fetchServerError,
+      }),
+    ).rejects.toBeInstanceOf(SsrfGuardError);
+    expect(errorBodyCanceled).toBe(true);
   });
 });

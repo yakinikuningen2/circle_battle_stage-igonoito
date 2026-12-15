@@ -48,3 +48,18 @@ declare class WebSocketPair {
 interface ResponseInit {
   webSocket?: CloudflareHibernatableWebSocket;
 }
+
+interface CloudflareHtmlElement {
+  getAttribute(name: string): string | null;
+}
+
+interface CloudflareHtmlElementHandler {
+  element?(element: CloudflareHtmlElement): void | Promise<void>;
+}
+
+interface CloudflareHtmlRewriter {
+  on(selector: string, handlers: CloudflareHtmlElementHandler): CloudflareHtmlRewriter;
+  transform(response: Response): Response;
+}
+
+declare const HTMLRewriter: (new () => CloudflareHtmlRewriter) | undefined;

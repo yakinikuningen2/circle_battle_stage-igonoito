@@ -6,7 +6,10 @@ export { PostBroadcastHub } from "./realtime/post-broadcast-hub";
 
 export interface WorkerAppOptions {
   hyperdrive?: HyperdriveDbOptions;
-  deps?: Pick<AppDependencies, "postReadService" | "postsWrite" | "events" | "resolveDbRunner">;
+  deps?: Pick<
+    AppDependencies,
+    "postReadService" | "graphService" | "postsWrite" | "events" | "resolveDbRunner"
+  >;
 }
 
 /**

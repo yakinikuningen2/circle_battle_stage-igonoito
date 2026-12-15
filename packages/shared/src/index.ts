@@ -1,4 +1,24 @@
 export {
+  AUTHOR_DISPLAY_NAME_MAX_LENGTH,
+  GITHUB_USERNAME_MAX_LENGTH,
+  X_USERNAME_MAX_LENGTH,
+  authorDiscordUserIdSchema,
+  authorDisplayNameSchema,
+  authorIdSchema,
+  authorProfileLookupResponseSchema,
+  authorProfileQueryInputSchema,
+  authorProfileResponseSchema,
+  buildGitHubProfileUrl,
+  buildXProfileUrl,
+  githubUsernameSchema,
+  upsertAuthorProfileInputSchema,
+  xUsernameSchema,
+  type AuthorProfileLookupResponse,
+  type AuthorProfileQueryInput,
+  type AuthorProfileResponse,
+  type UpsertAuthorProfileInput,
+} from "./author-schema";
+export {
   POST_EVENTS_WS_PATH,
   POST_EVENTS_WS_PING_MESSAGE,
   POST_EVENTS_WS_PONG_MESSAGE,
@@ -47,3 +67,12 @@ export {
   type PostsListResponse,
   type UpdatePostInput,
 } from "./post-schema";
+export {
+  GRAPH_LATEST_POST_LIMIT,
+  GRAPH_RANDOM_POST_LIMIT,
+  GRAPH_TOTAL_POST_LIMIT,
+  graphPostSchema,
+  graphResponseSchema,
+  type GraphPost,
+  type GraphResponse,
+} from "./graph-schema";

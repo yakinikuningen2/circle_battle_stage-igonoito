@@ -42,10 +42,13 @@ export const EPHEMERAL_FLAG = 64;
 
 const discordUserSchema = z.object({
   id: z.string().min(1),
+  username: z.string().optional(),
+  global_name: z.string().nullable().optional(),
 });
 
 const discordMemberSchema = z.object({
   user: discordUserSchema.optional(),
+  nick: z.string().nullable().optional(),
   roles: z.array(z.string()).default([]),
 });
 

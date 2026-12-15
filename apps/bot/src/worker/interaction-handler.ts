@@ -4,6 +4,7 @@ import {
   type OwnedPostResponse,
   type PostResponse,
   type UpdatePostInput,
+  type UpsertAuthorProfileInput,
 } from "@logeek/shared";
 import { Hono, type Context } from "hono";
 import {
@@ -19,12 +20,25 @@ import {
   parseEditModalCustomId,
   parseEditModalInput,
 } from "../commands/edit";
+import {
+  buildProfileModalData,
+  buildRegisteredProfilePanelPayload,
+  extractProfileModalFields,
+  formatSavedProfileMessage,
+  parseProfileModalInput,
+  PROFILE_COMMAND_NAME,
+  PROFILE_MODAL_CUSTOM_ID,
+  PROFILE_OPEN_MODAL_CUSTOM_ID,
+  resolveDiscordDisplayName,
+} from "../commands/profile";
 import { hasInteractionPermission } from "../guards/permission-guard";
 import {
   BackendApiError,
   createBackendClient,
   UNKNOWN_DELETE_MESSAGE,
   UNKNOWN_FETCH_POSTS_MESSAGE,
+  UNKNOWN_PROFILE_FETCH_MESSAGE,
+  UNKNOWN_PROFILE_SAVE_MESSAGE,
   UNKNOWN_REGISTRATION_MESSAGE,
   UNKNOWN_UPDATE_MESSAGE,
   type BackendClient,
@@ -317,7 +331,13 @@ const processModalSubmissionAsync = async (params: {
 
 const safeLogEditFlowError = (
   action:
-    "list_author_posts" | "get_owned_post" | "update_post" | "delete_post" | "edit_original_reply",
+    | "list_author_posts"
+    | "get_owned_post"
+    | "update_post"
+    | "delete_post"
+    | "get_author_profile"
+    | "upsert_author_profile"
+    | "edit_original_reply",
   error: unknown,
   startedAtMs: number,
 ): void => {
@@ -520,6 +540,37 @@ const processEditModalSubmissionAsync = async (params: {
     safeLogEditFlowError("update_post", error, startedAtMs);
     const userMessage =
       error instanceof BackendApiError ? error.userMessage : UNKNOWN_UPDATE_MESSAGE;
+    await safeEditOriginalPayload(
+      discordRest,
+      interaction.application_id,
+      interaction.token,
+      { content: userMessage },
+      startedAtMs,
+    );
+  }
+};
+
+const processProfileModalSubmissionAsync = async (params: {
+  interaction: ModalSubmitInteractionPayload;
+  input: UpsertAuthorProfileInput;
+  backendClient: WorkerBackendClient;
+  discordRest: DiscordInteractionRestClient;
+  startedAtMs: number;
+}): Promise<void> => {
+  const { interaction, input, backendClient, discordRest, startedAtMs } = params;
+  try {
+    const saved = await backendClient.upsertAuthorProfile(input);
+    await safeEditOriginalPayload(
+      discordRest,
+      interaction.application_id,
+      interaction.token,
+      { content: formatSavedProfileMessage(saved) },
+      startedAtMs,
+    );
+  } catch (error: unknown) {
+    safeLogEditFlowError("upsert_author_profile", error, startedAtMs);
+    const userMessage =
+      error instanceof BackendApiError ? error.userMessage : UNKNOWN_PROFILE_SAVE_MESSAGE;
     await safeEditOriginalPayload(
       discordRest,
       interaction.application_id,
@@ -738,6 +789,62 @@ export const createBotApp = (
           200,
         );
       }
+
+      if (interaction.data.name === PROFILE_COMMAND_NAME) {
+        const userId = interaction.member?.user?.id ?? interaction.user?.id ?? "";
+        if (!userId) {
+          return c.json(buildEphemeralMessageResponse(PERMISSION_DENIED_MESSAGE), 200);
+        }
+
+        const backendBinding = c.env.BACKEND;
+        if (!backendBinding) {
+          console.error("BACKEND Service Binding is not configured");
+          return c.json(buildEphemeralMessageResponse(UNKNOWN_PROFILE_FETCH_MESSAGE), 200);
+        }
+
+        const backendClient = resolveBackendClient(
+          backendBinding,
+          config.internalApiSecret,
+          interaction.id,
+        );
+
+        try {
+          const lookup = await backendClient.getAuthorProfile(
+            { discordUserId: userId },
+            { timeoutMs: modalPrefillTimeoutMs },
+          );
+          if (lookup.registered) {
+            const panel = buildRegisteredProfilePanelPayload(lookup.profile);
+            return c.json(
+              {
+                type: INTERACTION_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE,
+                data: {
+                  content: panel.content,
+                  components: panel.components,
+                  flags: EPHEMERAL_FLAG,
+                  allowed_mentions: { parse: [] },
+                },
+              },
+              200,
+            );
+          }
+
+          return c.json(
+            {
+              type: INTERACTION_RESPONSE_TYPE.MODAL,
+              data: buildProfileModalData({
+                fallbackDisplayName: resolveDiscordDisplayName(interaction),
+              }),
+            },
+            200,
+          );
+        } catch (error: unknown) {
+          safeLogEditFlowError("get_author_profile", error, requestStartedAtMs);
+          const userMessage =
+            error instanceof BackendApiError ? error.userMessage : UNKNOWN_PROFILE_FETCH_MESSAGE;
+          return c.json(buildEphemeralMessageResponse(userMessage), 200);
+        }
+      }
     }
 
     // 6. コンポーネント操作 (type: 3: Select Menu / Buttons)
@@ -746,6 +853,47 @@ export const createBotApp = (
       "data" in interaction &&
       "custom_id" in interaction.data
     ) {
+      if (interaction.data.custom_id === PROFILE_OPEN_MODAL_CUSTOM_ID) {
+        const userId = interaction.member?.user?.id ?? interaction.user?.id ?? "";
+        if (!userId) {
+          return c.json(buildEphemeralMessageResponse(PERMISSION_DENIED_MESSAGE), 200);
+        }
+
+        const backendBinding = c.env.BACKEND;
+        if (!backendBinding) {
+          console.error("BACKEND Service Binding is not configured");
+          return c.json(buildEphemeralMessageResponse(UNKNOWN_PROFILE_FETCH_MESSAGE), 200);
+        }
+
+        const backendClient = resolveBackendClient(
+          backendBinding,
+          config.internalApiSecret,
+          interaction.id,
+        );
+
+        try {
+          const lookup = await backendClient.getAuthorProfile(
+            { discordUserId: userId },
+            { timeoutMs: modalPrefillTimeoutMs },
+          );
+          return c.json(
+            {
+              type: INTERACTION_RESPONSE_TYPE.MODAL,
+              data: buildProfileModalData({
+                existingProfile: lookup.registered ? lookup.profile : null,
+                fallbackDisplayName: resolveDiscordDisplayName(interaction),
+              }),
+            },
+            200,
+          );
+        } catch (error: unknown) {
+          safeLogEditFlowError("get_author_profile", error, requestStartedAtMs);
+          const userMessage =
+            error instanceof BackendApiError ? error.userMessage : UNKNOWN_PROFILE_FETCH_MESSAGE;
+          return c.json(buildEphemeralMessageResponse(userMessage), 200);
+        }
+      }
+
       const action = parseEditComponentCustomId(interaction.data.custom_id);
       if (!action) {
         if (interaction.data.custom_id.startsWith("edit-post-")) {
@@ -989,6 +1137,49 @@ export const createBotApp = (
           processEditModalSubmissionAsync({
             interaction,
             postId: editModalTarget.postId,
+            input: parsedInput.data,
+            backendClient,
+            discordRest,
+            startedAtMs: requestStartedAtMs,
+          }),
+        );
+
+        return c.json(
+          {
+            type: INTERACTION_RESPONSE_TYPE.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+            data: {
+              flags: EPHEMERAL_FLAG,
+            },
+          },
+          200,
+        );
+      }
+
+      if (interaction.data.custom_id === PROFILE_MODAL_CUSTOM_ID) {
+        const userId = interaction.member?.user?.id ?? interaction.user?.id ?? "";
+        const rawFields = extractProfileModalFields(interaction.data.components, userId);
+        const parsedInput = parseProfileModalInput(rawFields);
+
+        if (!parsedInput.success) {
+          return c.json(buildEphemeralMessageResponse(parsedInput.errorMessage), 200);
+        }
+
+        const backendBinding = c.env.BACKEND;
+        if (!backendBinding) {
+          console.error("BACKEND Service Binding is not configured");
+          return c.json(buildEphemeralMessageResponse(UNKNOWN_PROFILE_SAVE_MESSAGE), 200);
+        }
+
+        const backendClient = resolveBackendClient(
+          backendBinding,
+          config.internalApiSecret,
+          interaction.id,
+        );
+
+        safeWaitUntil(
+          c,
+          processProfileModalSubmissionAsync({
+            interaction,
             input: parsedInput.data,
             backendClient,
             discordRest,
