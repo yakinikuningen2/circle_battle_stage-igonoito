@@ -3046,4 +3046,140 @@ describe("post-write-service とメタデータ抽出連携", () => {
     );
     expect(updated.tags).toEqual(["JavaScript", "Manual", "p5.js", "Vercel", "Vite"]);
   });
+
+  it("JavaScript主体のPython混在リポでrequirements.txtとtemplates配下のJinja2テンプレートを抽出し、503時は既存タグを保護する", async () => {
+    const reqB64 = Buffer.from("Flask>=3.0,<4.0\n", "utf-8").toString("base64");
+    const hanabiHtmlB64 = Buffer.from(
+      `<!doctype html>
+      <html lang="ja">
+        <body>
+          <script src="{{ url_for('static', filename='lib/p5.min.js') }}"></script>
+          <script src="{{ url_for('static', filename='script.js') }}"></script>
+        </body>
+      </html>`,
+      "utf-8",
+    ).toString("base64");
+    const loginHtmlB64 = Buffer.from(
+      `<!doctype html>
+      <html>
+        <body>
+          <script src="{{ url_for('static', filename='analytics.js') }}?view=/p5.js"></script>
+        </body>
+      </html>`,
+      "utf-8",
+    ).toString("base64");
+
+    const hybridFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/flask-dev/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "hibana",
+              owner: { login: "flask-dev" },
+              homepage: "https://flask-dev-hibana.vercel.app",
+              language: "JavaScript",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/flask-dev/hibana/languages") {
+        return new Response(JSON.stringify({ JavaScript: 3197, HTML: 1554, Python: 651 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/flask-dev/hibana/contents/requirements.txt") {
+        return new Response(JSON.stringify({ encoding: "base64", content: reqB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/flask-dev/hibana/contents/templates") {
+        return new Response(
+          JSON.stringify([
+            { type: "file", name: "hanabi.html", path: "templates/hanabi.html" },
+            { type: "file", name: "login.html", path: "templates/login.html" },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/flask-dev/hibana/contents/templates/hanabi.html") {
+        return new Response(JSON.stringify({ encoding: "base64", content: hanabiHtmlB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/flask-dev/hibana/contents/templates/login.html") {
+        return new Response(JSON.stringify({ encoding: "base64", content: loginHtmlB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const extracted = await extractMetadataFromUrl("https://flask-dev-hibana.vercel.app/login/", {
+      authorGithubUsername: "flask-dev",
+      fetchFn: hybridFetch,
+    });
+    expect(extracted.tags).toEqual(["JavaScript", "Flask", "p5.js", "Vercel", "HTML"]);
+
+    // クエリ偽陽性だけの login.html では p5.js を誤検出しない
+    const loginOnlyFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "https://api.github.com/repos/flask-dev/hibana/contents/templates") {
+        return new Response(
+          JSON.stringify([{ type: "file", name: "login.html", path: "templates/login.html" }]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return hybridFetch(input);
+    });
+    const loginOnlyExtracted = await extractMetadataFromUrl(
+      "https://flask-dev-hibana.vercel.app/login/",
+      {
+        authorGithubUsername: "flask-dev",
+        fetchFn: loginOnlyFetch,
+      },
+    );
+    expect(loginOnlyExtracted.tags).toEqual(["JavaScript", "Flask", "Vercel", "HTML", "Python"]);
+
+    // templates 取得が 503 で失敗した場合は取得済みの Flask と既存 p5.js タグを両方保護する
+    const templates503Fetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "https://api.github.com/repos/flask-dev/hibana/contents/templates") {
+        return new Response("service unavailable", { status: 503 });
+      }
+      return hybridFetch(input);
+    });
+    const fake = createMinimalWriteFakeDb({
+      url: "https://flask-dev-hibana.vercel.app/login/",
+      authorGithubUsername: "flask-dev",
+      tags: [
+        { name: "Manual", source: "manual" },
+        { name: "JavaScript", source: "auto" },
+        { name: "Flask", source: "auto" },
+        { name: "p5.js", source: "auto" },
+        { name: "Vercel", source: "auto" },
+      ],
+    });
+    const updated = await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://flask-dev-hibana.vercel.app/login/",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: (url, opts) =>
+          extractMetadataFromUrl(url, { ...opts, fetchFn: templates503Fetch }),
+      },
+    );
+    expect(updated.tags).toEqual(["Manual", "Flask", "JavaScript", "p5.js", "Vercel", "HTML"]);
+  });
 });
