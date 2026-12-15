@@ -16,6 +16,7 @@ import {
   type PostTagSource,
 } from "../db/schema";
 import { AppError } from "../errors/app-error";
+import { lockChallenge, completeChallenge } from "./gacha";
 import {
   computeCreatePostRequestHash,
   computeLegacyCreatePostRequestHash,
@@ -132,6 +133,7 @@ const attachTagsToPost = async (
 
 const toPostResponse = (post: typeof posts.$inferSelect, tagNames: string[]): PostResponse => ({
   id: post.id,
+  ...(post.prompt ? { prompt: post.prompt } : {}),
   title: post.title,
   url: post.url,
   comment: post.comment,
@@ -232,13 +234,26 @@ const insertPostAndManualTagsInTx = async (
   input: CreatePostInput,
   options: { lookupAuthorInTx?: boolean } = {},
 ): Promise<{ post: PostResponse; tagVersion: number; authorGithubUsername: string | null }> => {
+  if (input.challengeId !== undefined && input.status !== "published") {
+    throw new AppError({
+      statusCode: 400,
+      code: "BAD_REQUEST",
+      message: "挑戦を完了する作品は公開済み（published）で登録してください",
+      details: { status: ["挑戦を完了する作品は公開済み（published）で登録してください"] },
+    });
+  }
+
   // 手動タグの重複判定（大文字小文字非区別）と上限件数を自動タグ統合時と統一する
   const uniqueManualTags = mergePostTags(input.tags, [], MAX_POST_TAGS);
 
+  const prompt = input.challengeId
+    ? await lockChallenge(tx, input.authorDiscordId, input.challengeId)
+    : undefined;
   const [createdPost] = await tx
     .insert(posts)
     .values({
       title: input.title,
+      prompt,
       url: input.url,
       comment: input.comment,
       status: input.status,
@@ -252,6 +267,7 @@ const insertPostAndManualTagsInTx = async (
   }
 
   await attachTagsToPost(tx, createdPost.id, uniqueManualTags, "manual");
+  if (prompt) await completeChallenge(tx, input.authorDiscordId, createdPost.id);
   const authorGithubUsername =
     options.lookupAuthorInTx && shouldLookupAuthorGithubUsername(input.url)
       ? await findAuthorGithubUsernameInTx(tx, input.authorDiscordId)
@@ -326,7 +342,8 @@ export const commitPostCreationPhase1 = async (
           throw new Error("Failed to load existing idempotency key record");
         }
 
-        const legacyRequestHash = computeLegacyCreatePostRequestHash(input);
+        const legacyRequestHash =
+          input.challengeId === undefined ? computeLegacyCreatePostRequestHash(input) : null;
         if (existing.requestHash !== requestHash && existing.requestHash !== legacyRequestHash) {
           throw new AppError({
             statusCode: 409,

@@ -1,9 +1,21 @@
 import { pathToFileURL } from "node:url";
 
-export const REGISTER_COMMAND = {
+export const GATEWAY_REGISTER_COMMAND = {
   name: "register",
   description: "作品をギャラリーに登録します",
   type: 1,
+};
+
+export const REGISTER_COMMAND = {
+  ...GATEWAY_REGISTER_COMMAND,
+  options: [
+    {
+      name: "challenge",
+      description: "挑戦中のお題に紐付け、作品登録と同時に挑戦を完了する",
+      type: 5,
+      required: false,
+    },
+  ],
 };
 
 export const EDIT_COMMAND = {
@@ -18,7 +30,19 @@ export const PROFILE_COMMAND = {
   type: 1,
 };
 
-export const GUILD_COMMANDS = [REGISTER_COMMAND, EDIT_COMMAND, PROFILE_COMMAND];
+export const GACHA_COMMAND = { name: "gacha", description: "3カテゴリのお題を引きます", type: 1 };
+export const CHALLENGE_COMMAND = {
+  name: "challenge",
+  description: "現在の挑戦を確認・リタイアします",
+  type: 1,
+};
+export const GUILD_COMMANDS = [
+  REGISTER_COMMAND,
+  EDIT_COMMAND,
+  PROFILE_COMMAND,
+  GACHA_COMMAND,
+  CHALLENGE_COMMAND,
+];
 
 const requireSnowflake = (value, key) => {
   if (!value || !/^[1-9][0-9]{0,19}$/.test(value)) {
@@ -51,17 +75,30 @@ export const registerCommand = async (
   return { id: command.id, name: command.name, type: command.type };
 };
 
-export const registerCommands = async (env = process.env, fetchFn = globalThis.fetch) => {
+export const registerCommands = async (
+  env = process.env,
+  fetchFn = globalThis.fetch,
+  mode = "worker",
+) => {
+  if (mode !== "gateway" && mode !== "worker") throw new Error("Use --worker or --gateway");
+  const commands = mode === "gateway" ? [GATEWAY_REGISTER_COMMAND] : GUILD_COMMANDS;
   const registered = [];
   // 他コマンドを一括置換しないため PUT ではなくコマンド単位の POST で個別 upsert する
-  for (const commandDef of GUILD_COMMANDS) {
+  for (const commandDef of commands) {
     registered.push(await registerCommand(env, fetchFn, commandDef));
   }
   return registered;
 };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  registerCommands()
+  const args = process.argv.slice(2);
+  const mode =
+    args.length === 0 || args[0] === "--worker"
+      ? "worker"
+      : args[0] === "--gateway"
+        ? "gateway"
+        : "";
+  registerCommands(process.env, globalThis.fetch, args.length <= 1 ? mode : "")
     .then((commands) => console.log(JSON.stringify({ ok: true, commands })))
     .catch(() => {
       console.error("Command registration failed. Check configuration and Discord access.");

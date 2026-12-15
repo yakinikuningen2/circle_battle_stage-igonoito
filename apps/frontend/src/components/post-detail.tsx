@@ -1,3 +1,4 @@
+import { PostPrompt } from "./post-prompt";
 import Link from "next/link";
 import type { PostResponse } from "@logeek/shared";
 import { ShareButton } from "@/components/share-button";
@@ -30,6 +31,7 @@ export function PostDetail({ post }: { post: PostResponse }) {
           // eslint-disable-next-line @next/next/no-img-element
           <img className="detail-image" src={post.ogpImageUrl} alt="" />
         )}
+        {post.prompt && <PostPrompt prompt={post.prompt} />}
         {post.comment && (
           <section>
             <h2>作品について</h2>

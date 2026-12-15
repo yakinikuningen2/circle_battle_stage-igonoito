@@ -1,5 +1,6 @@
 "use client";
 
+import { PostPrompt } from "./post-prompt";
 import { useEffect, useRef } from "react";
 import { httpUrlSchema, type PostResponse } from "@logeek/shared";
 
@@ -46,6 +47,7 @@ export function PostDetailModal({ post, onClose }: { post: PostResponse; onClose
         // eslint-disable-next-line @next/next/no-img-element
         <img className="post-modal-image" src={safeImage.data} alt="" />
       )}
+      {post.prompt && <PostPrompt prompt={post.prompt} />}
       {post.comment && <p className="description">{post.comment}</p>}
       {post.tags.length > 0 && (
         <div className="tags" aria-label="使用技術">

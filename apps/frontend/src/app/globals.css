@@ -7,6 +7,153 @@
   --text: #f4f4f5;
   --muted: #a1a1aa;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .challenge-result .work-card {
+    animation: challenge-reveal 2.4s ease-out;
+  }
+  @keyframes challenge-reveal {
+    0% {
+      transform: translateY(-10px);
+      opacity: 0.5;
+    }
+    20%,
+    60% {
+      transform: none;
+      opacity: 1;
+      box-shadow:
+        0 0 0 2px #dbac62,
+        0 0 24px #dbac6229;
+    }
+    100% {
+      box-shadow: 0 0 0 0 transparent;
+    }
+  }
+}
+.challenge-rail {
+  margin: 18px 0;
+  max-width: 100%;
+  min-width: 0;
+}
+.challenge-rail h2 {
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 9px;
+}
+.challenge-rail h2::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #65dfb1;
+  box-shadow: 0 0 0 4px #65dfb11a;
+  margin-left: 4px;
+}
+.challenge-rail h2 span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.challenge-track {
+  display: flex;
+  gap: 10px;
+  overflow: auto;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+  padding-bottom: 4px;
+}
+.challenge-item,
+.challenge-finished {
+  animation: challenge-arrive 0.45s ease-out;
+}
+.challenge-item {
+  flex: 0 0 min(375px, 96%);
+  scroll-snap-align: start;
+  min-width: 0;
+  border: 1px solid #38443f;
+  background: linear-gradient(105deg, #19251f, #1b1b20);
+  padding: 12px 14px;
+  border-radius: 12px;
+  font-size: 13px;
+}
+.challenge-item header {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.challenge-item header strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.challenge-item header span:last-child {
+  white-space: nowrap;
+  margin-left: auto;
+  font-size: 12px;
+  color: #88ecc3;
+}
+.challenge-item img,
+.challenge-initial {
+  border-radius: 50%;
+  width: 30px;
+  height: 30px;
+  flex: none;
+}
+.challenge-initial {
+  display: grid;
+  place-items: center;
+  background: #314d42;
+}
+.challenge-item p {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  margin: 9px 0 4px;
+}
+.challenge-item time {
+  font-size: 11px;
+  color: #b8bec0;
+}
+.challenge-finished {
+  display: block;
+  border: 1px solid #907344;
+  border-radius: 12px;
+  background: linear-gradient(110deg, #453521, #231e1b);
+  color: #ffe1a8;
+  padding: 12px 16px;
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+@keyframes challenge-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+    filter: brightness(1.8);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .challenge-item,
+  .challenge-finished {
+    animation: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .header-inner nav {
+    column-gap: 14px;
+    height: auto;
+    min-height: 48px;
+  }
+  .header-inner nav a {
+    font-size: 12px;
+    min-height: 36px;
+  }
+}
 * {
   box-sizing: border-box;
 }
@@ -738,7 +885,7 @@ aside h2 {
   color: var(--muted);
   font-size: 12px;
 }
-.category-active {
+.gallery-categories button[aria-pressed="true"] {
   background: #c6c6ce;
   color: #171719;
   padding: 8px 15px;
@@ -977,7 +1124,7 @@ aside h2 {
   margin: 18px 0;
   padding-bottom: 14px;
 }
-.category-active {
+.gallery-categories button[aria-pressed="true"] {
   padding: 0;
   color: var(--text);
   background: transparent;
@@ -1075,6 +1222,27 @@ aside h2 {
   .gallery-page .work-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+.gallery-categories button {
+  font: inherit;
+  cursor: pointer;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  padding: 8px 0;
+}
+.gallery-categories button[aria-pressed="true"] {
+  box-shadow: 0 2px 0 currentColor;
+}
+.post-prompt {
+  background: #26262e;
+  padding: 14px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.header-inner nav {
+  flex-wrap: wrap;
+  row-gap: 8px;
 }
 
 /* Keep each row of cards aligned, including optional media and tags. */

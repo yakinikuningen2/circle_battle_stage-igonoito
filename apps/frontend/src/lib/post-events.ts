@@ -12,6 +12,7 @@ type State =
   { status: "loading" } | { status: "error" } | { status: "success"; posts: PostResponse[] };
 const TOMBSTONE_TTL = 5 * 60_000;
 const MAX_TOMBSTONES = 1000;
+// Periodic snapshots also repair missed post-commit events on an otherwise healthy socket.
 const SYNC_INTERVAL = 180_000;
 const STABLE_CONNECTION = 60_000;
 const PING_INTERVAL = 30_000;
@@ -34,7 +35,11 @@ export class PostEvents {
   private deleted = new Map<string, number>();
   private lastSync = 0;
 
-  constructor(private readonly publish: (state: State) => void) {}
+  constructor(
+    private readonly publish: (state: State) => void,
+    private readonly refreshChallenges?: (completed?: { id: string; post: PostResponse }) => void,
+    private readonly removeCompletion?: (postId: string) => void,
+  ) {}
 
   start() {
     this.stopped = false;
@@ -79,6 +84,7 @@ export class PostEvents {
   }
 
   private apply(posts: PostResponse[], event: PostDiffEvent): PostResponse[] {
+    if (event.type === "challenges.changed") return posts;
     this.prune();
     if (event.type === "post.deleted") {
       this.deleted.delete(event.postId);
@@ -87,6 +93,8 @@ export class PostEvents {
       return posts.filter((post) => post.id !== event.postId);
     }
     if (this.deleted.has(event.post.id)) return posts;
+    if (event.type === "post.created" && event.completedChallengeId)
+      this.refreshChallenges?.({ id: event.completedChallengeId, post: event.post });
     const previous = posts.find((post) => post.id === event.post.id);
     if (previous && Date.parse(previous.updatedAt) >= Date.parse(event.post.updatedAt))
       return posts;
@@ -101,6 +109,7 @@ export class PostEvents {
   async sync() {
     if (this.stopped) return;
     clearTimeout(this.periodic);
+    this.refreshChallenges?.();
     this.controller?.abort();
     const controller = new AbortController();
     this.controller = controller;
@@ -117,7 +126,10 @@ export class PostEvents {
       const snapshotIds = new Set(snapshot.map((post) => post.id));
       const now = Date.now();
       for (const { id } of this.posts) {
-        if (!snapshotIds.has(id)) this.deleted.set(id, now);
+        if (!snapshotIds.has(id)) {
+          this.deleted.set(id, now);
+          this.removeCompletion?.(id);
+        }
       }
       this.prune();
       this.posts = snapshot
@@ -194,6 +206,12 @@ export class PostEvents {
         const parsed = postStreamServerMessageSchema.safeParse(raw);
         if (!parsed.success) return;
         const event = parsed.data;
+        if (event.type === "challenges.changed") {
+          if (event.resyncPosts) void this.sync();
+          else this.refreshChallenges?.();
+          return;
+        }
+        if (event.type === "post.deleted") this.removeCompletion?.(event.postId);
         if (event.type === "connected") {
           if (acknowledged) return;
           acknowledged = true;

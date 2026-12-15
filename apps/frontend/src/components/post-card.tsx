@@ -13,11 +13,13 @@ export function PostCard({
   post,
   details,
   showDetail = true,
+  justFinished,
   onOpen,
 }: {
   post: PostResponse;
   details?: CardDetails;
   showDetail?: boolean;
+  justFinished?: boolean;
   onOpen?: () => void;
 }) {
   const safeUrl = httpUrlSchema.safeParse(post.url);
@@ -29,6 +31,7 @@ export function PostCard({
   }).format(new Date(post.createdAt));
   return (
     <article
+      className={justFinished ? "challenge-result" : undefined}
       aria-labelledby={`post-${post.id}`}
       onClick={
         onOpen
@@ -70,6 +73,7 @@ export function PostCard({
               {details.author.name}
             </Link>
           )}
+          {post.prompt && <span className="muted">🎲 お題ガチャ作品</span>}
           <p className="excerpt">{post.comment || "この作品の紹介文はまだありません。"}</p>
           <div className="tags" aria-label="使用技術">
             {(showDetail ? post.tags.slice(0, 3) : post.tags).map((tag, index) => (
