@@ -1076,3 +1076,92 @@ aside h2 {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Keep each row of cards aligned, including optional media and tags. */
+.gallery-page .work-grid {
+  align-items: stretch;
+  row-gap: 0;
+}
+.gallery-page .work-grid > article {
+  min-width: 0;
+  margin-bottom: 15px;
+}
+.gallery-page .work-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  height: 100%;
+}
+.gallery-page .work-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+.gallery-page .card-bottom {
+  margin-top: auto;
+}
+
+@supports (grid-template-rows: subgrid) {
+  .gallery-page .work-grid > article {
+    display: grid;
+    grid-row: span 7;
+    grid-template-rows: subgrid;
+  }
+  .gallery-page .work-card {
+    display: grid;
+    grid-row: 1 / -1;
+    grid-template-rows: subgrid;
+    height: auto;
+  }
+  .gallery-page .work-image {
+    grid-row: 1;
+  }
+  .gallery-page .work-body {
+    display: grid;
+    grid-row: 2 / 8;
+    grid-template-rows: subgrid;
+    min-height: 0;
+  }
+  .gallery-page .work-body > h2 {
+    grid-row: 1;
+    align-self: start;
+  }
+  .gallery-page .work-body > .work-top {
+    grid-row: 2;
+    align-self: start;
+  }
+  .gallery-page .work-body > .author {
+    grid-row: 3;
+    align-self: start;
+  }
+  .gallery-page .work-body > .excerpt {
+    grid-row: 4;
+    align-self: start;
+    -webkit-line-clamp: 3;
+  }
+  .gallery-page .work-body > .tags {
+    grid-row: 5;
+    align-content: start;
+  }
+  .gallery-page .work-body > .card-bottom {
+    grid-row: 6;
+    align-self: stretch;
+    margin-top: 13px;
+  }
+}
+
+@media (max-width: 600px) {
+  .gallery-page .work-grid > article {
+    margin-bottom: 9px;
+  }
+  .gallery-page .card-bottom {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    column-gap: 4px;
+    margin-inline: -4px;
+  }
+  .gallery-page .card-bottom a:last-child {
+    justify-content: flex-end;
+    text-align: right;
+  }
+}
