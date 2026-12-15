@@ -1,7 +1,14 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { PostResponse } from "@logeek/shared";
-import { detectLiveChanges, filterPosts, getPostTags, PostGrid } from "./post-list";
+import {
+  detectLiveChanges,
+  filterPosts,
+  getPostTags,
+  getTagCounts,
+  PostGrid,
+  sortPosts,
+} from "./post-list";
 import { TagFilter } from "./tag-filter";
 
 function makePosts(count: number): PostResponse[] {
@@ -83,5 +90,32 @@ describe("detectLiveChanges", () => {
     const second = detectLiveChanges(first.nextSnapshot, nextPosts);
     expect(second.created).toEqual(["post-new"]);
     expect(second.updated).toEqual(["post-1"]);
+  });
+});
+
+describe("sortPosts and getTagCounts", () => {
+  it("sorts posts by newest, oldest, and title", () => {
+    const posts = makePosts(3);
+    posts[0]!.title = "B作品";
+    posts[0]!.createdAt = "2026-01-02T00:00:00Z";
+    posts[1]!.title = "A作品";
+    posts[1]!.createdAt = "2026-01-03T00:00:00Z";
+    posts[2]!.title = "C作品";
+    posts[2]!.createdAt = "2026-01-01T00:00:00Z";
+
+    expect(sortPosts(posts, "new").map((p) => p.id)).toEqual(["post-1", "post-0", "post-2"]);
+    expect(sortPosts(posts, "old").map((p) => p.id)).toEqual(["post-2", "post-0", "post-1"]);
+    expect(sortPosts(posts, "name").map((p) => p.id)).toEqual(["post-1", "post-0", "post-2"]);
+  });
+
+  it("counts tags across posts sorted by frequency then name", () => {
+    const posts = makePosts(2);
+    posts[0]!.tags = ["React", "TypeScript", "React"];
+    posts[1]!.tags = ["Python", "TypeScript"];
+    expect(getTagCounts(posts)).toEqual([
+      { tag: "TypeScript", count: 2 },
+      { tag: "Python", count: 1 },
+      { tag: "React", count: 1 },
+    ]);
   });
 });

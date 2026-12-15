@@ -1,11 +1,14 @@
 import type { Metadata } from "next";
+import { RegisterDialogProvider } from "@/components/register-dialog-provider";
+import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: { default: "LoGeek Gallery", template: "%s | LoGeek Gallery" },
+  title: { default: "LoGeek — 作品一覧", template: "%s | LoGeek" },
   description: "LoGeekの作品ギャラリー",
 };
+
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="ja">
@@ -13,8 +16,11 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         <a className="skip-link" href="#main-content">
           コンテンツへスキップ
         </a>
-        <SiteHeader />
-        {children}
+        <RegisterDialogProvider>
+          <SiteHeader />
+          {children}
+          <SiteFooter />
+        </RegisterDialogProvider>
       </body>
     </html>
   );

@@ -76,13 +76,14 @@ describe("PostCard", () => {
     );
     expect(html).not.toContain(`/posts/${post.id}`);
     expect(html).toContain(`href="${post.url}"`);
-    expect(html).toContain("#PostgreSQL");
+    expect(html).toContain("PostgreSQL");
     expect(html).not.toContain("+1");
   });
 
   it("shows sample tags as labels and keeps the detail link", () => {
     const html = renderToStaticMarkup(<PostCard post={post} />);
-    expect(html).toContain("<span>#React</span>");
+    expect(html).toContain('class="tag"');
+    expect(html).toContain("React");
     expect(html).not.toContain("/?tag=");
     expect(html).toContain(`href="/posts/${post.id}"`);
   });

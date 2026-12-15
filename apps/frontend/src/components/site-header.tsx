@@ -1,32 +1,44 @@
 "use client";
+
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useRegisterDialog } from "@/components/register-dialog-provider";
 
 export function SiteHeader() {
   const pathname = usePathname();
+  const { openRegisterDialog } = useRegisterDialog();
+
   return (
     <header className="site-header">
-      <div className="shell header-inner">
+      <div className="top">
         <Link className="brand" href="/">
-          LoGeek <span>Gallery</span>
+          <span className="mark" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+            <i />
+          </span>
+          LoGeek
         </Link>
-        <nav aria-label="メインナビゲーション">
-          <Link href="/" aria-current={pathname === "/" ? "page" : undefined}>
+        <nav className="nav" aria-label="メインナビゲーション">
+          <Link
+            href="/"
+            className={pathname === "/" ? "active" : undefined}
+            aria-current={pathname === "/" ? "page" : undefined}
+          >
             作品一覧
           </Link>
-          <Link href="/graph" aria-current={pathname === "/graph" ? "page" : undefined}>
+          <Link
+            href="/graph"
+            className={pathname === "/graph" ? "active" : undefined}
+            aria-current={pathname === "/graph" ? "page" : undefined}
+          >
             技術マップ
           </Link>
-          <Link href="/#gallery-search">検索</Link>
         </nav>
-        <div className="header-actions">
-          <span>
-            通知 <small>準備中</small>
-          </span>
-          <span>
-            ログイン <small>準備中</small>
-          </span>
-        </div>
+        <button type="button" className="register" onClick={openRegisterDialog}>
+          ＋ 作品を登録
+        </button>
       </div>
     </header>
   );

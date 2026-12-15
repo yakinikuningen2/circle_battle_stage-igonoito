@@ -1,12 +1,28 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type CSSProperties } from "react";
 import { httpUrlSchema, type PostResponse } from "@logeek/shared";
+import { getTagColor } from "@/lib/tag-colors";
 
-export function PostDetailModal({ post, onClose }: { post: PostResponse; onClose: () => void }) {
+export function PostDetailModal({
+  post,
+  onClose,
+  onTagSelect,
+}: {
+  post: PostResponse;
+  onClose: () => void;
+  onTagSelect?: (tag: string) => void;
+}) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const safeUrl = httpUrlSchema.safeParse(post.url);
   const safeImage = post.ogpImageUrl ? httpUrlSchema.safeParse(post.ogpImageUrl) : null;
+  const date = new Intl.DateTimeFormat("ja-JP", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    timeZone: "Asia/Tokyo",
+  }).format(new Date(post.createdAt));
+  const statusLabel = post.status === "wip" ? "開発中" : "公開中";
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -16,7 +32,7 @@ export function PostDetailModal({ post, onClose }: { post: PostResponse; onClose
   return (
     <dialog
       ref={dialogRef}
-      className="post-detail-dialog"
+      className="dialog"
       aria-labelledby="post-modal-title"
       onClose={onClose}
       onClick={(event) => {
@@ -33,38 +49,63 @@ export function PostDetailModal({ post, onClose }: { post: PostResponse; onClose
         }
       }}
     >
-      <div className="dialog-heading">
+      <div className="dialogtop">
         <h2 id="post-modal-title">{post.title}</h2>
-        <button type="button" aria-label="閉じる" onClick={() => dialogRef.current?.close()}>
+        <button
+          type="button"
+          className="close"
+          aria-label="閉じる"
+          onClick={() => dialogRef.current?.close()}
+        >
           ×
         </button>
       </div>
-      <span className={`detail-status status-${post.status}`}>
-        {post.status === "wip" ? "開発中" : "公開中"}
-      </span>
+      <p className="muted">
+        {date} ・ {statusLabel}
+      </p>
       {safeImage?.success ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img className="post-modal-image" src={safeImage.data} alt="" />
       ) : (
-        <p className="muted">画像なし</p>
+        <p className="muted sr-only">画像なし</p>
       )}
       {post.comment && <p className="description">{post.comment}</p>}
       {post.tags.length > 0 && (
         <div className="tags" aria-label="使用技術">
-          {post.tags.map((tag, index) => (
-            <span key={`${tag}-${index}`}>#{tag}</span>
-          ))}
+          {post.tags.map((tag, index) => {
+            const style = { "--tagcolor": getTagColor(tag) } as CSSProperties;
+            return onTagSelect ? (
+              <button
+                key={`${tag}-${index}`}
+                type="button"
+                className="tag"
+                style={style}
+                onClick={() => {
+                  onTagSelect(tag);
+                  dialogRef.current?.close();
+                }}
+              >
+                {tag}
+              </button>
+            ) : (
+              <span key={`${tag}-${index}`} className="tag" style={style}>
+                {tag}
+              </span>
+            );
+          })}
         </div>
       )}
-      {safeUrl.success && (
+      {safeUrl.success ? (
         <a
-          className="post-modal-link"
+          className="dialoglink"
           href={safeUrl.data}
           target="_blank"
           rel="noopener noreferrer"
         >
           作品を見る ↗<span className="sr-only">（外部サイト・新しいタブで開く）</span>
         </a>
+      ) : (
+        <p className="muted">この作品に有効なURLは設定されていません。</p>
       )}
     </dialog>
   );
