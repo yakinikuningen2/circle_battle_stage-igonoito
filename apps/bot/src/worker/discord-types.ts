@@ -43,11 +43,13 @@ export const EPHEMERAL_FLAG = 64;
 const discordUserSchema = z.object({
   id: z.string().min(1),
   username: z.string().optional(),
+  avatar: z.string().nullable().optional(),
   global_name: z.string().nullable().optional(),
 });
 
 const discordMemberSchema = z.object({
   user: discordUserSchema.optional(),
+  avatar: z.string().nullable().optional(),
   nick: z.string().nullable().optional(),
   roles: z.array(z.string()).default([]),
 });
@@ -117,6 +119,7 @@ const applicationCommandInteractionSchema = baseInteractionSchema.extend({
   data: z.object({
     type: z.number(),
     name: z.string().min(1),
+    options: z.array(z.object({ name: z.string(), value: z.unknown() })).optional(),
   }),
 });
 

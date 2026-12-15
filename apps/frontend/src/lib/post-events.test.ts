@@ -96,6 +96,22 @@ describe("PostEvents", () => {
     client.stop();
   });
 
+  it("再送通知は完了演出を繰り返さず作品と挑戦を再取得する", async () => {
+    vi.mocked(fetchPosts).mockResolvedValue([]);
+    const refresh = vi.fn();
+    const client = new PostEvents(vi.fn(), refresh);
+    client.start();
+    await flush();
+    const socket = FakeSocket.instances[0]!;
+    const before = vi.mocked(fetchPosts).mock.calls.length;
+    socket.message({ ...envelope, type: "challenges.changed" });
+    expect(fetchPosts).toHaveBeenCalledTimes(before);
+    socket.message({ ...envelope, type: "challenges.changed", resyncPosts: true });
+    await flush();
+    expect(fetchPosts).toHaveBeenCalledTimes(before + 1);
+    expect(refresh.mock.calls.every((args) => args.length === 0)).toBe(true);
+    client.stop();
+  });
   it("reconnects, refreshes the snapshot, and stops reconnecting after unmount", async () => {
     vi.mocked(fetchPosts)
       .mockResolvedValueOnce([base])

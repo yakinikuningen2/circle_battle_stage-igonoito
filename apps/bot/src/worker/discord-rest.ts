@@ -28,6 +28,7 @@ export class DiscordRestError extends Error {
 
 export interface DiscordWebhookEditPayload {
   content: string;
+  embeds?: readonly Record<string, unknown>[];
   components?: readonly Record<string, unknown>[];
 }
 
@@ -143,6 +144,7 @@ export const createDiscordInteractionRestClient = (
           : {
               content: truncateDiscordMessage(contentOrPayload.content),
               allowed_mentions: { parse: [] },
+              ...(contentOrPayload.embeds ? { embeds: contentOrPayload.embeds } : {}),
               ...(contentOrPayload.components !== undefined
                 ? { components: contentOrPayload.components }
                 : {}),

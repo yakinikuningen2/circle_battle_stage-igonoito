@@ -10,6 +10,7 @@ const id = "550e8400-e29b-41d4-a716-446655440002";
 const date = "2026-12-08T10:00:00.000Z";
 const row = (tag: string | null) => [
   id,
+  null,
   "作品",
   "https://example.com/work",
   "説明",

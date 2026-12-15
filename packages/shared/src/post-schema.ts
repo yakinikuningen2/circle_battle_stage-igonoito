@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { promptSchema } from "./activity-schema";
 
 export const POST_STATUSES = ["wip", "published"] as const;
 
@@ -42,6 +43,7 @@ const postTagsSchema = z.array(tagNameSchema).max(10, "タグは10個以内で�
 const authorDiscordIdSchema = z.string().trim().min(1, "投稿者IDは必須です").max(64);
 
 export const createPostInputSchema = z.object({
+  challengeId: z.string().uuid().optional(),
   title: postTitleSchema,
   url: httpUrlSchema,
   comment: postCommentSchema.default(""),
@@ -81,6 +83,7 @@ export const authorPostsQueryInputSchema = z.object({
 });
 
 export const postResponseSchema = z.object({
+  prompt: promptSchema.optional(),
   id: z.string().uuid(),
   title: z.string(),
   url: httpUrlSchema,

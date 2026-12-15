@@ -18,6 +18,7 @@ export const DEFAULT_AUTHOR_POSTS_LIMIT = 25;
 export const MAX_AUTHOR_POSTS_LIMIT = 25;
 
 export interface JoinedPostTagRow {
+  prompt?: PostResponse["prompt"] | null;
   id: string;
   title: string;
   url: string;
@@ -62,6 +63,7 @@ export const buildLatestPostsQuery = (db: Database) => {
   return db
     .select({
       id: posts.id,
+      prompt: posts.prompt,
       title: posts.title,
       url: posts.url,
       comment: posts.comment,
@@ -90,6 +92,7 @@ export const buildAuthorPostsQuery = (
   const limitedPosts = db
     .select({
       id: posts.id,
+      prompt: posts.prompt,
       title: posts.title,
       url: posts.url,
       comment: posts.comment,
@@ -107,6 +110,7 @@ export const buildAuthorPostsQuery = (
   return db
     .select({
       id: limitedPosts.id,
+      prompt: limitedPosts.prompt,
       title: limitedPosts.title,
       url: limitedPosts.url,
       comment: limitedPosts.comment,
@@ -126,6 +130,7 @@ export const buildPostByIdWithAuthorQuery = (db: Database, postId: string) => {
   return db
     .select({
       id: posts.id,
+      prompt: posts.prompt,
       title: posts.title,
       url: posts.url,
       comment: posts.comment,
@@ -164,6 +169,7 @@ export const createDrizzlePostReadRepository = (
 });
 
 interface GroupedPostAccumulator {
+  prompt?: PostResponse["prompt"];
   id: string;
   title: string;
   url: string;
@@ -184,6 +190,7 @@ const groupJoinedPostRows = (rows: JoinedPostTagRow[]): GroupedPostAccumulator[]
       entry = {
         id: row.id,
         title: row.title,
+        ...(row.prompt ? { prompt: row.prompt } : {}),
         url: row.url,
         comment: row.comment,
         status: row.status,

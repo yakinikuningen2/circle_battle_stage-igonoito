@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   EDIT_COMMAND,
+  GACHA_COMMAND,
+  CHALLENGE_COMMAND,
   PROFILE_COMMAND,
   REGISTER_COMMAND,
   registerCommand,
@@ -28,7 +30,7 @@ describe("registerCommand / registerCommands", () => {
     expect(JSON.parse(options.body)).toEqual(REGISTER_COMMAND);
   });
 
-  it("upserts /register, /edit, and /profile individually with POST without bulk PUT replacement", async () => {
+  it("upserts guild commands individually with POST without bulk PUT replacement", async () => {
     const fetchFn = vi
       .fn()
       .mockResolvedValueOnce(
@@ -39,14 +41,24 @@ describe("registerCommand / registerCommands", () => {
       )
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ id: "791", name: "profile", type: 1 }), { status: 200 }),
-      );
+      )
+      .mockResolvedValueOnce(Response.json({ id: "793", name: "gacha", type: 1 }))
+      .mockResolvedValueOnce(Response.json({ id: "794", name: "challenge", type: 1 }));
 
     await expect(registerCommands(env, fetchFn)).resolves.toEqual([
       { id: "789", name: "register", type: 1 },
       { id: "790", name: "edit", type: 1 },
       { id: "791", name: "profile", type: 1 },
+      { id: "793", name: "gacha", type: 1 },
+      { id: "794", name: "challenge", type: 1 },
     ]);
-    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(fetchFn).toHaveBeenCalledTimes(5);
+    expect(fetchFn.mock.calls.every(([, opts]) => opts.method === "POST")).toBe(true);
+    expect(fetchFn.mock.calls.slice(3).map(([, opts]) => JSON.parse(opts.body))).toEqual([
+      GACHA_COMMAND,
+      CHALLENGE_COMMAND,
+    ]);
+    expect(fetchFn.mock.calls[3][1].method).toBe("POST");
     expect(fetchFn.mock.calls[0][1].method).toBe("POST");
     expect(JSON.parse(fetchFn.mock.calls[0][1].body)).toEqual(REGISTER_COMMAND);
     expect(fetchFn.mock.calls[1][1].method).toBe("POST");

@@ -73,7 +73,7 @@ describe("Discord Bot の起動と応答", () => {
     expect(process.exitCode).toBe(1);
   });
 
-  it("ClientReady 時に /register コマンドをギルド登録する", async () => {
+  it("ClientReady 時にギルドコマンドを変更しない", async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     await import("./index");
 
@@ -83,15 +83,8 @@ describe("Discord Bot の起動と応答", () => {
     expect(readyHandler).toBeTypeOf("function");
 
     readyHandler();
-    await vi.waitFor(() => {
-      expect(restPut).toHaveBeenCalledTimes(1);
-    });
-    expect(restSetToken).toHaveBeenCalledWith(testToken);
-    const [route, options] = restPut.mock.calls[0]!;
-    expect(route).toBe(Discord.Routes.applicationGuildCommands("100", "111"));
-    expect((options as { body: Array<{ name: string }> }).body[0]?.name).toBe(
-      REGISTER_COMMAND_NAME,
-    );
+    expect(restPut).not.toHaveBeenCalled();
+    expect(restSetToken).not.toHaveBeenCalled();
   });
 
   it.each(["command", "modal"])("不許可の %s に本人だけが見える拒否応答を返す", async (kind) => {

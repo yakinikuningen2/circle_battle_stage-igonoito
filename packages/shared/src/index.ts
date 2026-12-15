@@ -1,3 +1,4 @@
+export * from "./activity-schema";
 export {
   AUTHOR_DISPLAY_NAME_MAX_LENGTH,
   GITHUB_USERNAME_MAX_LENGTH,

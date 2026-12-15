@@ -45,12 +45,13 @@ export interface NormalizedCreatePostHashPayload {
   status: CreatePostInput["status"];
   tags: string[];
   authorDiscordId: string;
+  challengeId?: string;
 }
 
 /**
  * Zod 検証後の CreatePostInput を固定キー順で正規化する。
  * - デフォルト値（comment: "", status: "wip", tags: []）および trim 済みの値を前提とする
- * - authorDiscordId を含む全 6 項目を固定順序で対象とする
+ * - 挑戦の指定があるときだけその情報を加え、既存の登録ハッシュを維持する
  * - tags は既存 createPost と同一の重複除去（先出順維持）を適用し、順序違いは別内容として扱う
  */
 export const normalizeCreatePostInputForHash = (
@@ -62,6 +63,7 @@ export const normalizeCreatePostInputForHash = (
   status: input.status,
   tags: mergePostTags(input.tags, [], MAX_POST_TAGS),
   authorDiscordId: input.authorDiscordId,
+  ...(input.challengeId ? { challengeId: input.challengeId } : {}),
 });
 
 export const computeCreatePostRequestHash = (input: CreatePostInput): string => {

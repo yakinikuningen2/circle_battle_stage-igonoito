@@ -19,6 +19,14 @@ export const REGISTER_FIELD_IDS = {
 
 export const registerCommandJson = {
   name: REGISTER_COMMAND_NAME,
+  options: [
+    {
+      name: "challenge",
+      description: "挑戦中のお題に紐付け、作品登録と同時に挑戦を完了する",
+      type: 5,
+      required: false,
+    },
+  ],
   description: "作品をギャラリーに登録します",
   type: 1,
 } as const;
@@ -31,9 +39,9 @@ export const registerCommandJson = {
  *    初期選択のまま送信できなくなる不具合（PR #42 で確認済み）を回避するため、
  *    status の required は false とし、未選択時はスキーマ既定値（wip）を適用する。
  */
-export const buildRegisterModalData = () => ({
-  custom_id: REGISTER_MODAL_CUSTOM_ID,
-  title: "作品を登録",
+export const buildRegisterModalData = (challengeId?: string) => ({
+  custom_id: REGISTER_MODAL_CUSTOM_ID + (challengeId ? ":" + challengeId : ""),
+  title: (challengeId ? "お題に紐付けて" : "") + "作品を登録",
   components: [
     {
       type: DISCORD_COMPONENT_TYPE.LABEL,
@@ -224,6 +232,9 @@ export const formatRegisteredPostMessage = (post: PostResponse): string => {
   const message = [
     "作品を登録しました！",
     `・タイトル: ${post.title}`,
+    ...(post.prompt
+      ? [`・お題: ${post.prompt.theme} × ${post.prompt.format} × ${post.prompt.rule}`]
+      : []),
     `・URL: ${post.url}`,
     `・ステータス: ${statusLabel}`,
     `・タグ: ${tagsLabel}`,

@@ -4,8 +4,9 @@ import type { PostBroadcastHubNamespace } from "../types/bindings";
 export const GLOBAL_BROADCAST_HUB_NAME = "global";
 
 export type PostDiffEventInput =
-  | { type: "post.created"; post: PostResponse }
+  | { type: "post.created"; completedChallengeId?: string; post: PostResponse }
   | { type: "post.updated"; post: PostResponse }
+  | { type: "challenges.changed" }
   | { type: "post.deleted"; postId: string };
 
 /**
@@ -17,6 +18,7 @@ export const buildPostDiffEvent = (input: PostDiffEventInput): PostDiffEvent => 
     occurredAt: new Date().toISOString(),
   };
 
+  if (input.type === "challenges.changed") return { ...base, type: input.type, resyncPosts: true };
   if (input.type === "post.deleted") {
     return postDiffEventSchema.parse({
       ...base,
@@ -29,6 +31,9 @@ export const buildPostDiffEvent = (input: PostDiffEventInput): PostDiffEvent => 
     ...base,
     type: input.type,
     post: input.post,
+    ...(input.type === "post.created" && input.completedChallengeId
+      ? { completedChallengeId: input.completedChallengeId }
+      : {}),
   });
 };
 

@@ -2,6 +2,14 @@ import { pathToFileURL } from "node:url";
 
 export const REGISTER_COMMAND = {
   name: "register",
+  options: [
+    {
+      name: "challenge",
+      description: "挑戦中のお題に紐付け、作品登録と同時に挑戦を完了する",
+      type: 5,
+      required: false,
+    },
+  ],
   description: "作品をギャラリーに登録します",
   type: 1,
 };
@@ -18,7 +26,19 @@ export const PROFILE_COMMAND = {
   type: 1,
 };
 
-export const GUILD_COMMANDS = [REGISTER_COMMAND, EDIT_COMMAND, PROFILE_COMMAND];
+export const GACHA_COMMAND = { name: "gacha", description: "3カテゴリのお題を引きます", type: 1 };
+export const CHALLENGE_COMMAND = {
+  name: "challenge",
+  description: "現在の挑戦を確認・リタイアします",
+  type: 1,
+};
+export const GUILD_COMMANDS = [
+  REGISTER_COMMAND,
+  EDIT_COMMAND,
+  PROFILE_COMMAND,
+  GACHA_COMMAND,
+  CHALLENGE_COMMAND,
+];
 
 const requireSnowflake = (value, key) => {
   if (!value || !/^[1-9][0-9]{0,19}$/.test(value)) {
