@@ -4,6 +4,7 @@ import {
   type CreatePostInput,
   type PostDiffEvent,
 } from "@logeek/shared";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app";
@@ -44,8 +45,12 @@ interface FakeDbOptions {
   existingTags?: Array<{ id: string; name: string }>;
   existingPostTags?: Array<{ postId: string; tagId: string; source?: "manual" | "auto" }>;
   existingAuthors?: Array<{ discordUserId: string; githubUsername: string | null }>;
+  failOnTagsInsert?: boolean;
   failOnPostTagsInsert?: boolean;
+  dropTagNamesOnLink?: readonly string[];
 }
+
+const pgDialect = new PgDialect();
 
 const createFakeDb = (options: FakeDbOptions = {}) => {
   const insertedPosts: Array<Record<string, unknown>> = [];
@@ -53,6 +58,9 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
   const insertedPostTagBatches: Array<
     Array<{ postId: string; tagId: string; source?: "manual" | "auto" }>
   > = [];
+  const executedStatements: Array<{ sql: string; params: unknown[] }> = [];
+  const selectedPostLockColumns: Array<string[] | null> = [];
+  let tagsSelectCount = 0;
   const postStore = new Map<string, FakePostRecord>(
     (options.existingPosts ?? []).map((post) => [post.id, { ...post }]),
   );
@@ -111,6 +119,67 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
   };
 
   const tx = {
+    execute: async (query: Parameters<PgDialect["sqlToQuery"]>[0]) => {
+      const compiled = pgDialect.sqlToQuery(query);
+      executedStatements.push({ sql: compiled.sql, params: compiled.params });
+
+      if (compiled.sql.startsWith('insert into "tags"')) {
+        const tagNames = compiled.params[0] as string[];
+        insertedTagBatches.push(tagNames.map((name) => ({ name })));
+        if (options.failOnTagsInsert) {
+          throw new Error("db connection lost during tags insert");
+        }
+        let insertedCount = 0;
+        for (const name of tagNames) {
+          if (!tagStore.has(name)) {
+            const nextId =
+              generatedTagIds[tagSeq] ??
+              `44444444-4444-4444-8444-${String(tagSeq + 1).padStart(12, "0")}`;
+            tagSeq += 1;
+            tagStore.set(name, nextId);
+            insertedCount += 1;
+          }
+        }
+        return { rows: [], rowCount: insertedCount };
+      }
+
+      if (compiled.sql.startsWith('insert into "post_tags"')) {
+        if (options.failOnPostTagsInsert) {
+          throw new Error("db connection lost during post_tags insert");
+        }
+        const hasSourceColumn = compiled.sql.includes('"source"');
+        const postId = compiled.params[0] as string;
+        const source = hasSourceColumn ? (compiled.params[1] as "manual" | "auto") : undefined;
+        const tagNames = (hasSourceColumn ? compiled.params[2] : compiled.params[1]) as string[];
+        const dropped = new Set(options.dropTagNamesOnLink ?? []);
+
+        const batch: Array<{ postId: string; tagId: string; source?: "manual" | "auto" }> = [];
+        let insertedCount = 0;
+        for (const name of tagNames) {
+          if (dropped.has(name)) {
+            continue;
+          }
+          const tagId = tagStore.get(name);
+          if (!tagId) {
+            continue;
+          }
+          const row = source ? { postId, tagId, source } : { postId, tagId };
+          batch.push(row);
+          if (
+            !postTagStore.some(
+              (existing) => existing.postId === row.postId && existing.tagId === row.tagId,
+            )
+          ) {
+            postTagStore.push(row);
+            insertedCount += 1;
+          }
+        }
+        insertedPostTagBatches.push(batch);
+        return { rows: [], rowCount: insertedCount };
+      }
+
+      throw new Error(`Unexpected execute SQL: ${compiled.sql}`);
+    },
     insert: (table: unknown) => ({
       values: (values: unknown) => {
         if (table === posts) {
@@ -289,9 +358,10 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
         throw new Error("Unexpected delete table");
       },
     }),
-    select: () => ({
+    select: (fields?: Record<string, unknown>) => ({
       from: (table: unknown) => {
         if (table === tags) {
+          tagsSelectCount += 1;
           return {
             where: async () =>
               Array.from(tagStore.entries()).map(([name, id]) => ({
@@ -391,6 +461,11 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
     insertedPosts,
     insertedTagBatches,
     insertedPostTagBatches,
+    executedStatements,
+    selectedPostLockColumns,
+    get tagsSelectCount() {
+      return tagsSelectCount;
+    },
   };
 };
 

@@ -4,6 +4,7 @@ import {
   postResponseSchema,
   type PostResponse,
 } from "@logeek/shared";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Database } from "../db/client";
@@ -52,6 +53,7 @@ interface FakeIdempotencyDbOptions {
   corruptInsertedPostUrl?: string;
   failOnTagsInsert?: boolean;
   failOnPostTagsInsert?: boolean;
+  dropTagNamesOnLink?: readonly string[];
   failOnIdempotencyUpdate?: boolean;
   emptyIdempotencyUpdateReturning?: boolean;
   missingExistingAfterConflict?: boolean;
@@ -80,6 +82,8 @@ const extractStringParams = (condition: unknown): string[] => {
   visit(condition);
   return params;
 };
+
+const pgDialect = new PgDialect();
 
 const isJsonObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -118,6 +122,57 @@ const createTransactionalFakeDb = (options: FakeIdempotencyDbOptions = {}) => {
     draftPostTags: Array<{ postId: string; tagId: string }>,
     draftIdempotency: Map<string, FakeIdempotencyRecord>,
   ) => ({
+    execute: async (query: Parameters<PgDialect["sqlToQuery"]>[0]) => {
+      const compiled = pgDialect.sqlToQuery(query);
+      if (compiled.sql.startsWith('insert into "tags"')) {
+        tagsInsertCount += 1;
+        if (options.failOnTagsInsert) {
+          throw new Error("db error during tags insert");
+        }
+        const tagNames = compiled.params[0] as string[];
+        let insertedCount = 0;
+        for (const name of tagNames) {
+          if (!draftTags.has(name)) {
+            tagSeq += 1;
+            draftTags.set(name, `22222222-2222-4222-8222-${String(tagSeq).padStart(12, "0")}`);
+            insertedCount += 1;
+          }
+        }
+        return { rows: [], rowCount: insertedCount };
+      }
+
+      if (compiled.sql.startsWith('insert into "post_tags"')) {
+        postTagsInsertCount += 1;
+        if (options.failOnPostTagsInsert) {
+          throw new Error("db error during post_tags insert");
+        }
+        const hasSourceColumn = compiled.sql.includes('"source"');
+        const postId = compiled.params[0] as string;
+        const tagNames = (hasSourceColumn ? compiled.params[2] : compiled.params[1]) as string[];
+        const dropped = new Set(options.dropTagNamesOnLink ?? []);
+        let insertedCount = 0;
+        for (const name of tagNames) {
+          if (dropped.has(name)) {
+            continue;
+          }
+          const tagId = draftTags.get(name);
+          if (!tagId) {
+            continue;
+          }
+          if (
+            !draftPostTags.some(
+              (existing) => existing.postId === postId && existing.tagId === tagId,
+            )
+          ) {
+            draftPostTags.push({ postId, tagId });
+            insertedCount += 1;
+          }
+        }
+        return { rows: [], rowCount: insertedCount };
+      }
+
+      throw new Error(`Unexpected execute SQL: ${compiled.sql}`);
+    },
     insert: (table: unknown) => ({
       values: (values: unknown) => {
         if (table === postIdempotencyKeys) {
