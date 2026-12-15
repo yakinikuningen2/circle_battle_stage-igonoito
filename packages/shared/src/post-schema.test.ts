@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   authorPostsQueryInputSchema,
   createPostInputSchema,
   deletePostInputSchema,
   httpUrlSchema,
+  isoUtcDatetimeSchema,
   postIdSchema,
   postResponseSchema,
   postsListResponseSchema,
@@ -11,17 +13,140 @@ import {
 } from "./post-schema";
 
 describe("httpUrlSchema", () => {
-  it("http と https の URL を許可する", () => {
+  it("http と https の URL を許可し、トリム後の元文字列を保持する", () => {
     expect(httpUrlSchema.parse("https://example.com/app")).toBe("https://example.com/app");
     expect(httpUrlSchema.parse("  http://localhost:3000  ")).toBe("http://localhost:3000");
+    expect(httpUrlSchema.parse("HTTPS://EXAMPLE.COM/Path?a=1&b=2#hash")).toBe(
+      "HTTPS://EXAMPLE.COM/Path?a=1&b=2#hash",
+    );
+    expect(httpUrlSchema.parse("http://127.0.0.1:8080/test")).toBe("http://127.0.0.1:8080/test");
+    expect(httpUrlSchema.parse("http://[::1]:8080/test")).toBe("http://[::1]:8080/test");
+    expect(httpUrlSchema.parse("https://example.com/日本語?q=テスト")).toBe(
+      "https://example.com/日本語?q=テスト",
+    );
+    expect(httpUrlSchema.parse("https://xn--eckwd4c7cu47r2wf.jp/")).toBe(
+      "https://xn--eckwd4c7cu47r2wf.jp/",
+    );
   });
 
-  it("http/https 以外のスキームや不正な文字列を拒否する", () => {
-    expect(() => httpUrlSchema.parse("javascript:alert(1)")).toThrow();
-    expect(() => httpUrlSchema.parse("data:text/html,<script>")).toThrow();
-    expect(() => httpUrlSchema.parse("file:///etc/passwd")).toThrow();
-    expect(() => httpUrlSchema.parse("ftp://example.com/file")).toThrow();
-    expect(() => httpUrlSchema.parse("not-a-url")).toThrow();
+  it("http/https 以外のスキームや不正な文字列を既存のエラー契約どおりに拒否する", () => {
+    const disallowedSchemes = [
+      "javascript:alert(1)",
+      "JAVASCRIPT:alert(1)",
+      "data:text/html,<script>",
+      "file:///etc/passwd",
+      "ftp://example.com/file",
+      "mailto:test@example.com",
+      "ws://example.com/ws",
+      "wss://example.com/ws",
+      "blob:https://example.com/1",
+    ];
+    for (const input of disallowedSchemes) {
+      const result = httpUrlSchema.safeParse(input);
+      expect(result.success, `should reject scheme: ${input}`).toBe(false);
+      if (!result.success) {
+        expect(result.error.issues).toHaveLength(1);
+        expect(result.error.issues[0]?.code).toBe(z.ZodIssueCode.custom);
+        expect(result.error.issues[0]?.message).toBe(
+          "URLはhttpまたはhttpsスキームのみ許可されています",
+        );
+      }
+    }
+
+    const malformedUrls = [
+      "",
+      "   ",
+      "not-a-url",
+      "http://",
+      "https://",
+      "://example.com",
+      "example.com/path",
+    ];
+    for (const input of malformedUrls) {
+      const result = httpUrlSchema.safeParse(input);
+      expect(result.success, `should reject malformed: ${input}`).toBe(false);
+      if (!result.success) {
+        expect(result.error.issues).toHaveLength(1);
+        expect(result.error.issues[0]?.code).toBe(z.ZodIssueCode.invalid_string);
+        expect(result.error.issues[0]?.message).toBe("有効なURLを入力してください");
+      }
+    }
+
+    expect(httpUrlSchema.safeParse(123).success).toBe(false);
+    expect(httpUrlSchema.safeParse(null).success).toBe(false);
+  });
+
+  it("旧実装（.url().refine()）と正常・異常 URL の受理・拒否結果が一致する", () => {
+    const legacyHttpUrlSchema = z
+      .string()
+      .trim()
+      .url("有効なURLを入力してください")
+      .refine(
+        (value) => {
+          try {
+            const parsed = new URL(value);
+            return parsed.protocol === "http:" || parsed.protocol === "https:";
+          } catch {
+            return false;
+          }
+        },
+        { message: "URLはhttpまたはhttpsスキームのみ許可されています" },
+      );
+
+    const cases = [
+      "https://example.com/app",
+      "  http://localhost:3000  ",
+      "HTTPS://EXAMPLE.COM/Path?a=1#frag",
+      "http://[::1]:8080/",
+      "https://example.com/日本語",
+      "",
+      "   ",
+      "not-a-url",
+      "http://",
+      "javascript:alert(1)",
+      "data:text/html,<script>",
+      "file:///etc/passwd",
+      "ftp://example.com/file",
+      "mailto:user@example.com",
+      "ws://example.com/api/events",
+    ];
+
+    for (const input of cases) {
+      const legacyResult = legacyHttpUrlSchema.safeParse(input);
+      const currentResult = httpUrlSchema.safeParse(input);
+      expect(currentResult.success, `parity mismatch for: ${input}`).toBe(legacyResult.success);
+      if (legacyResult.success && currentResult.success) {
+        expect(currentResult.data).toBe(legacyResult.data);
+      }
+    }
+  });
+
+  it("1 回の検証につき new URL() を 1 回だけ実行する", () => {
+    const OriginalURL = globalThis.URL;
+    let urlInvocations = 0;
+    const CountingURL = function (this: unknown, ...args: ConstructorParameters<typeof URL>) {
+      urlInvocations += 1;
+      return new OriginalURL(...args);
+    } as unknown as typeof URL;
+    Object.setPrototypeOf(CountingURL, OriginalURL);
+    CountingURL.prototype = OriginalURL.prototype;
+
+    globalThis.URL = CountingURL;
+    try {
+      urlInvocations = 0;
+      expect(httpUrlSchema.safeParse("https://example.com/app").success).toBe(true);
+      expect(urlInvocations).toBe(1);
+
+      urlInvocations = 0;
+      expect(httpUrlSchema.safeParse("javascript:alert(1)").success).toBe(false);
+      expect(urlInvocations).toBe(1);
+
+      urlInvocations = 0;
+      expect(httpUrlSchema.safeParse("not-a-url").success).toBe(false);
+      expect(urlInvocations).toBe(1);
+    } finally {
+      globalThis.URL = OriginalURL;
+    }
   });
 });
 
@@ -171,5 +296,45 @@ describe("postIdSchema / updatePostInputSchema / deletePostInputSchema", () => {
       authorDiscordId: "123456789",
     });
     expect(() => authorPostsQueryInputSchema.parse({ authorDiscordId: "   " })).toThrow();
+  });
+});
+
+describe("isoUtcDatetimeSchema", () => {
+  it("z.string().datetime() 既定オプションと受理・拒否結果が完全に一致する", () => {
+    const zodDefaultDatetime = z.string().datetime();
+    const cases = [
+      "2026-12-06T12:00:00.000Z",
+      "2026-12-06T12:00:00Z",
+      "2026-12-06T12:00Z",
+      "2026-12-06T00:00:00.123456789Z",
+      "2026-12-06T23:59:59.999Z",
+      "2024-02-29T12:00:00.000Z",
+      "2000-02-29T12:00:00.000Z",
+      "2400-02-29T00:00:00Z",
+      "2025-02-29T12:00:00.000Z",
+      "2100-02-29T12:00:00.000Z",
+      "1900-02-29T12:00:00.000Z",
+      "2026-04-31T12:00:00.000Z",
+      "2026-06-31T12:00:00.000Z",
+      "2026-00-10T12:00:00.000Z",
+      "2026-13-10T12:00:00.000Z",
+      "2026-01-00T12:00:00.000Z",
+      "2026-01-32T12:00:00.000Z",
+      "2026-01-01T24:00:00.000Z",
+      "2026-01-01T12:60:00.000Z",
+      "2026-01-01T12:00:60.000Z",
+      "2026-12-06T12:00:00+09:00",
+      "2026-12-06T12:00:00",
+      "2026-12-06 12:00:00Z",
+      "2026-12-06T12:00:00.Z",
+      "",
+      "not-a-date",
+    ];
+
+    for (const input of cases) {
+      expect(isoUtcDatetimeSchema.safeParse(input).success, `parity mismatch for: ${input}`).toBe(
+        zodDefaultDatetime.safeParse(input).success,
+      );
+    }
   });
 });

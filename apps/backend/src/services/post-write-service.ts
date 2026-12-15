@@ -5,7 +5,7 @@ import {
   type PostResponse,
   type UpdatePostInput,
 } from "@logeek/shared";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { getDb, type Database, type DbRunner } from "../db/client";
 import {
   authors,
@@ -101,27 +101,34 @@ const attachTagsToPost = async (
     return;
   }
 
-  await tx
-    .insert(tags)
-    .values(uniqueTags.map((name) => ({ name })))
-    .onConflictDoNothing({ target: tags.name });
+  // 1) 未登録タグを一括作成（競合時はスキップ・タグ件数によらず単一配列パラメータで SQL を固定化）
+  await tx.execute(
+    sql`insert into ${tags} ("name") select tag_name from unnest(${sql.param(uniqueTags)}::text[]) as t(tag_name) on conflict ("name") do nothing`,
+  );
 
-  const savedTags = await tx
-    .select({ id: tags.id, name: tags.name })
-    .from(tags)
-    .where(inArray(tags.name, uniqueTags));
+  // 2) タグ ID 解決と中間テーブル登録を単一のパラメータ化 INSERT ... SELECT へ統合する
+  //    READ COMMITTED 下で直前ステートメントおよび並行コミット済みタグを参照し、
+  //    rowCount で対象タグがすべて紐付いたことを検証する
+  //    manual 時は DB デフォルト（'manual'）を使用し、auto 時のみ明示指定する
+  const linkedResult =
+    source === "manual"
+      ? await tx.execute(
+          sql`insert into ${postTags} ("post_id", "tag_id") select ${postId}::uuid, ${tags.id} from ${tags} where ${tags.name} = any(${sql.param(uniqueTags)}::text[]) on conflict do nothing`,
+        )
+      : await tx.execute(
+          sql`insert into ${postTags} ("post_id", "tag_id", "source") select ${postId}::uuid, ${tags.id}, ${source} from ${tags} where ${tags.name} = any(${sql.param(uniqueTags)}::text[]) on conflict do nothing`,
+        );
 
-  const tagIdByName = new Map(savedTags.map((tag) => [tag.name, tag.id]));
-  const postTagValues = uniqueTags.map((name) => {
-    const tagId = tagIdByName.get(name);
-    if (!tagId) {
-      throw new Error("Failed to resolve inserted tag");
-    }
-    // manual 時は DB デフォルト（'manual'）を使用し、auto 時のみ明示指定する
-    return source === "manual" ? { postId, tagId } : { postId, tagId, source };
-  });
+  const linkedCount =
+    typeof linkedResult.rowCount === "number"
+      ? linkedResult.rowCount
+      : Array.isArray(linkedResult.rows)
+        ? linkedResult.rows.length
+        : 0;
 
-  await tx.insert(postTags).values(postTagValues).onConflictDoNothing();
+  if (linkedCount !== uniqueTags.length) {
+    throw new Error("Failed to resolve inserted tag");
+  }
 };
 
 const toPostResponse = (post: typeof posts.$inferSelect, tagNames: string[]): PostResponse => ({
@@ -424,7 +431,17 @@ export const commitPostUpdatePhase1 = async (
   const canQueryOutsideTx = hasDirectDbSelect(db);
   const phase1Result = await db.transaction(async (tx) => {
     // 同一作品への同時 PATCH / DELETE を直列化し、所有者確認後の競合を防ぐ
-    const [existingPost] = await tx.select().from(posts).where(eq(posts.id, id)).for("update");
+    // ロック取得時は所有者確認・URL 変更判定・tagVersion・単調増加 updatedAt に必要な 4 列のみ取得する
+    const [existingPost] = await tx
+      .select({
+        authorDiscordId: posts.authorDiscordId,
+        url: posts.url,
+        tagVersion: posts.tagVersion,
+        updatedAt: posts.updatedAt,
+      })
+      .from(posts)
+      .where(eq(posts.id, id))
+      .for("update");
 
     if (!existingPost) {
       throw new AppError({

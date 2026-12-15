@@ -5,21 +5,28 @@ export const POST_STATUSES = ["wip", "published"] as const;
 
 export const postStatusSchema = z.enum(POST_STATUSES);
 
-const isAllowedHttpUrl = (value: string): boolean => {
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
-};
-
 export const httpUrlSchema = z
   .string()
   .trim()
-  .url("有効なURLを入力してください")
-  .refine(isAllowedHttpUrl, {
-    message: "URLはhttpまたはhttpsスキームのみ許可されています",
+  .superRefine((value, ctx) => {
+    let parsed: URL;
+    try {
+      parsed = new URL(value);
+    } catch {
+      ctx.addIssue({
+        code: z.ZodIssueCode.invalid_string,
+        validation: "url",
+        message: "有効なURLを入力してください",
+      });
+      return;
+    }
+
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "URLはhttpまたはhttpsスキームのみ許可されています",
+      });
+    }
   });
 
 export const tagNameSchema = z
@@ -29,6 +36,13 @@ export const tagNameSchema = z
   .max(30, "タグ名は30文字以内で入力してください");
 
 export const postIdSchema = z.string().uuid("有効な作品IDを指定してください");
+
+// Zod v3 の z.string().datetime() は検証のたびに datetimeRegex() で new RegExp() を生成する。
+// 既定オプション（UTC 'Z'、任意精度、閏年・月別日数チェック込み）と完全一致する正規表現を事前コンパイルする。
+const ISO_UTC_DATETIME_REGEX =
+  /^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|02-(?:0[1-9]|1\d|2[0-8])))T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?Z$/;
+
+export const isoUtcDatetimeSchema = z.string().regex(ISO_UTC_DATETIME_REGEX, "Invalid datetime");
 
 const postTitleSchema = z
   .string()
@@ -91,8 +105,8 @@ export const postResponseSchema = z.object({
   status: postStatusSchema,
   tags: z.array(tagNameSchema),
   ogpImageUrl: httpUrlSchema.nullable(),
-  createdAt: z.string().datetime(),
-  updatedAt: z.string().datetime(),
+  createdAt: isoUtcDatetimeSchema,
+  updatedAt: isoUtcDatetimeSchema,
 });
 
 export const postsListResponseSchema = z.object({

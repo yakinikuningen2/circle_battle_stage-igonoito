@@ -1,4 +1,5 @@
 import type { CreatePostInput, UpdatePostInput } from "@logeek/shared";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Database } from "../db/client";
 import { authors, postIdempotencyKeys, postTags, posts, tags } from "../db/schema";
@@ -16,6 +17,7 @@ import { createPost, createPostWithIdempotency, updatePost } from "./post-write-
 const SAMPLE_POST_ID = "550e8400-e29b-41d4-a716-446655440001";
 const SAMPLE_OWNER_ID = "123456789012345678";
 const FIXED_NOW = new Date("2026-12-12T08:00:00.000Z");
+const pgDialect = new PgDialect();
 
 describe("parseGitHubRepositoryUrl", () => {
   it("GitHub リポジトリ URL から owner / repo を抽出する", () => {
@@ -567,6 +569,43 @@ const createMinimalWriteFakeDb = (initial?: {
       transactionStarted = true;
       try {
         const tx = {
+          execute: async (query: Parameters<PgDialect["sqlToQuery"]>[0]) => {
+            const compiled = pgDialect.sqlToQuery(query);
+            if (compiled.sql.startsWith('insert into "tags"')) {
+              const tagNames = compiled.params[0] as string[];
+              let insertedCount = 0;
+              for (const name of tagNames) {
+                if (!tagMap.has(name)) {
+                  tagSeq += 1;
+                  tagMap.set(name, `tag-${tagSeq}`);
+                  insertedCount += 1;
+                }
+              }
+              return { rows: [], rowCount: insertedCount };
+            }
+            if (compiled.sql.startsWith('insert into "post_tags"')) {
+              const hasSourceColumn = compiled.sql.includes('"source"');
+              const postId = compiled.params[0] as string;
+              const source = hasSourceColumn ? (compiled.params[1] as "manual" | "auto") : "manual";
+              const tagNames = (
+                hasSourceColumn ? compiled.params[2] : compiled.params[1]
+              ) as string[];
+              let insertedCount = 0;
+              for (const name of tagNames) {
+                const tagId = tagMap.get(name);
+                if (!tagId) continue;
+                const exists = postTagRows.some(
+                  (existing) => existing.postId === postId && existing.tagId === tagId,
+                );
+                if (!exists) {
+                  postTagRows.push({ postId, tagId, source });
+                  insertedCount += 1;
+                }
+              }
+              return { rows: [], rowCount: insertedCount };
+            }
+            throw new Error(`Unexpected execute SQL: ${compiled.sql}`);
+          },
           insert: (table: unknown) => ({
             values: (values: unknown) => {
               if (table === posts) {
@@ -1665,7 +1704,8 @@ describe("post-write-service とメタデータ抽出連携", () => {
       ogpImageUrl: null,
       preserveExistingOgp: true,
     });
-    expect(fetchFn).toHaveBeenCalledTimes(3);
+    // repos / languages / package.json / index.html の 4 回のみ通信すること
+    expect(fetchFn).toHaveBeenCalledTimes(4);
     const firstCallHeaders = new Headers(fetchFn.mock.calls[0]?.[1]?.headers);
     expect(firstCallHeaders.get("authorization")).toBe("Bearer ghp_author_token");
   });
@@ -2574,5 +2614,747 @@ describe("post-write-service とメタデータ抽出連携", () => {
       fetchFn: devOnlyFetch,
     });
     expect(devOnlyResult.tags).toEqual(["Python", "FastAPI", "Pydantic", "Render"]);
+  });
+
+  it("editor.p5js.org・package.json・index.html（CDN）から p5.js / Processing / Three.js を抽出し、誤検知と503消去を防ぐ", async () => {
+    const noFetch = vi.fn<typeof fetch>();
+    expect(
+      await extractMetadataFromUrl("https://editor.p5js.org/momijyu/sketches/sample123", {
+        fetchFn: noFetch,
+      }),
+    ).toEqual({
+      tags: ["p5.js"],
+      ogpImageUrl: null,
+      preserveExistingAutoTags: true,
+      preserveExistingOgp: true,
+    });
+    expect(noFetch).not.toHaveBeenCalled();
+
+    expect(
+      extractTechTagsFromPackageJsonText(
+        JSON.stringify({ dependencies: { p5: "^1.11.0", three: "^0.170.0" } }),
+      ),
+    ).toEqual(["Three.js", "p5.js"]);
+
+    // package.json がない HTML+JS リポでは index.html の CDN script から p5.js / Three.js を抽出する
+    const indexHtmlB64 = Buffer.from(
+      `<!doctype html>
+      <html>
+        <head>
+          <script src="https://cdn.jsdelivr.net/npm/p5@1.11.2/lib/p5.min.js"></script>
+          <script type="module" src="https://unpkg.com/three@0.170.0/build/three.module.js"></script>
+        </head>
+        <body><script src="/js/sketch.js"></script></body>
+      </html>`,
+      "utf-8",
+    ).toString("base64");
+
+    const cdnFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/creative-dev/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "particle-art",
+              owner: { login: "creative-dev" },
+              homepage: "https://particle-art.vercel.app",
+              language: "JavaScript",
+              topics: ["processing"],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/creative-dev/particle-art/languages") {
+        return new Response(JSON.stringify({ JavaScript: 5000, HTML: 1200 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/creative-dev/particle-art/contents/package.json") {
+        return new Response("not found", { status: 404 });
+      }
+      if (url === "https://api.github.com/repos/creative-dev/particle-art/contents/index.html") {
+        return new Response(JSON.stringify({ encoding: "base64", content: indexHtmlB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const cdnExtracted = await extractMetadataFromUrl("https://particle-art.vercel.app/", {
+      authorGithubUsername: "creative-dev",
+      fetchFn: cdnFetch,
+    });
+    expect(cdnExtracted.tags).toEqual(["JavaScript", "p5.js", "Three.js", "Processing", "Vercel"]);
+
+    // step5.js 等やコメント内の p5.min.js は誤検出しない
+    const falsePositiveHtmlB64 = Buffer.from(
+      `<html><head><!-- <script src="p5.min.js"></script> --><script src="/step5.js"></script></head></html>`,
+      "utf-8",
+    ).toString("base64");
+    const falsePositiveFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/creative-dev/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "plain-site",
+              owner: { login: "creative-dev" },
+              homepage: "https://plain-site.vercel.app",
+              language: "JavaScript",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/creative-dev/plain-site/languages") {
+        return new Response(JSON.stringify({ JavaScript: 2000 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/creative-dev/plain-site/contents/index.html") {
+        return new Response(JSON.stringify({ encoding: "base64", content: falsePositiveHtmlB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+    const plainExtracted = await extractMetadataFromUrl("https://plain-site.vercel.app/", {
+      authorGithubUsername: "creative-dev",
+      fetchFn: falsePositiveFetch,
+    });
+    expect(plainExtracted.tags).toEqual(["JavaScript", "Vercel"]);
+
+    // index.html 取得が 503 の場合は既存の p5.js タグを消さない
+    const fake = createMinimalWriteFakeDb({
+      url: "https://particle-art.vercel.app/",
+      authorGithubUsername: "creative-dev",
+      tags: [
+        { name: "Manual", source: "manual" },
+        { name: "JavaScript", source: "auto" },
+        { name: "p5.js", source: "auto" },
+        { name: "Vercel", source: "auto" },
+      ],
+    });
+    const html503Fetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/creative-dev/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "particle-art",
+              owner: { login: "creative-dev" },
+              homepage: "https://particle-art.vercel.app",
+              language: "JavaScript",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/creative-dev/particle-art/languages") {
+        return new Response(JSON.stringify({ JavaScript: 5000 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/creative-dev/particle-art/contents/index.html") {
+        return new Response("service unavailable", { status: 503 });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const updated = await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://particle-art.vercel.app/",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: (url, opts) =>
+          extractMetadataFromUrl(url, { ...opts, fetchFn: html503Fetch }),
+      },
+    );
+    expect(updated.tags).toEqual(["JavaScript", "Manual", "p5.js", "Vercel"]);
+  });
+
+  it("editor.p5js.org のルート一致による誤爆を防ぎ、完全一致時でも URL 確定の p5.js タグを最優先する", async () => {
+    const repoTechJsonB64 = Buffer.from(
+      JSON.stringify({
+        dependencies: {
+          next: "15.0.0",
+          react: "19.0.0",
+          express: "4.21.0",
+          "drizzle-orm": "0.35.0",
+        },
+      }),
+      "utf-8",
+    ).toString("base64");
+
+    const p5HostFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/p5-host-dev/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "other-project",
+              owner: { login: "p5-host-dev" },
+              homepage: "https://editor.p5js.org/",
+              language: "TypeScript",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+            {
+              name: "exact-sketch-repo",
+              owner: { login: "p5-host-dev" },
+              homepage: "https://editor.p5js.org/alice/sketches/exact999",
+              language: "TypeScript",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/p5-host-dev/other-project/languages") {
+        return new Response(JSON.stringify({ TypeScript: 50000 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/p5-host-dev/other-project/contents/package.json") {
+        return new Response(JSON.stringify({ encoding: "base64", content: repoTechJsonB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/p5-host-dev/exact-sketch-repo/languages") {
+        return new Response(JSON.stringify({ TypeScript: 50000 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (
+        url === "https://api.github.com/repos/p5-host-dev/exact-sketch-repo/contents/package.json"
+      ) {
+        return new Response(JSON.stringify({ encoding: "base64", content: repoTechJsonB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    // 別スケッチ URL では homepage が https://editor.p5js.org/ の別リポジトリを採用しない
+    const unrelatedSketch = await extractMetadataFromUrl(
+      "https://editor.p5js.org/alice/sketches/other123",
+      {
+        authorGithubUsername: "p5-host-dev",
+        fetchFn: p5HostFetch,
+      },
+    );
+    expect(unrelatedSketch.tags).toEqual(["p5.js"]);
+
+    // スケッチ URL が完全一致したリポジトリで 5 件以上の技術が見つかっても p5.js を先頭で維持する
+    const exactSketch = await extractMetadataFromUrl(
+      "https://editor.p5js.org/alice/sketches/exact999",
+      {
+        authorGithubUsername: "p5-host-dev",
+        fetchFn: p5HostFetch,
+      },
+    );
+    expect(exactSketch.tags).toEqual(["p5.js", "TypeScript", "Next.js", "Express", "React"]);
+  });
+
+  it("package.json に技術タグがない場合も index.html を確認し、three.module.min.js の検出とクエリ文字列の除外を行う", async () => {
+    const eslintOnlyPkgB64 = Buffer.from(
+      JSON.stringify({
+        name: "sketch-eslint-only",
+        devDependencies: { eslint: "^9.0.0" },
+      }),
+      "utf-8",
+    ).toString("base64");
+    const cdnHtmlB64 = Buffer.from(
+      `<!doctype html>
+      <html>
+        <head>
+          <script src="https://cdn.example.com/analytics.js?view=/p5.js"></script>
+          <script type="module" src="https://cdn.example.com/three.module.min.js"></script>
+        </head>
+      </html>`,
+      "utf-8",
+    ).toString("base64");
+
+    const eslintFallbackFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/cdn-dev/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "eslint-cdn-sketch",
+              owner: { login: "cdn-dev" },
+              homepage: "https://eslint-cdn-sketch.vercel.app",
+              language: "JavaScript",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/cdn-dev/eslint-cdn-sketch/languages") {
+        return new Response(JSON.stringify({ JavaScript: 12000 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/cdn-dev/eslint-cdn-sketch/contents/package.json") {
+        return new Response(JSON.stringify({ encoding: "base64", content: eslintOnlyPkgB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/cdn-dev/eslint-cdn-sketch/contents/index.html") {
+        return new Response(JSON.stringify({ encoding: "base64", content: cdnHtmlB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const result = await extractMetadataFromUrl("https://eslint-cdn-sketch.vercel.app/", {
+      authorGithubUsername: "cdn-dev",
+      fetchFn: eslintFallbackFetch,
+    });
+    expect(result.tags).toEqual(["JavaScript", "Three.js", "Vercel"]);
+  });
+
+  it("package.json で Vite 等を検出しても index.html を併用統合し、index.html 503 時は取得済み・既存タグを保護する", async () => {
+    const viteThreePkgB64 = Buffer.from(
+      JSON.stringify({
+        name: "vite-p5-cdn-sketch",
+        dependencies: { three: "^0.170.0" },
+        devDependencies: { eslint: "^9.0.0", vite: "^6.0.0" },
+      }),
+      "utf-8",
+    ).toString("base64");
+    const p5AndThreeHtmlB64 = Buffer.from(
+      `<!doctype html>
+      <html>
+        <head>
+          <script src="https://cdn.jsdelivr.net/npm/p5@1.11.0/lib/p5.min.js"></script>
+          <script type="module" src="https://cdn.example.com/three.module.min.js"></script>
+        </head>
+      </html>`,
+      "utf-8",
+    ).toString("base64");
+
+    const mergedFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/hybrid-dev/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "vite-p5-cdn",
+              owner: { login: "hybrid-dev" },
+              homepage: "https://vite-p5-cdn.vercel.app",
+              language: "JavaScript",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/hybrid-dev/vite-p5-cdn/languages") {
+        return new Response(JSON.stringify({ JavaScript: 15000 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/hybrid-dev/vite-p5-cdn/contents/package.json") {
+        return new Response(JSON.stringify({ encoding: "base64", content: viteThreePkgB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/hybrid-dev/vite-p5-cdn/contents/index.html") {
+        return new Response(JSON.stringify({ encoding: "base64", content: p5AndThreeHtmlB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const mergedResult = await extractMetadataFromUrl("https://vite-p5-cdn.vercel.app/", {
+      authorGithubUsername: "hybrid-dev",
+      fetchFn: mergedFetch,
+    });
+    expect(mergedResult.tags).toEqual(["JavaScript", "Three.js", "Vite", "p5.js", "Vercel"]);
+
+    // index.html 取得が 503 で失敗しても、package.json 由来の取得済みタグと既存 p5.js タグの両方を維持する
+    const viteOnlyPkgB64 = Buffer.from(
+      JSON.stringify({
+        name: "vite-p5-cdn-sketch",
+        devDependencies: { eslint: "^9.0.0", vite: "^6.0.0" },
+      }),
+      "utf-8",
+    ).toString("base64");
+    const html503WithPkgFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/hybrid-dev/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "vite-p5-cdn",
+              owner: { login: "hybrid-dev" },
+              homepage: "https://vite-p5-cdn.vercel.app",
+              language: "JavaScript",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/hybrid-dev/vite-p5-cdn/languages") {
+        return new Response(JSON.stringify({ JavaScript: 15000 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/hybrid-dev/vite-p5-cdn/contents/package.json") {
+        return new Response(JSON.stringify({ encoding: "base64", content: viteOnlyPkgB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/hybrid-dev/vite-p5-cdn/contents/index.html") {
+        return new Response("service unavailable", { status: 503 });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const partialExtracted = await extractMetadataFromUrl("https://vite-p5-cdn.vercel.app/", {
+      authorGithubUsername: "hybrid-dev",
+      fetchFn: html503WithPkgFetch,
+    });
+    expect(partialExtracted.tags).toEqual(["JavaScript", "Vite", "Vercel"]);
+
+    const fake = createMinimalWriteFakeDb({
+      url: "https://vite-p5-cdn.vercel.app/",
+      authorGithubUsername: "hybrid-dev",
+      tags: [
+        { name: "Manual", source: "manual" },
+        { name: "JavaScript", source: "auto" },
+        { name: "Vite", source: "auto" },
+        { name: "p5.js", source: "auto" },
+        { name: "Vercel", source: "auto" },
+      ],
+    });
+    const updated = await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://vite-p5-cdn.vercel.app/",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: (url, opts) =>
+          extractMetadataFromUrl(url, { ...opts, fetchFn: html503WithPkgFetch }),
+      },
+    );
+    expect(updated.tags).toEqual(["JavaScript", "Manual", "p5.js", "Vercel", "Vite"]);
+  });
+
+  it("JavaScript主体のPython混在リポでrequirements.txtとtemplates配下のJinja2テンプレートを抽出し、503時は既存タグを保護する", async () => {
+    const reqB64 = Buffer.from("Flask>=3.0,<4.0\n", "utf-8").toString("base64");
+    const hanabiHtmlB64 = Buffer.from(
+      `<!doctype html>
+      <html lang="ja">
+        <body>
+          <script src="{{ url_for('static', filename='lib/p5.min.js') }}"></script>
+          <script src="{{ url_for('static', filename='script.js') }}"></script>
+        </body>
+      </html>`,
+      "utf-8",
+    ).toString("base64");
+    const loginHtmlB64 = Buffer.from(
+      `<!doctype html>
+      <html>
+        <body>
+          <script src="{{ url_for('static', filename='analytics.js') }}?view=/p5.js"></script>
+        </body>
+      </html>`,
+      "utf-8",
+    ).toString("base64");
+
+    const hybridFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/flask-dev/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "hibana",
+              owner: { login: "flask-dev" },
+              homepage: "https://flask-dev-hibana.vercel.app",
+              language: "JavaScript",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/flask-dev/hibana/languages") {
+        return new Response(JSON.stringify({ JavaScript: 3197, HTML: 1554, Python: 651 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/flask-dev/hibana/contents/requirements.txt") {
+        return new Response(JSON.stringify({ encoding: "base64", content: reqB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/flask-dev/hibana/contents/templates") {
+        return new Response(
+          JSON.stringify([
+            { type: "file", name: "hanabi.html", path: "templates/hanabi.html" },
+            { type: "file", name: "login.html", path: "templates/login.html" },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/flask-dev/hibana/contents/templates/hanabi.html") {
+        return new Response(JSON.stringify({ encoding: "base64", content: hanabiHtmlB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/flask-dev/hibana/contents/templates/login.html") {
+        return new Response(JSON.stringify({ encoding: "base64", content: loginHtmlB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const extracted = await extractMetadataFromUrl("https://flask-dev-hibana.vercel.app/login/", {
+      authorGithubUsername: "flask-dev",
+      fetchFn: hybridFetch,
+    });
+    expect(extracted.tags).toEqual(["JavaScript", "Flask", "p5.js", "Vercel", "HTML"]);
+
+    // クエリ偽陽性だけの login.html では p5.js を誤検出しない
+    const loginOnlyFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "https://api.github.com/repos/flask-dev/hibana/contents/templates") {
+        return new Response(
+          JSON.stringify([{ type: "file", name: "login.html", path: "templates/login.html" }]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return hybridFetch(input);
+    });
+    const loginOnlyExtracted = await extractMetadataFromUrl(
+      "https://flask-dev-hibana.vercel.app/login/",
+      {
+        authorGithubUsername: "flask-dev",
+        fetchFn: loginOnlyFetch,
+      },
+    );
+    expect(loginOnlyExtracted.tags).toEqual(["JavaScript", "Flask", "Vercel", "HTML", "Python"]);
+
+    // templates 取得が 503 で失敗した場合は取得済みの Flask と既存 p5.js タグを両方保護する
+    const templates503Fetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "https://api.github.com/repos/flask-dev/hibana/contents/templates") {
+        return new Response("service unavailable", { status: 503 });
+      }
+      return hybridFetch(input);
+    });
+    const fake = createMinimalWriteFakeDb({
+      url: "https://flask-dev-hibana.vercel.app/login/",
+      authorGithubUsername: "flask-dev",
+      tags: [
+        { name: "Manual", source: "manual" },
+        { name: "JavaScript", source: "auto" },
+        { name: "Flask", source: "auto" },
+        { name: "p5.js", source: "auto" },
+        { name: "Vercel", source: "auto" },
+      ],
+    });
+    const updated = await updatePost(
+      SAMPLE_POST_ID,
+      {
+        url: "https://flask-dev-hibana.vercel.app/login/",
+        authorDiscordId: SAMPLE_OWNER_ID,
+      },
+      fake.db,
+      {
+        extractMetadata: (url, opts) =>
+          extractMetadataFromUrl(url, { ...opts, fetchFn: templates503Fetch }),
+      },
+    );
+    expect(updated.tags).toEqual(["Manual", "Flask", "JavaScript", "p5.js", "Vercel", "HTML"]);
+  });
+
+  it("Pythonが6位以下かつルートindex.htmlが存在してもtemplatesを解析し、Jinjaコメント除外と#付きファイル名に対応する", async () => {
+    const reqB64 = Buffer.from("Flask>=3.0,<4.0\n", "utf-8").toString("base64");
+    const rootIndexB64 = Buffer.from(
+      `<!doctype html><html><head><title>Top</title></head><body></body></html>`,
+      "utf-8",
+    ).toString("base64");
+    const jinjaCommentOnlyHtmlB64 = Buffer.from(
+      `<!doctype html>
+      <html>
+        <body>
+          {# <script src="{{ url_for('static', filename='lib/p5.min.js') }}"></script> #}
+        </body>
+      </html>`,
+      "utf-8",
+    ).toString("base64");
+    const hashFilenameHtmlB64 = Buffer.from(
+      `<!doctype html>
+      <html>
+        <body>
+          <script src="{{ url_for('static', filename='lib/p5.min.js') }}"></script>
+        </body>
+      </html>`,
+      "utf-8",
+    ).toString("base64");
+
+    const sixLangFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/polyglot-dev/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "polyglot-sketch",
+              owner: { login: "polyglot-dev" },
+              homepage: "https://polyglot-sketch.vercel.app",
+              language: "TypeScript",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/polyglot-dev/polyglot-sketch/languages") {
+        return new Response(
+          JSON.stringify({
+            TypeScript: 20000,
+            JavaScript: 15000,
+            CSS: 10000,
+            HTML: 5000,
+            Shell: 2000,
+            Python: 500,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/polyglot-dev/polyglot-sketch/contents/index.html") {
+        return new Response(JSON.stringify({ encoding: "base64", content: rootIndexB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (
+        url ===
+        "https://api.github.com/repos/polyglot-dev/polyglot-sketch/contents/requirements.txt"
+      ) {
+        return new Response(JSON.stringify({ encoding: "base64", content: reqB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/polyglot-dev/polyglot-sketch/contents/templates") {
+        return new Response(
+          JSON.stringify([
+            { type: "file", name: "commented.html", path: "templates/commented.html" },
+            { type: "file", name: "sketch#1.html", path: "templates/sketch#1.html" },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (
+        url ===
+        "https://api.github.com/repos/polyglot-dev/polyglot-sketch/contents/templates/commented.html"
+      ) {
+        return new Response(
+          JSON.stringify({ encoding: "base64", content: jinjaCommentOnlyHtmlB64 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (
+        url ===
+        "https://api.github.com/repos/polyglot-dev/polyglot-sketch/contents/templates/sketch%231.html"
+      ) {
+        return new Response(JSON.stringify({ encoding: "base64", content: hashFilenameHtmlB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const extracted = await extractMetadataFromUrl("https://polyglot-sketch.vercel.app/", {
+      authorGithubUsername: "polyglot-dev",
+      fetchFn: sixLangFetch,
+    });
+    expect(extracted.tags).toEqual(["TypeScript", "Flask", "p5.js", "Vercel", "JavaScript"]);
+
+    // Jinja コメントのみのテンプレートでは p5.js を誤検出しない
+    const commentOnlyFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "https://api.github.com/repos/polyglot-dev/polyglot-sketch/contents/templates") {
+        return new Response(
+          JSON.stringify([
+            { type: "file", name: "commented.html", path: "templates/commented.html" },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return sixLangFetch(input);
+    });
+    const commentOnlyExtracted = await extractMetadataFromUrl(
+      "https://polyglot-sketch.vercel.app/",
+      {
+        authorGithubUsername: "polyglot-dev",
+        fetchFn: commentOnlyFetch,
+      },
+    );
+    expect(commentOnlyExtracted.tags).toEqual([
+      "TypeScript",
+      "Flask",
+      "Vercel",
+      "JavaScript",
+      "CSS",
+    ]);
   });
 });

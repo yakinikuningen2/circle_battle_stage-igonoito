@@ -126,6 +126,27 @@ pnpm --filter @logeek/backend run dev:worker
 - Windows でリポジトリパスに日本語を含む場合、`workerd` のローカル状態保存先でエラーになることがあるため、`pnpm --filter @logeek/backend exec wrangler dev --persist-to "$env:TEMP\logeek-backend-wrangler-state"` のように ASCII パスを指定して起動してください。
 - Workers 実行時は `c.env` のみを参照し、`INTERNAL_API_SECRET` 未設定時は `process.env` へフォールバックせず書き込み API を拒否します。
 
+#### Workers Secrets 管理・引き継ぎ手順（#49）
+
+Backend Worker（`apps/backend`）では以下の Secrets を `wrangler secret` で管理し、Staging（`--env staging`）と Production で完全に分離します。
+
+| Secret 名 | 用途 | 必須性 | 最小権限・運用上の注意 |
+| :--- | :--- | :---: | :--- |
+| `CORS_ORIGIN` | 許可するフロントエンドオリジン | 必須 | 環境別の公開オリジンのみ指定（`*` 不可） |
+| `INTERNAL_API_SECRET` | Bot Service Binding / 書き込み API 内部認証 | 必須 | Bot Worker と同一のランダム値。Staging / Production で別値を設定 |
+| `GITHUB_TOKEN` | GitHub 公開リポジトリ技術タグ抽出（#76 / #77）のレート制限緩和 | 任意（推奨） | **必ず `Public Repositories (read-only)` のみの Fine-grained PAT** を使用し、非公開リポジトリ権限は付与しない |
+
+```bash
+# 設定状況の確認（値自体は取得・出力しない）
+pnpm --filter @logeek/backend exec wrangler secret list --env staging
+
+# Secret の登録・ローテーション（対話入力、コマンド履歴やログへ値を残さない）
+pnpm --filter @logeek/backend exec wrangler secret put GITHUB_TOKEN --env staging
+```
+
+- Production への `wrangler secret put` / `wrangler deploy` は事前の明示承認を得てから `--env ""`（トップレベル環境）を対象に実施してください。
+- 担当交代・引き継ぎ時は、個人アカウントに紐づく PAT をそのまま共有せず、新しい最小権限の Fine-grained PAT を発行して `wrangler secret put` でローテーションしてください。
+
 ### データベース・ER 図・マイグレーション手順
 
 全テーブル・制約（PK / FK / UNIQUE / CHECK）・インデックスおよび `POST /api/posts` の冪等性仕様は **[データベース ER 図 (docs/database/er-diagram.md)](./docs/database/er-diagram.md)** を参照してください。
