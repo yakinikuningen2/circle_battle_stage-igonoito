@@ -4,21 +4,28 @@ export const POST_STATUSES = ["wip", "published"] as const;
 
 export const postStatusSchema = z.enum(POST_STATUSES);
 
-const isAllowedHttpUrl = (value: string): boolean => {
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
-};
-
 export const httpUrlSchema = z
   .string()
   .trim()
-  .url("有効なURLを入力してください")
-  .refine(isAllowedHttpUrl, {
-    message: "URLはhttpまたはhttpsスキームのみ許可されています",
+  .superRefine((value, ctx) => {
+    let parsed: URL;
+    try {
+      parsed = new URL(value);
+    } catch {
+      ctx.addIssue({
+        code: z.ZodIssueCode.invalid_string,
+        validation: "url",
+        message: "有効なURLを入力してください",
+      });
+      return;
+    }
+
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "URLはhttpまたはhttpsスキームのみ許可されています",
+      });
+    }
   });
 
 export const tagNameSchema = z
