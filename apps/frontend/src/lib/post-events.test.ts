@@ -531,4 +531,49 @@ describe("PostEvents", () => {
     expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [withAuthor] });
     client.stop();
   });
+
+  it("resyncs from the API when buffered post.created has the same updatedAt but different author", async () => {
+    const withOldX: PostResponse = {
+      ...base,
+      author: {
+        displayName: "Kento",
+        githubUrl: "https://github.com/kento-dev",
+        xUrl: "https://x.com/old_x",
+      },
+    };
+    const withUnlinkedX: PostResponse = {
+      ...base,
+      author: {
+        displayName: "Kento",
+        githubUrl: "https://github.com/kento-dev",
+        xUrl: null,
+      },
+    };
+    let finishSync!: (posts: PostResponse[]) => void;
+    vi.mocked(fetchPosts)
+      .mockResolvedValueOnce([])
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishSync = resolve;
+          }),
+      )
+      .mockResolvedValueOnce([withUnlinkedX]);
+
+    const publish = vi.fn();
+    const client = new PostEvents(publish);
+    client.start();
+    await flush();
+
+    const socket = FakeSocket.instances[0]!;
+    socket.message({ ...envelope, type: "connected" });
+    socket.message({ ...envelope, type: "post.created", post: withOldX });
+    finishSync([withUnlinkedX]);
+    await flush();
+    await flush();
+
+    expect(fetchPosts).toHaveBeenCalledTimes(3);
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [withUnlinkedX] });
+    client.stop();
+  });
 });

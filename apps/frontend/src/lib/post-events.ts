@@ -110,7 +110,6 @@ export class PostEvents {
     const previous = posts.find((post) => post.id === event.post.id);
     if (previous && Date.parse(previous.updatedAt) >= Date.parse(event.post.updatedAt)) {
       if (
-        event.type === "post.updated" &&
         Date.parse(previous.updatedAt) === Date.parse(event.post.updatedAt) &&
         !areAuthorsEqual(previous.author, event.post.author)
       ) {
