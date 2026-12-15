@@ -87,7 +87,7 @@ export function PostGrid({ posts, finishedId }: { posts: PostResponse[]; finishe
     const observer = observerRef.current;
     if (!container || !observer) return;
     for (const item of container.querySelectorAll<HTMLElement>(".orb-item")) {
-      if (!item.classList.contains("entered") && !item.classList.contains("waiting")) {
+      if (!item.classList.contains("entered")) {
         item.classList.add("waiting");
         observer.observe(item);
       }
@@ -106,15 +106,16 @@ export function PostGrid({ posts, finishedId }: { posts: PostResponse[]; finishe
 
     const motionQuery = window.matchMedia("(prefers-reduced-motion: no-preference)");
     const revealRatio = 0.12;
+    const container = gridRef.current;
 
     const startObserving = () => {
       observerRef.current?.disconnect();
       observerRef.current = null;
-      const container = gridRef.current;
-      if (!container) return;
+      const currentContainer = gridRef.current;
+      if (!currentContainer) return;
 
       if (!motionQuery.matches) {
-        for (const item of container.querySelectorAll<HTMLElement>(".orb-item")) {
+        for (const item of currentContainer.querySelectorAll<HTMLElement>(".orb-item")) {
           item.classList.remove("waiting", "entered");
         }
         return;
@@ -151,6 +152,12 @@ export function PostGrid({ posts, finishedId }: { posts: PostResponse[]; finishe
       motionQuery.removeEventListener?.("change", startObserving);
       observerRef.current?.disconnect();
       observerRef.current = null;
+      // StrictMode の二重実行等で observer 解除後に .waiting (opacity: 0) が残留するのを防ぐ
+      if (container) {
+        for (const item of container.querySelectorAll<HTMLElement>(".orb-item")) {
+          item.classList.remove("waiting");
+        }
+      }
     };
   }, [observeNewItems]);
 
