@@ -13,11 +13,13 @@ export function PostCard({
   post,
   details,
   showDetail = true,
+  liveState,
   onOpen,
 }: {
   post: PostResponse;
   details?: CardDetails;
   showDetail?: boolean;
+  liveState?: "new" | "updated";
   onOpen?: () => void;
 }) {
   const safeUrl = httpUrlSchema.safeParse(post.url);
@@ -29,6 +31,8 @@ export function PostCard({
   }).format(new Date(post.createdAt));
   return (
     <article
+      data-post-id={post.id}
+      data-live-state={liveState}
       aria-labelledby={`post-${post.id}`}
       onClick={
         onOpen
@@ -38,7 +42,7 @@ export function PostCard({
           : undefined
       }
     >
-      <Card className="work-card">
+      <Card className={`work-card${liveState ? ` work-card-${liveState}` : ""}`}>
         {post.ogpImageUrl && (
           // The API supplies arbitrary external image hosts, so Next's host allowlist cannot be predetermined.
           // eslint-disable-next-line @next/next/no-img-element
@@ -62,6 +66,8 @@ export function PostCard({
             <Badge variant="secondary" className={`status status-${post.status}`}>
               {post.status === "wip" ? "開発中" : "公開中"}
             </Badge>
+            {liveState === "new" && <span className="live-badge live-badge-new">新着</span>}
+            {liveState === "updated" && <span className="live-badge live-badge-updated">更新</span>}
             <time dateTime={post.createdAt}>投稿日 {date}</time>
           </div>
           {details && (

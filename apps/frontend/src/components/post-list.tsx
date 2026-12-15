@@ -1,14 +1,47 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PostResponse } from "@logeek/shared";
+import { LiveUpdateStatus } from "@/components/live-update-status";
 import { PostCard } from "@/components/post-card";
 import { PostDetailModal } from "@/components/post-detail-modal";
 import { TagFilter } from "@/components/tag-filter";
-import { PostEvents } from "@/lib/post-events";
+import { PostEvents, type ConnectionStatus } from "@/lib/post-events";
 
 type State =
-  { status: "loading" } | { status: "error" } | { status: "success"; posts: PostResponse[] };
+  | { status: "loading" }
+  | { status: "error" }
+  | { status: "success"; posts: PostResponse[] };
+
+export type LivePostState = "new" | "updated";
+
+const LIVE_HIGHLIGHT_MS = 4000;
+
+export function detectLiveChanges(
+  previous: Map<string, string> | null,
+  posts: PostResponse[],
+): {
+  created: string[];
+  updated: string[];
+  nextSnapshot: Map<string, string>;
+} {
+  const nextSnapshot = new Map<string, string>();
+  const created: string[] = [];
+  const updated: string[] = [];
+
+  for (const post of posts) {
+    nextSnapshot.set(post.id, post.updatedAt);
+    if (!previous) continue;
+    const prevUpdatedAt = previous.get(post.id);
+    if (prevUpdatedAt === undefined) {
+      created.push(post.id);
+    } else if (prevUpdatedAt !== post.updatedAt) {
+      updated.push(post.id);
+    }
+  }
+
+  return { created, updated, nextSnapshot };
+}
 
 export function filterPosts(
   posts: PostResponse[],
@@ -36,13 +69,86 @@ export function getPostTags(posts: PostResponse[]): string[] {
   return [...tags.values()].sort((a, b) => a.localeCompare(b, "ja"));
 }
 
-export function PostGrid({ posts }: { posts: PostResponse[] }) {
+export function PostGrid({
+  posts,
+  liveStates,
+}: {
+  posts: PostResponse[];
+  liveStates?: Record<string, LivePostState>;
+}) {
   const [selectedPost, setSelectedPost] = useState<PostResponse | null>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const anchorRef = useRef<{ postId: string; top: number } | null>(null);
+
+  const captureAnchor = useCallback(() => {
+    const grid = gridRef.current;
+    if (!grid || typeof window === "undefined") return;
+
+    const active = document.activeElement;
+    if (active && grid.contains(active)) {
+      const card = (active as HTMLElement).closest<HTMLElement>("[data-post-id]");
+      const postId = card?.dataset.postId;
+      if (card && postId) {
+        anchorRef.current = { postId, top: card.getBoundingClientRect().top };
+        return;
+      }
+    }
+
+    if (window.scrollY > 0) {
+      const cards = grid.querySelectorAll<HTMLElement>("[data-post-id]");
+      for (const card of cards) {
+        const rect = card.getBoundingClientRect();
+        if (rect.bottom > 0 && rect.top < window.innerHeight && card.dataset.postId) {
+          anchorRef.current = { postId: card.dataset.postId, top: rect.top };
+          return;
+        }
+      }
+    }
+
+    anchorRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    const grid = gridRef.current;
+    if (!grid) return;
+
+    window.addEventListener("scroll", captureAnchor, { passive: true });
+    grid.addEventListener("focusin", captureAnchor);
+    return () => {
+      window.removeEventListener("scroll", captureAnchor);
+      grid.removeEventListener("focusin", captureAnchor);
+    };
+  }, [captureAnchor]);
+
+  useLayoutEffect(() => {
+    const grid = gridRef.current;
+    const anchor = anchorRef.current;
+    if (grid && anchor) {
+      const cards = grid.querySelectorAll<HTMLElement>("[data-post-id]");
+      for (const card of cards) {
+        if (card.dataset.postId === anchor.postId) {
+          const delta = card.getBoundingClientRect().top - anchor.top;
+          if (Math.abs(delta) > 1 && typeof window.scrollBy === "function") {
+            window.scrollBy(0, delta);
+          }
+          break;
+        }
+      }
+    }
+    captureAnchor();
+  }, [posts, captureAnchor]);
+
   return (
     <>
-      <div className="work-grid">
+      <div className="work-grid" ref={gridRef}>
         {posts.map((post) => (
-          <PostCard key={post.id} post={post} showDetail onOpen={() => setSelectedPost(post)} />
+          <PostCard
+            key={post.id}
+            post={post}
+            showDetail
+            liveState={liveStates?.[post.id]}
+            onOpen={() => setSelectedPost(post)}
+          />
         ))}
       </div>
       {selectedPost && (
@@ -54,20 +160,69 @@ export function PostGrid({ posts }: { posts: PostResponse[] }) {
 
 export function PostList() {
   const [state, setState] = useState<State>({ status: "loading" });
+  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>("connecting");
+  const [liveStates, setLiveStates] = useState<Record<string, LivePostState>>({});
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [tag, setTag] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
   const events = useRef<PostEvents | null>(null);
+  const knownPostsRef = useRef<Map<string, string> | null>(null);
+  const clearTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  const scheduleClear = useCallback((postId: string) => {
+    const existing = clearTimersRef.current.get(postId);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      clearTimersRef.current.delete(postId);
+      setLiveStates((prev) => {
+        if (!(postId in prev)) return prev;
+        const next = { ...prev };
+        delete next[postId];
+        return next;
+      });
+    }, LIVE_HIGHLIGHT_MS);
+    clearTimersRef.current.set(postId, timer);
+  }, []);
+
+  const handlePostsState = useCallback(
+    (nextState: State) => {
+      if (nextState.status === "success") {
+        const { created, updated, nextSnapshot } = detectLiveChanges(
+          knownPostsRef.current,
+          nextState.posts,
+        );
+        knownPostsRef.current = nextSnapshot;
+
+        if (created.length > 0 || updated.length > 0) {
+          setLiveStates((prev) => {
+            const next = { ...prev };
+            for (const id of created) next[id] = "new";
+            for (const id of updated) next[id] = "updated";
+            return next;
+          });
+          for (const id of created) scheduleClear(id);
+          for (const id of updated) scheduleClear(id);
+        }
+      }
+      setState(nextState);
+    },
+    [scheduleClear],
+  );
+
   useEffect(() => {
-    const client = new PostEvents(setState);
+    const timers = clearTimersRef.current;
+    const client = new PostEvents(handlePostsState, setConnectionStatus);
     events.current = client;
     client.start();
     return () => {
       events.current = null;
       client.stop();
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
     };
-  }, []);
+  }, [handlePostsState]);
+
   const filtered = useMemo(
     () => (state.status === "success" ? filterPosts(state.posts, query, status, tag) : []),
     [state, query, status, tag],
@@ -84,6 +239,7 @@ export function PostList() {
       <div className="gallery-heading">
         <h1>作品一覧</h1>
         {state.status === "success" && <span aria-live="polite">{filtered.length}件</span>}
+        <LiveUpdateStatus status={connectionStatus} />
         <button
           type="button"
           className="register-button"
@@ -160,7 +316,7 @@ export function PostList() {
         )}
         {state.status === "success" &&
           (filtered.length ? (
-            <PostGrid posts={filtered} />
+            <PostGrid posts={filtered} liveStates={liveStates} />
           ) : (
             <div className="empty">
               {state.posts.length ? "条件に合う作品がありません。" : "作品はまだありません。"}

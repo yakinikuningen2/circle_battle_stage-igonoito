@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { PostResponse } from "@logeek/shared";
-import { filterPosts, getPostTags, PostGrid } from "./post-list";
+import { detectLiveChanges, filterPosts, getPostTags, PostGrid } from "./post-list";
 import { TagFilter } from "./tag-filter";
 
 function makePosts(count: number): PostResponse[] {
@@ -60,5 +60,28 @@ describe("tag selection", () => {
     );
     expect(html).toContain('for="gallery-tag"');
     expect(html).toContain('<option value="React" selected="">React</option>');
+  });
+});
+
+describe("detectLiveChanges", () => {
+  it("does not highlight existing posts on initial load", () => {
+    const initialPosts = makePosts(2);
+    const result = detectLiveChanges(null, initialPosts);
+    expect(result.created).toEqual([]);
+    expect(result.updated).toEqual([]);
+    expect(result.nextSnapshot.size).toBe(2);
+  });
+
+  it("distinguishes newly created and updated posts after initial load", () => {
+    const initialPosts = makePosts(2);
+    const first = detectLiveChanges(null, initialPosts);
+    const nextPosts: PostResponse[] = [
+      { ...initialPosts[0]! },
+      { ...initialPosts[1]!, title: "更新後の作品", updatedAt: "2026-01-02T00:00:00Z" },
+      { ...makePosts(1)[0]!, id: "post-new", title: "新着作品" },
+    ];
+    const second = detectLiveChanges(first.nextSnapshot, nextPosts);
+    expect(second.created).toEqual(["post-new"]);
+    expect(second.updated).toEqual(["post-1"]);
   });
 });

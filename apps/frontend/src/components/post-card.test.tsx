@@ -98,4 +98,17 @@ describe("PostCard", () => {
     expect(html).toContain("&lt;script&gt;");
     expect(html).toContain("&lt;img src=x&gt;");
   });
+
+  it("renders live state badges and classes for new and updated posts", () => {
+    const newHtml = renderToStaticMarkup(<PostCard post={post} liveState="new" />);
+    const updatedHtml = renderToStaticMarkup(<PostCard post={post} liveState="updated" />);
+
+    expect(newHtml).toContain("work-card-new");
+    expect(newHtml).toContain('data-live-state="new"');
+    expect(newHtml).toContain("新着");
+
+    expect(updatedHtml).toContain("work-card-updated");
+    expect(updatedHtml).toContain('data-live-state="updated"');
+    expect(updatedHtml).toContain("更新");
+  });
 });

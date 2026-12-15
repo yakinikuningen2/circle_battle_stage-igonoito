@@ -1076,3 +1076,130 @@ aside h2 {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Live update connection status & visual motion (#33) */
+.live-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #35353d;
+  background: #17171b;
+  color: #c8c8d2;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.live-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.live-status-connected {
+  border-color: #295647;
+  background: #13251f;
+  color: #96e3bf;
+}
+
+.live-status-connected .live-status-dot {
+  animation: live-dot-pulse 2.2s ease-in-out infinite;
+}
+
+.live-status-connecting {
+  border-color: #3f4656;
+  background: #191c24;
+  color: #b8c2d6;
+}
+
+.live-status-reconnecting {
+  border-color: #6b5326;
+  background: #282012;
+  color: #ffd384;
+}
+
+.live-status-disconnected {
+  border-color: #623236;
+  background: #261618;
+  color: #f3a6ad;
+}
+
+.live-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.live-badge-new {
+  background: #1b4b3d;
+  color: #a9f0cf;
+  border: 1px solid #2e7762;
+}
+
+.live-badge-updated {
+  background: #233c63;
+  color: #b7d3ff;
+  border: 1px solid #3b63a1;
+}
+
+.work-card-new {
+  border-color: #46967c;
+  box-shadow: 0 0 0 1px rgb(70 150 124 / 35%), 0 6px 20px rgb(34 112 88 / 22%);
+  animation: live-card-enter 0.45s cubic-bezier(0.22, 0.75, 0.25, 1) both;
+}
+
+.work-card-updated {
+  border-color: #5584cf;
+  box-shadow: 0 0 0 1px rgb(85 132 207 / 35%), 0 6px 20px rgb(55 96 164 / 22%);
+  animation: live-card-highlight 2.4s ease-out both;
+}
+
+@keyframes live-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+@keyframes live-card-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes live-card-highlight {
+  0% {
+    background-color: #202a3d;
+    border-color: #7aa7f0;
+  }
+  100% {
+    background-color: var(--card);
+    border-color: #5584cf;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-status-connected .live-status-dot,
+  .work-card-new,
+  .work-card-updated {
+    animation: none;
+  }
+}

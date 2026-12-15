@@ -10,6 +10,7 @@ import { fetchPosts } from "@/lib/api-client";
 
 type State =
   { status: "loading" } | { status: "error" } | { status: "success"; posts: PostResponse[] };
+export type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "disconnected";
 const TOMBSTONE_TTL = 5 * 60_000;
 const MAX_TOMBSTONES = 1000;
 const SYNC_INTERVAL = 180_000;
@@ -34,7 +35,10 @@ export class PostEvents {
   private deleted = new Map<string, number>();
   private lastSync = 0;
 
-  constructor(private readonly publish: (state: State) => void) {}
+  constructor(
+    private readonly publish: (state: State) => void,
+    private readonly onConnectionChange?: (status: ConnectionStatus) => void,
+  ) {}
 
   start() {
     this.stopped = false;
@@ -45,6 +49,7 @@ export class PostEvents {
 
   stop() {
     this.stopped = true;
+    this.onConnectionChange?.("disconnected");
     document.removeEventListener("visibilitychange", this.onVisibility);
     this.controller?.abort();
     clearTimeout(this.reconnect);
@@ -162,14 +167,19 @@ export class PostEvents {
       else if (wasSyncing) this.scheduleSync(SYNC_INTERVAL);
     }
     const delay = Math.min(30_000, 1000 * 2 ** Math.min(this.failures++, 5));
+    this.onConnectionChange?.("reconnecting");
     this.reconnect = setTimeout(() => this.connect(), delay);
   }
 
   private connect() {
     if (this.stopped) return;
+    this.onConnectionChange?.(this.failures > 0 ? "reconnecting" : "connecting");
     try {
       const url = new URL(POST_EVENTS_WS_PATH, process.env.NEXT_PUBLIC_API_URL);
-      if (url.protocol !== "https:" && url.protocol !== "http:") return;
+      if (url.protocol !== "https:" && url.protocol !== "http:") {
+        this.onConnectionChange?.("disconnected");
+        return;
+      }
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
       const socket = new WebSocket(url);
       this.socket = socket;
@@ -197,6 +207,7 @@ export class PostEvents {
         if (event.type === "connected") {
           if (acknowledged) return;
           acknowledged = true;
+          this.onConnectionChange?.("connected");
           clearTimeout(this.handshake);
           clearTimeout(this.stable);
           this.stable = setTimeout(() => {
@@ -241,6 +252,7 @@ export class PostEvents {
       socket.onclose = () => this.disconnect(socket, acknowledged);
     } catch {
       const delay = Math.min(30_000, 1000 * 2 ** Math.min(this.failures++, 5));
+      this.onConnectionChange?.("reconnecting");
       this.reconnect = setTimeout(() => this.connect(), delay);
     }
   }

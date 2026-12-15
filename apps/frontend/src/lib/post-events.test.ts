@@ -408,4 +408,23 @@ describe("PostEvents", () => {
     expect(fetchPosts).toHaveBeenCalledTimes(2);
     client.stop();
   });
+
+  it("reports connecting, connected, reconnecting, and disconnected states", async () => {
+    vi.mocked(fetchPosts).mockResolvedValue([]);
+    const onConnectionChange = vi.fn();
+    const client = new PostEvents(vi.fn(), onConnectionChange);
+    client.start();
+    expect(onConnectionChange).toHaveBeenNthCalledWith(1, "connecting");
+
+    const socket = FakeSocket.instances[0]!;
+    socket.message({ ...envelope, type: "connected" });
+    await flush();
+    expect(onConnectionChange).toHaveBeenNthCalledWith(2, "connected");
+
+    socket.close();
+    expect(onConnectionChange).toHaveBeenNthCalledWith(3, "reconnecting");
+
+    client.stop();
+    expect(onConnectionChange).toHaveBeenLastCalledWith("disconnected");
+  });
 });
