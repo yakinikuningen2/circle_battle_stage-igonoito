@@ -3182,4 +3182,140 @@ describe("post-write-service とメタデータ抽出連携", () => {
     );
     expect(updated.tags).toEqual(["Manual", "Flask", "JavaScript", "p5.js", "Vercel", "HTML"]);
   });
+
+  it("Pythonが6位以下かつルートindex.htmlが存在してもtemplatesを解析し、Jinjaコメント除外と#付きファイル名に対応する", async () => {
+    const reqB64 = Buffer.from("Flask>=3.0,<4.0\n", "utf-8").toString("base64");
+    const rootIndexB64 = Buffer.from(
+      `<!doctype html><html><head><title>Top</title></head><body></body></html>`,
+      "utf-8",
+    ).toString("base64");
+    const jinjaCommentOnlyHtmlB64 = Buffer.from(
+      `<!doctype html>
+      <html>
+        <body>
+          {# <script src="{{ url_for('static', filename='lib/p5.min.js') }}"></script> #}
+        </body>
+      </html>`,
+      "utf-8",
+    ).toString("base64");
+    const hashFilenameHtmlB64 = Buffer.from(
+      `<!doctype html>
+      <html>
+        <body>
+          <script src="{{ url_for('static', filename='lib/p5.min.js') }}"></script>
+        </body>
+      </html>`,
+      "utf-8",
+    ).toString("base64");
+
+    const sixLangFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://api.github.com/users/polyglot-dev/repos")) {
+        return new Response(
+          JSON.stringify([
+            {
+              name: "polyglot-sketch",
+              owner: { login: "polyglot-dev" },
+              homepage: "https://polyglot-sketch.vercel.app",
+              language: "TypeScript",
+              topics: [],
+              fork: false,
+              archived: false,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/polyglot-dev/polyglot-sketch/languages") {
+        return new Response(
+          JSON.stringify({
+            TypeScript: 20000,
+            JavaScript: 15000,
+            CSS: 10000,
+            HTML: 5000,
+            Shell: 2000,
+            Python: 500,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.github.com/repos/polyglot-dev/polyglot-sketch/contents/index.html") {
+        return new Response(JSON.stringify({ encoding: "base64", content: rootIndexB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (
+        url ===
+        "https://api.github.com/repos/polyglot-dev/polyglot-sketch/contents/requirements.txt"
+      ) {
+        return new Response(JSON.stringify({ encoding: "base64", content: reqB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/polyglot-dev/polyglot-sketch/contents/templates") {
+        return new Response(
+          JSON.stringify([
+            { type: "file", name: "commented.html", path: "templates/commented.html" },
+            { type: "file", name: "sketch#1.html", path: "templates/sketch#1.html" },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (
+        url ===
+        "https://api.github.com/repos/polyglot-dev/polyglot-sketch/contents/templates/commented.html"
+      ) {
+        return new Response(
+          JSON.stringify({ encoding: "base64", content: jinjaCommentOnlyHtmlB64 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (
+        url ===
+        "https://api.github.com/repos/polyglot-dev/polyglot-sketch/contents/templates/sketch%231.html"
+      ) {
+        return new Response(JSON.stringify({ encoding: "base64", content: hashFilenameHtmlB64 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const extracted = await extractMetadataFromUrl("https://polyglot-sketch.vercel.app/", {
+      authorGithubUsername: "polyglot-dev",
+      fetchFn: sixLangFetch,
+    });
+    expect(extracted.tags).toEqual(["TypeScript", "Flask", "p5.js", "Vercel", "JavaScript"]);
+
+    // Jinja コメントのみのテンプレートでは p5.js を誤検出しない
+    const commentOnlyFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "https://api.github.com/repos/polyglot-dev/polyglot-sketch/contents/templates") {
+        return new Response(
+          JSON.stringify([
+            { type: "file", name: "commented.html", path: "templates/commented.html" },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return sixLangFetch(input);
+    });
+    const commentOnlyExtracted = await extractMetadataFromUrl(
+      "https://polyglot-sketch.vercel.app/",
+      {
+        authorGithubUsername: "polyglot-dev",
+        fetchFn: commentOnlyFetch,
+      },
+    );
+    expect(commentOnlyExtracted.tags).toEqual([
+      "TypeScript",
+      "Flask",
+      "Vercel",
+      "JavaScript",
+      "CSS",
+    ]);
+  });
 });
