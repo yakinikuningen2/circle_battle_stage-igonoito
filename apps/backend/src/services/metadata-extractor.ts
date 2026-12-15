@@ -150,7 +150,7 @@ export const parseGitHubPagesUrl = (rawUrl: string): ParsedGitHubRepo | null => 
   return { owner, repo: `${owner}.github.io` };
 };
 
-const parseGitHubLanguagesPayload = (rawJson: unknown, maxTags: number): string[] => {
+const parseGitHubLanguagesPayload = (rawJson: unknown, maxTags?: number): string[] => {
   if (typeof rawJson !== "object" || rawJson === null || Array.isArray(rawJson)) {
     return [];
   }
@@ -183,7 +183,7 @@ const parseGitHubLanguagesPayload = (rawJson: unknown, maxTags: number): string[
     }
     seenLower.add(key);
     result.push(tag);
-    if (result.length >= maxTags) {
+    if (maxTags !== undefined && result.length >= maxTags) {
       break;
     }
   }
@@ -411,7 +411,16 @@ interface TechRule {
 const hasAnySubstring = (values: readonly string[], needles: readonly string[]): boolean =>
   values.some((value) => needles.some((needle) => value.includes(needle)));
 
-const stripScriptSrcQueryAndHash = (src: string): string => src.split(/[?#]/, 1)[0] ?? src;
+const normalizeHtmlScriptSrcPath = (src: string): string => {
+  const trimmed = src.trim();
+  if (trimmed.startsWith("{{") || trimmed.startsWith("{%")) {
+    const templateAssetMatch = /['"]([^'"]+\.(?:js|mjs)(?:[?#][^'"]*)?)['"]/i.exec(trimmed);
+    if (templateAssetMatch?.[1]) {
+      return templateAssetMatch[1].split(/[?#]/, 1)[0] ?? templateAssetMatch[1];
+    }
+  }
+  return trimmed.split(/[?#]/, 1)[0] ?? trimmed;
+};
 
 const TECH_DETECTION_RULES_P5_PATH_REGEX =
   /(?:^|\/)p5(?:\.sound)?(?:\.min)?\.js$|\/p5(?:\.js)?@|\/p5\.js\//i;
@@ -493,14 +502,14 @@ const TECH_DETECTION_RULES: readonly TechRule[] = [
     matches: (ctx) =>
       ctx.hostname === "editor.p5js.org" ||
       ctx.scriptSrcsLower.some((src) =>
-        TECH_DETECTION_RULES_P5_PATH_REGEX.test(stripScriptSrcQueryAndHash(src)),
+        TECH_DETECTION_RULES_P5_PATH_REGEX.test(normalizeHtmlScriptSrcPath(src)),
       ),
   },
   {
     tags: ["Three.js"],
     matches: (ctx) =>
       ctx.scriptSrcsLower.some((src) =>
-        TECH_DETECTION_RULES_THREE_PATH_REGEX.test(stripScriptSrcQueryAndHash(src)),
+        TECH_DETECTION_RULES_THREE_PATH_REGEX.test(normalizeHtmlScriptSrcPath(src)),
       ),
   },
   {
@@ -701,7 +710,7 @@ const isPublicGitHubRepoMetadata = (rawJson: unknown): boolean => {
 const fetchGitHubRepositoryLanguages = async (
   parsedRepo: ParsedGitHubRepo,
   options: ExtractionRuntimeOptions,
-  maxTags: number,
+  maxTags?: number,
   skipVisibilityCheck: boolean = false,
 ): Promise<string[]> => {
   const repoBasePath = `/repos/${encodeURIComponent(parsedRepo.owner)}/${encodeURIComponent(parsedRepo.repo)}`;
@@ -1562,6 +1571,9 @@ interface ManifestFileReadResult {
   failed: boolean;
 }
 
+const encodeGitHubContentPath = (filePath: string): string =>
+  filePath.split("/").map(encodeURIComponent).join("/");
+
 const fetchRepositoryManifestFileText = async (
   repo: ParsedGitHubRepo,
   filePath: string,
@@ -1569,7 +1581,7 @@ const fetchRepositoryManifestFileText = async (
 ): Promise<ManifestFileReadResult> => {
   try {
     const rawJson = await fetchGitHubApiJson(
-      `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/contents/${filePath}`,
+      `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/contents/${encodeGitHubContentPath(filePath)}`,
       options,
       GITHUB_REPO_CONTENT_MAX_BYTES,
     );
@@ -1589,6 +1601,116 @@ const fetchRepositoryManifestFileText = async (
   }
 };
 
+const FRONTEND_TEMPLATE_LANGUAGES = new Set(["html", "javascript", "typescript", "css"]);
+const MAX_TEMPLATE_HTML_FILES = 4;
+
+const stripJinjaComments = (html: string): string => html.replace(/\{#[\s\S]*?#\}/g, "");
+
+const extractTechTagsFromRepoHtmlText = async (htmlText: string): Promise<string[]> => {
+  const uncommentedHtml = stripHtmlComments(stripJinjaComments(htmlText));
+  const collected = await collectHtmlMetadata(uncommentedHtml);
+  return detectTechTagsFromWebSignals(
+    "https://repo.invalid/",
+    {},
+    uncommentedHtml,
+    collected,
+    MAX_AUTO_EXTRACTED_TAGS,
+  );
+};
+
+const fetchPythonManifestTechTags = async (
+  repo: ParsedGitHubRepo,
+  options: ExtractionRuntimeOptions,
+): Promise<{ tags: string[]; failed: boolean }> => {
+  const pyproject = await fetchRepositoryManifestFileText(repo, "pyproject.toml", options);
+  if (pyproject.failed) {
+    return { tags: [], failed: true };
+  }
+  let pyprojectTags: string[] = [];
+  if (pyproject.text !== null) {
+    const parsedPyproject = extractPythonDependenciesFromPyproject(pyproject.text);
+    if (parsedPyproject.hasRuntimeDependencies) {
+      return {
+        tags: parsedPyproject.tags,
+        failed: false,
+      };
+    }
+    pyprojectTags = parsedPyproject.tags;
+  }
+  const requirements = await fetchRepositoryManifestFileText(repo, "requirements.txt", options);
+  if (requirements.failed) {
+    return { tags: pyprojectTags, failed: true };
+  }
+  const requirementTags =
+    requirements.text !== null ? extractPythonTagsFromRequirementsText(requirements.text) : [];
+  return {
+    tags: mergePostTags(requirementTags, pyprojectTags, MAX_AUTO_EXTRACTED_TAGS),
+    failed: false,
+  };
+};
+
+const fetchTemplatesHtmlTechTags = async (
+  repo: ParsedGitHubRepo,
+  options: ExtractionRuntimeOptions,
+): Promise<{ tags: string[]; failed: boolean }> => {
+  let rawListing: unknown;
+  try {
+    rawListing = await fetchGitHubApiJson(
+      `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/contents/templates`,
+      options,
+      GITHUB_REPO_CONTENT_MAX_BYTES,
+    );
+  } catch (error: unknown) {
+    if (error instanceof SsrfGuardError && error.statusCode === 404) {
+      return { tags: [], failed: false };
+    }
+    return { tags: [], failed: true };
+  }
+
+  if (!Array.isArray(rawListing)) {
+    return { tags: [], failed: false };
+  }
+
+  const htmlEntries = rawListing
+    .filter(
+      (entry): entry is { type: string; name: string; path: string } =>
+        typeof entry === "object" &&
+        entry !== null &&
+        !Array.isArray(entry) &&
+        (entry as { type?: unknown }).type === "file" &&
+        typeof (entry as { name?: unknown }).name === "string" &&
+        typeof (entry as { path?: unknown }).path === "string" &&
+        /\.html?$/i.test((entry as { name: string }).name),
+    )
+    .sort((a, b) => {
+      const aIsIndex = /^index\.html?$/i.test(a.name) ? 0 : 1;
+      const bIsIndex = /^index\.html?$/i.test(b.name) ? 0 : 1;
+      if (aIsIndex !== bIsIndex) {
+        return aIsIndex - bIsIndex;
+      }
+      return a.name.localeCompare(b.name);
+    })
+    .slice(0, MAX_TEMPLATE_HTML_FILES);
+
+  if (htmlEntries.length === 0) {
+    return { tags: [], failed: false };
+  }
+
+  const fileResults = await Promise.all(
+    htmlEntries.map((entry) => fetchRepositoryManifestFileText(repo, entry.path, options)),
+  );
+  const extractedTagLists = await Promise.all(
+    fileResults
+      .filter((result): result is { text: string; failed: boolean } => result.text !== null)
+      .map((result) => extractTechTagsFromRepoHtmlText(result.text)),
+  );
+
+  return {
+    tags: mergePostTags(extractedTagLists.flat(), [], MAX_AUTO_EXTRACTED_TAGS),
+    failed: fileResults.some((result) => result.failed),
+  };
+};
+
 const fetchRepositoryManifestTechTags = async (
   repo: ParsedGitHubRepo,
   primaryLanguage: string | null,
@@ -1597,31 +1719,7 @@ const fetchRepositoryManifestTechTags = async (
   const langLower = primaryLanguage?.toLowerCase() ?? "";
 
   if (langLower === "python") {
-    const pyproject = await fetchRepositoryManifestFileText(repo, "pyproject.toml", options);
-    if (pyproject.failed) {
-      return { tags: [], failed: true };
-    }
-    let pyprojectTags: string[] = [];
-    if (pyproject.text !== null) {
-      const parsedPyproject = extractPythonDependenciesFromPyproject(pyproject.text);
-      if (parsedPyproject.hasRuntimeDependencies) {
-        return {
-          tags: parsedPyproject.tags,
-          failed: false,
-        };
-      }
-      pyprojectTags = parsedPyproject.tags;
-    }
-    const requirements = await fetchRepositoryManifestFileText(repo, "requirements.txt", options);
-    if (requirements.failed) {
-      return { tags: [], failed: true };
-    }
-    const requirementTags =
-      requirements.text !== null ? extractPythonTagsFromRequirementsText(requirements.text) : [];
-    return {
-      tags: mergePostTags(requirementTags, pyprojectTags, MAX_AUTO_EXTRACTED_TAGS),
-      failed: false,
-    };
+    return fetchPythonManifestTechTags(repo, options);
   }
 
   if (langLower === "rust") {
@@ -1677,15 +1775,7 @@ const fetchRepositoryManifestTechTags = async (
     return pkgResult;
   }
 
-  const uncommentedHtml = stripHtmlComments(indexHtml.text);
-  const collected = await collectHtmlMetadata(uncommentedHtml);
-  const htmlTags = detectTechTagsFromWebSignals(
-    "https://repo.invalid/",
-    {},
-    uncommentedHtml,
-    collected,
-    MAX_AUTO_EXTRACTED_TAGS,
-  );
+  const htmlTags = await extractTechTagsFromRepoHtmlText(indexHtml.text);
   return {
     tags: mergePostTags(pkgResult.tags, htmlTags, MAX_AUTO_EXTRACTED_TAGS),
     failed: false,
@@ -1721,7 +1811,7 @@ const fetchAuthorRepositoryTechTags = async (
 
   const repoRef: ParsedGitHubRepo = { owner: matchedRepo.owner, repo: matchedRepo.name };
   const [languagesResult, manifestResult] = await Promise.all([
-    fetchGitHubRepositoryLanguages(repoRef, options, maxTags, true)
+    fetchGitHubRepositoryLanguages(repoRef, options, undefined, true)
       .then((tags) => ({ tags, failed: false }))
       .catch(() => ({
         tags: matchedRepo.language ? mergePostTags([matchedRepo.language], [], maxTags) : [],
@@ -1734,6 +1824,31 @@ const fetchAuthorRepositoryTechTags = async (
   if (languages.length === 0 && matchedRepo.language) {
     languages = mergePostTags([matchedRepo.language], [], maxTags);
   }
+
+  const primaryLangLower = matchedRepo.language?.toLowerCase() ?? "";
+  const hasPythonLanguage = languages.some((lang) => lang.toLowerCase() === "python");
+  const hasFrontendTemplateLanguage = languages.some((lang) =>
+    FRONTEND_TEMPLATE_LANGUAGES.has(lang.toLowerCase()),
+  );
+  // 言語一覧が6件以上でもPythonを判定し、ルート index.html の有無に関わらず Python 混在時は templates/*.html も確認する
+  const [extraPythonResult, extraTemplatesResult] = await Promise.all([
+    primaryLangLower !== "python" && hasPythonLanguage
+      ? fetchPythonManifestTechTags(repoRef, options)
+      : Promise.resolve(null),
+    hasPythonLanguage && hasFrontendTemplateLanguage
+      ? fetchTemplatesHtmlTechTags(repoRef, options)
+      : Promise.resolve(null),
+  ]);
+
+  const combinedManifestTags = mergePostTags(
+    [
+      ...manifestResult.tags,
+      ...(extraPythonResult?.tags ?? []),
+      ...(extraTemplatesResult?.tags ?? []),
+    ],
+    [],
+    MAX_AUTO_EXTRACTED_TAGS,
+  );
   const topicTags = normalizeGitHubTopicsToTechTags(matchedRepo.topics);
 
   const urlPrimaryTechTags = webHostingTags.filter((tag) => tag === "p5.js");
@@ -1744,7 +1859,7 @@ const fetchAuthorRepositoryTechTags = async (
     [
       ...urlPrimaryTechTags,
       ...languages.slice(0, 1),
-      ...manifestResult.tags,
+      ...combinedManifestTags,
       ...topicTags,
       ...remainingWebHostingTags,
       ...languages.slice(1),
@@ -1755,7 +1870,11 @@ const fetchAuthorRepositoryTechTags = async (
   return {
     matched: true,
     tags: prioritized,
-    partialFailure: languagesResult.failed || manifestResult.failed,
+    partialFailure:
+      languagesResult.failed ||
+      manifestResult.failed ||
+      Boolean(extraPythonResult?.failed) ||
+      Boolean(extraTemplatesResult?.failed),
   };
 };
 
