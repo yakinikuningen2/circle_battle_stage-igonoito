@@ -18,6 +18,16 @@ const STABLE_CONNECTION = 60_000;
 const PING_INTERVAL = 30_000;
 const PONG_TIMEOUT = 10_000;
 
+function areAuthorsEqual(left: PostResponse["author"], right: PostResponse["author"]): boolean {
+  if (!left && !right) return true;
+  if (!left || !right) return false;
+  return (
+    left.displayName === right.displayName &&
+    left.githubUrl === right.githubUrl &&
+    left.xUrl === right.xUrl
+  );
+}
+
 export class PostEvents {
   private socket?: WebSocket;
   private controller?: AbortController;
@@ -34,6 +44,7 @@ export class PostEvents {
   private pending: PostDiffEvent[] | null = null;
   private deleted = new Map<string, number>();
   private lastSync = 0;
+  private needsResync = false;
 
   constructor(
     private readonly publish: (state: State) => void,
@@ -50,6 +61,7 @@ export class PostEvents {
 
   stop() {
     this.stopped = true;
+    this.needsResync = false;
     document.removeEventListener("visibilitychange", this.onVisibility);
     this.controller?.abort();
     clearTimeout(this.reconnect);
@@ -96,13 +108,17 @@ export class PostEvents {
     if (event.type === "post.created" && event.completedChallengeId)
       this.refreshChallenges?.({ id: event.completedChallengeId, post: event.post });
     const previous = posts.find((post) => post.id === event.post.id);
-    if (
-      previous &&
-      (Date.parse(previous.updatedAt) > Date.parse(event.post.updatedAt) ||
-        (event.type === "post.created" &&
-          Date.parse(previous.updatedAt) === Date.parse(event.post.updatedAt)))
-    )
+    if (previous && Date.parse(previous.updatedAt) >= Date.parse(event.post.updatedAt)) {
+      if (
+        event.type === "post.updated" &&
+        Date.parse(previous.updatedAt) === Date.parse(event.post.updatedAt) &&
+        !areAuthorsEqual(previous.author, event.post.author)
+      ) {
+        // updatedAt が同一でも作者プロフィールが変化している場合は、古い通知で上書きせず API から再取得する
+        this.needsResync = true;
+      }
       return posts;
+    }
     return [...posts.filter((post) => post.id !== event.post.id), event.post];
   }
 
@@ -150,10 +166,15 @@ export class PostEvents {
       this.loaded = true;
       this.lastSync = Date.now();
       this.emit();
+      if (this.needsResync) {
+        this.needsResync = false;
+        void this.sync();
+      }
     } catch {
       if (controller !== this.controller || this.stopped) return;
       this.pending = null;
       for (const event of events) this.posts = this.apply(this.posts, event);
+      this.needsResync = false;
       if (this.loaded) this.emit();
       else this.publish({ status: "error" });
     } finally {
@@ -255,6 +276,10 @@ export class PostEvents {
         } else {
           this.posts = this.apply(this.posts, event);
           if (this.loaded) this.emit();
+          if (this.needsResync) {
+            this.needsResync = false;
+            void this.sync();
+          }
         }
       };
       socket.onerror = () => {

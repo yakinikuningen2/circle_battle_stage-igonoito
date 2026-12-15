@@ -2004,4 +2004,88 @@ describe("メタデータ抽出の接続分離・冪等性スキップ・403/404
       expect(createdEvent.post.author).toEqual(expectedAuthor);
     }
   });
+
+  it("メタデータ抽出が例外で失敗した場合でも、解析中に /profile を初登録していれば最新の author が反映・配信される", async () => {
+    const fake = createFakeDb();
+    let currentAuthor: {
+      displayName: string;
+      githubUsername: string | null;
+      xUsername: string | null;
+    } | null = null;
+
+    const dbWithDirectSelect = {
+      transaction: fake.db.transaction,
+      select: () => ({
+        from: () => ({
+          where: async () => (currentAuthor ? [currentAuthor] : []),
+        }),
+      }),
+    } as unknown as Database;
+
+    let rejectExtract!: (reason?: unknown) => void;
+    const extractMetadata = vi.fn().mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectExtract = reject;
+        }),
+    );
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const emittedEvents: PostDiffEvent[] = [];
+    try {
+      const testApp = createTestApp({
+        internalApiSecret: TEST_SECRET,
+        resolveDbRunner: () => async (operation) => operation(dbWithDirectSelect),
+        extractMetadata,
+        notifyPostEvent: (event) => {
+          emittedEvents.push(event);
+        },
+      });
+
+      const responsePromise = testApp.request("/api/posts", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Internal-Secret": TEST_SECRET,
+        },
+        body: JSON.stringify({
+          title: "抽出失敗時初登録作品",
+          url: "https://example.com/extract-error-profile-race",
+          comment: "",
+          status: "published",
+          tags: [],
+          authorDiscordId: OWNER_ID,
+        }),
+      });
+
+      await vi.waitFor(() => {
+        expect(typeof rejectExtract).toBe("function");
+      });
+
+      currentAuthor = {
+        displayName: "Kento",
+        githubUsername: "kento-dev",
+        xUsername: "kento_x",
+      };
+      rejectExtract(new Error("GitHub API timeout"));
+
+      const res = await responsePromise;
+      expect(res.status).toBe(201);
+      const body = postResponseSchema.parse(await res.json());
+      const expectedAuthor = {
+        displayName: "Kento",
+        githubUrl: "https://github.com/kento-dev",
+        xUrl: "https://x.com/kento_x",
+      };
+      expect(body.author).toEqual(expectedAuthor);
+      expect(emittedEvents).toHaveLength(1);
+      const createdEvent = emittedEvents[0];
+      expect(createdEvent?.type).toBe("post.created");
+      if (createdEvent?.type === "post.created") {
+        expect(createdEvent.post.author).toEqual(expectedAuthor);
+      }
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });

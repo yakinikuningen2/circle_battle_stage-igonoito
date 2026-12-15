@@ -153,6 +153,7 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
         authorGithubUsername,
         publicAuthor,
         authorLookupFailed,
+        canRefreshAuthor,
       } = await runWithDb((db) => commitPostCreationPhase1(input, db, { idempotencyKey }));
       if (committed.replayed) {
         result = committed;
@@ -177,6 +178,7 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
           authorGithubUsername,
           publicAuthor,
           authorLookupFailed,
+          canRefreshAuthor,
           githubToken,
         });
         // Idempotency-Key 指定時は #47 の応答同一性を保つため確定済みレスポンスをそのまま返す
@@ -225,6 +227,7 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
         authorGithubUsername,
         publicAuthor,
         authorLookupFailed,
+        canRefreshAuthor,
       } = await runWithDb((db) => commitPostUpdatePhase1(id, input, db));
       updated =
         input.url !== undefined
@@ -237,6 +240,7 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
               authorGithubUsername,
               publicAuthor,
               authorLookupFailed,
+              canRefreshAuthor,
               githubToken,
             })
           : committed;

@@ -60,6 +60,7 @@ export interface CommittedPostCreationPhase1 {
   authorGithubUsername: string | null;
   publicAuthor?: PublicPostAuthor;
   authorLookupFailed?: boolean;
+  canRefreshAuthor?: boolean;
 }
 
 export interface CommittedPostUpdatePhase1 {
@@ -69,6 +70,7 @@ export interface CommittedPostUpdatePhase1 {
   authorGithubUsername: string | null;
   publicAuthor?: PublicPostAuthor;
   authorLookupFailed?: boolean;
+  canRefreshAuthor?: boolean;
 }
 
 export interface ApplyExtractedMetadataOptions {
@@ -88,6 +90,7 @@ export interface EnrichPostMetadataOptions {
   authorGithubUsername?: string | null;
   publicAuthor?: PublicPostAuthor;
   authorLookupFailed?: boolean;
+  canRefreshAuthor?: boolean;
   githubToken?: string;
 }
 
@@ -354,6 +357,7 @@ export const commitPostCreationPhase1 = async (
         : null,
       publicAuthor: authorMeta.publicAuthor,
       authorLookupFailed: authorMeta.failed,
+      canRefreshAuthor: canQueryOutsideTx,
     };
   }
 
@@ -470,6 +474,7 @@ export const commitPostCreationPhase1 = async (
         : null,
       publicAuthor: authorMeta.publicAuthor,
       authorLookupFailed: authorMeta.failed,
+      canRefreshAuthor: true,
     };
   }
   return phase1Result;
@@ -606,6 +611,7 @@ export const commitPostUpdatePhase1 = async (
           : null,
       publicAuthor: authorMeta.publicAuthor,
       authorLookupFailed: authorMeta.failed,
+      canRefreshAuthor: canQueryOutsideTx,
     };
   });
 
@@ -624,6 +630,7 @@ export const commitPostUpdatePhase1 = async (
           : null,
       publicAuthor: authorMeta.publicAuthor,
       authorLookupFailed: authorMeta.failed,
+      canRefreshAuthor: true,
     };
   }
   return phase1Result;
@@ -804,17 +811,11 @@ export const enrichPostMetadataBestEffort = async (
     return { ...target, author: latestAuthor };
   };
 
-  const finalizeWithoutPhase3Write = async (
-    target: PostResponse,
-    refreshOptions: { skipWhenFallbackMissing?: boolean } = {},
-  ): Promise<PostResponse> => {
+  const finalizeWithoutPhase3Write = async (target: PostResponse): Promise<PostResponse> => {
     if (options.authorLookupFailed) {
       return applyLatestAuthor(target, undefined);
     }
-    if (
-      !options.authorDiscordId ||
-      (refreshOptions.skipWhenFallbackMissing && fallbackAuthor === undefined)
-    ) {
+    if (!options.authorDiscordId || options.canRefreshAuthor === false) {
       return applyLatestAuthor(target, fallbackAuthor);
     }
     try {
@@ -843,7 +844,8 @@ export const enrichPostMetadataBestEffort = async (
     console.warn("Metadata extraction failed after post commit", {
       name: error instanceof Error ? error.name : "UnknownError",
     });
-    return finalizeWithoutPhase3Write(post, { skipWhenFallbackMissing: true });
+    // 外部抽出失敗時も、解析中に /profile で初登録・解除された作者情報を反映する
+    return finalizeWithoutPhase3Write(post);
   }
 
   const mayClearAutoTags =
@@ -885,8 +887,14 @@ export const createPost = async (
   db: Database = getDb(),
   options: { extractMetadata?: ExtractMetadataFn; githubToken?: string } = {},
 ): Promise<PostResponse> => {
-  const { result, tagVersion, authorGithubUsername, publicAuthor, authorLookupFailed } =
-    await commitPostCreationPhase1(input, db);
+  const {
+    result,
+    tagVersion,
+    authorGithubUsername,
+    publicAuthor,
+    authorLookupFailed,
+    canRefreshAuthor,
+  } = await commitPostCreationPhase1(input, db);
   return enrichPostMetadataBestEffort(result.post, (fn) => fn(db), {
     extractMetadata: options.extractMetadata,
     expectedTagVersion: tagVersion,
@@ -894,6 +902,7 @@ export const createPost = async (
     authorGithubUsername,
     publicAuthor,
     authorLookupFailed,
+    canRefreshAuthor,
     githubToken: options.githubToken,
   });
 };
@@ -921,6 +930,7 @@ export const createPostWithIdempotency = async (
     authorGithubUsername,
     publicAuthor,
     authorLookupFailed,
+    canRefreshAuthor,
   } = await commitPostCreationPhase1(input, db, options);
   if (committed.replayed) {
     return committed;
@@ -933,6 +943,7 @@ export const createPostWithIdempotency = async (
     authorGithubUsername,
     publicAuthor,
     authorLookupFailed,
+    canRefreshAuthor,
     githubToken: options.githubToken,
   });
 
@@ -956,6 +967,7 @@ export const updatePost = async (
     authorGithubUsername,
     publicAuthor,
     authorLookupFailed,
+    canRefreshAuthor,
   } = await commitPostUpdatePhase1(id, input, db);
   if (input.url === undefined) {
     return committed;
@@ -970,6 +982,7 @@ export const updatePost = async (
     authorGithubUsername,
     publicAuthor,
     authorLookupFailed,
+    canRefreshAuthor,
     githubToken: options.githubToken,
   });
 };
