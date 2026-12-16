@@ -19,9 +19,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function fixture() {
+function fixture(logOrigin = origin) {
   const env: BackendBindings = {
-    LOG_WEB_ORIGIN: origin,
+    LOG_WEB_ORIGIN: logOrigin,
     LOG_AUTH_SESSION_SECRET: crypto.randomUUID() + crypto.randomUUID(),
     DISCORD_CLIENT_ID: appId,
     DISCORD_CLIENT_SECRET: "mock-app-secret",
@@ -106,13 +106,13 @@ function fixture() {
   ) =>
     request("/api/auth/callback", {
       method: "POST",
-      headers: { Cookie: cookie, Origin: origin, "Content-Type": "application/json" },
+      headers: { Cookie: cookie, Origin: logOrigin, "Content-Type": "application/json" },
       body: JSON.stringify({ ...fields, state }),
     });
   const authorize = async () => {
     const start = await begin();
     const res = await callback(start.state, start.browserCookie);
-    expect(res.headers.get("Location")).toBe(origin + "/");
+    expect(res.headers.get("Location")).toBe(logOrigin + "/");
     const sessionCookie = getCookie(res, "log-auth-session");
     expect(sessionCookie).toBeTruthy();
     return {
@@ -122,7 +122,7 @@ function fixture() {
       cookie: sessionCookie.split(";", 1)[0],
     };
   };
-  const logout = (cookie: string, source = origin) =>
+  const logout = (cookie: string, source = logOrigin) =>
     request("/api/auth/logout", {
       method: "POST",
       headers: { Cookie: cookie, Origin: source, "Content-Type": "application/json" },
@@ -143,6 +143,47 @@ describe("LOG共通のDiscord認証", () => {
     expect(t.api).not.toHaveBeenCalled();
     expect(JSON.stringify(error.mock.calls)).not.toContain("mock-app-secret");
   });
+
+  it.each([
+    { logOrigin: origin, mode: "missing", prefix: "__Host-" },
+    { logOrigin: "http://127.0.0.1:3251", mode: "invalid", prefix: "" },
+  ])(
+    "keeps a recoverable session with $mode auth configuration",
+    async ({ logOrigin, mode, prefix }) => {
+      const t = fixture(logOrigin);
+      const { cookie, browserCookie, state } = await t.authorize();
+      expect(cookie.startsWith(prefix + "log-auth-session=")).toBe(true);
+      t.api.mockClear();
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      if (mode === "missing") delete t.env.DISCORD_ACTIVE_MEMBER_ROLE_ID;
+      else t.env.DISCORD_ACTIVE_MEMBER_ROLE_ID = "invalid-role";
+
+      const result = await t.get("session", "unrelated=1; " + cookie);
+      expect(result.status).toBe(503);
+      expect(result.headers.get("Cache-Control")).toBe("private, no-store");
+      expect(result.headers.get("Referrer-Policy")).toBe("no-referrer");
+      expect(result.headers.getSetCookie()).toHaveLength(0);
+      expect(await result.json()).toMatchObject({ error: { code: "INTERNAL_SERVER_ERROR" } });
+      const guest = await t.get("session", browserCookie);
+      expect(guest.status).toBe(200);
+      expect(await guest.json()).toEqual({ authenticated: false });
+      expect((await t.get("login")).status).toBe(503);
+      expect((await t.callback(state, browserCookie)).status).toBe(503);
+      expect((await t.logout(cookie)).status).toBe(503);
+      expect((await t.request("/api/posts")).status).toBe(200);
+      expect((await t.request("/api/posts/" + postId)).status).toBe(200);
+      expect(t.api).not.toHaveBeenCalled();
+      expect(JSON.stringify(errors.mock.calls)).not.toContain(cookie.split("=", 2)[1]);
+
+      t.env.DISCORD_ACTIVE_MEMBER_ROLE_ID = roleId;
+      expect(await (await t.get("session", cookie)).json()).toEqual({
+        authenticated: true,
+        displayName: "小鳥",
+      });
+      expect((await t.logout(cookie)).status).toBe(200);
+      expect(await (await t.get("session")).json()).toEqual({ authenticated: false });
+    },
+  );
 
   it("uses approved OAuth redirect, state and PKCE; session exposes only the display name", async () => {
     const t = fixture();

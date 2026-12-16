@@ -135,7 +135,13 @@ export function createDiscordAuthRoutes(envReader: RuntimeEnvReader) {
 
   routes.get("/session", async (c) => {
     const config = getConfig(c);
-    if (!config) return c.json({ authenticated: false });
+    if (!config) {
+      // The previous login can still have a Cookie while this Worker is unconfigured.
+      // Only check the two known names; do not read or decrypt either value.
+      if (/(?:^|;)\s*(?:__Host-)?log-auth-session=/.test(c.req.header("Cookie") ?? ""))
+        throw unavailable();
+      return c.json({ authenticated: false });
+    }
     const tokens = await createLogAuthTokens(config);
     const identity = await tokens.readSession(cookies(c, config.LOG_WEB_ORIGIN).get("session"));
     return c.json(
