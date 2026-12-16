@@ -68,7 +68,13 @@ function GachaLoginLink() {
     </a>
   );
 }
-export function LogGacha({ onStarted }: { onStarted: (challenge: PublicChallenge) => void }) {
+export function LogGacha({
+  onStarted,
+  onAuthRejected,
+}: {
+  onStarted: (challenge: PublicChallenge) => void;
+  onAuthRejected: (message: string) => void;
+}) {
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const launcher = useRef<HTMLButtonElement>(null);
@@ -169,9 +175,8 @@ export function LogGacha({ onStarted }: { onStarted: (challenge: PublicChallenge
   function failed(error: unknown, fallback: string) {
     if (error instanceof GachaError) {
       if (error.status === 401 || error.status === 403) {
-        setDraft(undefined);
-        setPhase("idle");
-        setAccount({ authenticated: false });
+        onAuthRejected(error.message);
+        return;
       }
       setMessage(error.message);
     } else setMessage(fallback);
@@ -218,15 +223,15 @@ export function LogGacha({ onStarted }: { onStarted: (challenge: PublicChallenge
 
   return (
     <div className={styles.launch}>
-      <Button
+      <button
         ref={launcher}
         type="button"
         aria-haspopup="dialog"
-        className={styles.trigger}
+        className="header-nav-item"
         onClick={() => void open()}
       >
         お題ガチャ
-      </Button>
+      </button>
       <dialog
         ref={dialog}
         className={styles.dialog}

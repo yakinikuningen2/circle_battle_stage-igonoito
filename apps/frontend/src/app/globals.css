@@ -288,24 +288,39 @@ input[type="search"]::-webkit-search-cancel-button {
   align-items: center;
   gap: 10px;
   flex-shrink: 0;
-  font-family: var(--font-display);
+  font-family: var(--font-sans);
   font-size: 19px;
   font-weight: 700;
-  letter-spacing: -0.025em;
-  color: #e8f1ff;
+  line-height: 1.1;
+  letter-spacing: -0.015em;
+  color: #f8fafc;
   text-decoration: none;
+}
+
+.brand-mark {
+  inline-size: 32px;
+  block-size: 32px;
+  flex: none;
+  background: url("./logeek-mark.svg") center / contain no-repeat;
 }
 
 .header-nav {
   display: flex;
   align-items: center;
-  gap: 18px;
+  flex: 0 0 auto;
+  gap: clamp(8px, 2.5vw, 18px);
+  margin-inline-start: auto;
 }
 
-.header-nav a {
+.header-nav-item {
   display: inline-flex;
   align-items: center;
-  min-height: 36px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  white-space: nowrap;
+  background: transparent;
+  font: inherit;
   font-size: 13px;
   font-weight: 600;
   color: #9fb6d8;
@@ -315,11 +330,20 @@ input[type="search"]::-webkit-search-cancel-button {
     border-color 0.15s;
 }
 
-.header-nav a:hover {
+button.header-nav-item {
+  cursor: pointer;
+}
+
+.header-nav-item:hover {
   color: #e8f1ff;
 }
 
-.header-nav a[aria-current="page"] {
+.header-nav-item:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
+.header-nav-item[aria-current="page"] {
   color: #38bdf8;
   border-color: #38bdf8;
 }
@@ -786,7 +810,8 @@ input[type="search"]::-webkit-search-cancel-button {
   height: 100%;
   max-height: none;
   background: transparent;
-  overflow: hidden;
+  /* Clip the moving drawer without creating a focus-scrollable horizontal viewport. */
+  overflow: clip;
   z-index: 40;
 }
 
@@ -796,6 +821,10 @@ input[type="search"]::-webkit-search-cancel-button {
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .detail-modal {
+    --detail-drawer-slide: 1;
+  }
+
   .detail-modal:not([open]) .detail-panel {
     transform: translateX(100%);
   }
@@ -831,6 +860,18 @@ input[type="search"]::-webkit-search-cancel-button {
   overflow-x: hidden;
   overscroll-behavior: contain;
   box-shadow: -15px 0 60px rgba(3, 6, 18, 0.45);
+}
+
+@media (width <= 32rem), (hover: none), (pointer: coarse) {
+  .detail-modal {
+    --detail-drawer-exit: left;
+  }
+}
+
+@media (width <= 32rem) {
+  .detail-panel {
+    border-left-width: 0;
+  }
 }
 
 @media (min-width: 640px) {
@@ -1150,9 +1191,12 @@ input[type="search"]::-webkit-search-cancel-button {
   overflow-wrap: anywhere;
 }
 
-.header-inner nav {
-  flex-wrap: wrap;
-  row-gap: 8px;
+@media (max-width: 480px) {
+  .header-inner {
+    flex-wrap: wrap;
+    gap: 0 12px;
+    padding-block: 4px;
+  }
 }
 
 .real-detail .description {

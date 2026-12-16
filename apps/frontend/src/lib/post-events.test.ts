@@ -66,6 +66,27 @@ afterEach(() => {
 });
 
 describe("PostEvents", () => {
+  it("immediately merges confirmed drawer saves without replacing newer snapshots or deleted posts", async () => {
+    const publish = vi.fn();
+    vi.mocked(fetchPosts)
+      .mockResolvedValueOnce([base])
+      .mockResolvedValueOnce([base])
+      .mockResolvedValueOnce([]);
+    const stream = new PostEvents(publish);
+    stream.start();
+    await flush();
+    stream.acceptSavedPost(updated);
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [updated] });
+    await stream.sync();
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [updated] });
+    stream.acceptSavedPost(base);
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [updated] });
+    await stream.sync();
+    stream.acceptSavedPost(updated);
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [] });
+    stream.stop();
+  });
+
   it("replays events received during the connected snapshot and ignores stale updates and deleted posts", async () => {
     let finish!: (posts: PostResponse[]) => void;
     vi.mocked(fetchPosts)

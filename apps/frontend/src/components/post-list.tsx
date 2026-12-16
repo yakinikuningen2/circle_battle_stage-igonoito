@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChallengeRail } from "./challenge-rail";
-import { LogGacha } from "./log-gacha";
 import { publicChallengeSchema, type PublicChallenge, type PostResponse } from "@logeek/shared";
 import { PostCard } from "@/components/post-card";
 import { PostDetailModal } from "@/components/post-detail-modal";
@@ -12,7 +11,7 @@ import {
   GALLERY_RESET_EVENT,
   parseGalleryFilterSearch,
 } from "@/lib/gallery-filters";
-import { PostEvents } from "@/lib/post-events";
+import { PostEvents, WEB_CHALLENGE_STARTED_EVENT } from "@/lib/post-events";
 
 type State =
   { status: "loading" } | { status: "error" } | { status: "success"; posts: PostResponse[] };
@@ -184,21 +183,17 @@ function getQuickFilterTags(posts: PostResponse[]): string[] {
     .map((entry) => entry.label);
 }
 
-export function PostGrid({ posts, finishedId }: { posts: PostResponse[]; finishedId?: string }) {
-  const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
+export function PostGrid({
+  posts,
+  finishedId,
+  onOpenPost,
+}: {
+  posts: PostResponse[];
+  finishedId?: string;
+  onOpenPost?: (id: string, trigger: HTMLButtonElement) => void;
+}) {
   const gridRef = useRef<HTMLDivElement>(null);
   const observerRef = useRef<IntersectionObserver | null>(null);
-  const selectedPost = useMemo(
-    () => (selectedPostId ? (posts.find((post) => post.id === selectedPostId) ?? null) : null),
-    [posts, selectedPostId],
-  );
-
-  // 絞り込み条件や一覧更新で表示対象から外れた場合は選択 ID も破棄し、条件解除時の意図しない再表示を防ぐ
-  useEffect(() => {
-    if (selectedPostId !== null && selectedPost === null) {
-      setSelectedPostId(null);
-    }
-  }, [selectedPostId, selectedPost]);
 
   const observeNewItems = useCallback(() => {
     const container = gridRef.current;
@@ -327,19 +322,35 @@ export function PostGrid({ posts, finishedId }: { posts: PostResponse[]; finishe
             index={index}
             justFinished={post.id === finishedId}
             showDetail
-            onOpen={() => setSelectedPostId(post.id)}
+            onOpen={onOpenPost ? (trigger) => onOpenPost(post.id, trigger) : undefined}
           />
         ))}
       </div>
-      {selectedPost && (
-        <PostDetailModal post={selectedPost} onClose={() => setSelectedPostId(null)} />
-      )}
     </>
   );
 }
 
 export function PostList() {
   const [state, setState] = useState<State>({ status: "loading" });
+  const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
+  const detailOpener = useRef<HTMLButtonElement | null>(null);
+  const closeDetail = useCallback(() => {
+    const opener = detailOpener.current;
+    detailOpener.current = null;
+    setSelectedPostId(null);
+    // Safari does not always restore focus to a touch-opened dialog's trigger.
+    window.requestAnimationFrame(() => {
+      if (detailOpener.current) return;
+      const target = opener?.isConnected ? opener : document.getElementById("gallery-search");
+      target?.focus({ preventScroll: true });
+    });
+  }, []);
+  // An edit can remove a search match; keep the open detail tied to the public list, not the filters.
+  const selectedPost =
+    state.status === "success" ? state.posts.find(({ id }) => id === selectedPostId) : undefined;
+  useEffect(() => {
+    if (state.status === "success" && selectedPostId && !selectedPost) closeDetail();
+  }, [state.status, selectedPostId, selectedPost, closeDetail]);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<"all" | "published" | "wip">("all");
   const [gachaOnly, setGachaOnly] = useState(false);
@@ -436,9 +447,19 @@ export function PostList() {
     const client = new PostEvents(setState, refresh, (postId) => {
       setCompletions((items) => items.filter(({ post }) => post.id !== postId));
     });
+    const onChallengeStarted = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const challenge = publicChallengeSchema.safeParse(event.detail);
+      if (!challenge.success) return;
+      const item = challenge.data;
+      setChallenges((items) => [item, ...items.filter(({ id }) => id !== item.id)]);
+      void refresh();
+    };
     events.current = client;
     client.start();
+    window.addEventListener(WEB_CHALLENGE_STARTED_EVENT, onChallengeStarted);
     return () => {
+      window.removeEventListener(WEB_CHALLENGE_STARTED_EVENT, onChallengeStarted);
       controller?.abort();
       clearTimeout(timer);
       events.current = null;
@@ -566,12 +587,6 @@ export function PostList() {
           </button>
         </p>
       )}
-      <LogGacha
-        onStarted={(challenge) => {
-          setChallenges((items) => [challenge, ...items.filter(({ id }) => id !== challenge.id)]);
-          void retry.current();
-        }}
-      />
       <ChallengeRail items={challenges} finished={finished} />
       <div className="gallery-categories" role="group" aria-label="カテゴリ">
         <button type="button" aria-pressed={!gachaOnly} onClick={() => setGachaOnly(false)}>
@@ -604,7 +619,14 @@ export function PostList() {
         )}
         {state.status === "success" &&
           (filtered.length ? (
-            <PostGrid posts={filtered} finishedId={finished?.post.id} />
+            <PostGrid
+              posts={filtered}
+              finishedId={finished?.post.id}
+              onOpenPost={(id, trigger) => {
+                detailOpener.current = trigger;
+                setSelectedPostId(id);
+              }}
+            />
           ) : (
             <div className="empty">
               <p>
@@ -618,6 +640,14 @@ export function PostList() {
             </div>
           ))}
       </section>
+      {selectedPost && (
+        <PostDetailModal
+          key={selectedPost.id}
+          post={selectedPost}
+          onClose={closeDetail}
+          onPostSaved={(post) => events.current?.acceptSavedPost(post)}
+        />
+      )}
     </main>
   );
 }

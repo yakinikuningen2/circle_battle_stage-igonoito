@@ -27,6 +27,8 @@ describe("PostDetailModal", () => {
     expect(html).toContain('href="https://example.com/project"');
     expect(html).toContain('rel="noopener noreferrer"');
     expect(html).toContain('aria-label="閉じる"');
+    expect(html).not.toContain("詳細ページを見る");
+    expect(html).not.toContain("作品を編集");
   });
 
   it("does not create image or external link elements for unsafe or missing URLs", () => {
@@ -50,7 +52,7 @@ describe("PostDetailModal", () => {
     expect(html).not.toContain("画像なし");
     expect(html).not.toContain("javascript:");
     expect(html).not.toContain("作品を開く");
-    expect(html).toContain(`href="/posts/${post.id}"`);
+    expect(html).not.toContain(`href="/posts/${post.id}"`);
     expect(html).toContain("Kento");
     expect(html).toContain('href="https://github.com/kento-dev"');
   });

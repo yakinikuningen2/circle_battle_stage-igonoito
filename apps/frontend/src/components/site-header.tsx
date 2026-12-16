@@ -2,7 +2,9 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { GALLERY_RESET_EVENT } from "@/lib/gallery-filters";
+import { WEB_CHALLENGE_STARTED_EVENT } from "@/lib/post-events";
 import { DiscordAccount } from "./discord-account";
+import { LogGacha } from "./log-gacha";
 
 export function SiteHeader() {
   const pathname = usePathname();
@@ -16,29 +18,34 @@ export function SiteHeader() {
     <header className="site-header">
       <div className="shell header-inner">
         <Link className="brand" href="/" onClick={handleHomeReset}>
-          <svg width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-            <circle
-              cx="14"
-              cy="14"
-              r="11"
-              stroke="#38BDF8"
-              strokeWidth="1.5"
-              strokeDasharray="3 3"
-            />
-            <circle cx="14" cy="14" r="4" fill="#FF5E3A" />
-          </svg>
+          <span className="brand-mark" aria-hidden="true" />
           <span>LOG</span>
         </Link>
-        <nav className="header-nav" aria-label="メインナビゲーション">
-          <Link
-            href="/"
-            aria-current={pathname === "/" ? "page" : undefined}
-            onClick={handleHomeReset}
-          >
-            作品一覧
-          </Link>
-          <DiscordAccount pathname={pathname} />
-        </nav>
+        <DiscordAccount
+          pathname={pathname}
+          renderNav={(signedIn, onAuthRejected) => (
+            <nav className="header-nav" aria-label="メインナビゲーション">
+              <Link
+                className="header-nav-item"
+                href="/"
+                aria-current={pathname === "/" ? "page" : undefined}
+                onClick={handleHomeReset}
+              >
+                作品一覧
+              </Link>
+              {signedIn && (
+                <LogGacha
+                  onAuthRejected={onAuthRejected}
+                  onStarted={(challenge) => {
+                    window.dispatchEvent(
+                      new CustomEvent(WEB_CHALLENGE_STARTED_EVENT, { detail: challenge }),
+                    );
+                  }}
+                />
+              )}
+            </nav>
+          )}
+        />
       </div>
     </header>
   );

@@ -102,7 +102,7 @@ export function PostCard({
   index?: number;
   showDetail?: boolean;
   justFinished?: boolean;
-  onOpen?: () => void;
+  onOpen?: (trigger: HTMLButtonElement) => void;
 }) {
   const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
   const safeUrl = httpUrlSchema.safeParse(post.url);
@@ -128,7 +128,7 @@ export function PostCard({
           type="button"
           aria-haspopup="dialog"
           className="w-full text-left group flex flex-col gap-2.5"
-          onClick={onOpen}
+          onClick={(event) => onOpen(event.currentTarget)}
         >
           <PostCardThumbnail
             postId={post.id}

@@ -8,6 +8,8 @@ import {
 } from "@logeek/shared";
 import { fetchPosts } from "@/lib/api-client";
 
+export const WEB_CHALLENGE_STARTED_EVENT = "logeek:web-challenge-started";
+
 type State =
   { status: "loading" } | { status: "error" } | { status: "success"; posts: PostResponse[] };
 const TOMBSTONE_TTL = 5 * 60_000;
@@ -124,6 +126,16 @@ export class PostEvents {
   private emit() {
     this.posts.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
     this.publish({ status: "success", posts: [...this.posts] });
+  }
+
+  acceptSavedPost(post: PostResponse) {
+    if (this.stopped || this.deleted.has(post.id)) return;
+    const index = this.posts.findIndex(({ id }) => id === post.id);
+    const current = this.posts[index];
+    // A late save reply must not overwrite a newer stream event or recreate a deleted post.
+    if (!current || Date.parse(post.updatedAt) <= Date.parse(current.updatedAt)) return;
+    this.posts[index] = post;
+    this.emit();
   }
 
   async sync() {

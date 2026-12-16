@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
-import { httpUrlSchema } from "@logeek/shared";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { httpUrlSchema, type PostResponse } from "@logeek/shared";
 import {
+  editablePostFields,
   loadOwnedPostForEditing,
   saveOwnedPostForEditing,
   type EditablePost,
@@ -21,7 +22,15 @@ const SAVE_MESSAGES: Record<SaveFailure, string> = {
     "保存結果を確認できませんでした。再送信する前にページを再読み込みして、変更が反映されているか確認してください。",
 };
 
-export function OwnedPostEditor({ postId }: { postId: string }) {
+type DrawerEditor = {
+  onSaved?: (post: PostResponse) => void;
+  onSavingChange?: (saving: boolean) => void;
+};
+
+export function OwnedPostEditor({ postId, drawer }: { postId: string; drawer?: DrawerEditor }) {
+  const launch = useRef<HTMLButtonElement>(null);
+  const writeInFlight = useRef(false);
+  const [notice, setNotice] = useState("");
   const [loadResult, setLoadResult] = useState<LoadResult>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [draft, setDraft] = useState<EditablePost | null>(null);
@@ -39,6 +48,7 @@ export function OwnedPostEditor({ postId }: { postId: string }) {
       controller.abort();
       setLoadResult(null);
       setDraft(null);
+      setNotice("");
     };
     const onRestore = (event: PageTransitionEvent) => {
       if (event.persisted) setLoadAttempt((n) => n + 1);
@@ -53,6 +63,7 @@ export function OwnedPostEditor({ postId }: { postId: string }) {
   }, [postId, loadAttempt]);
 
   if (loadResult === "unavailable") {
+    if (drawer) return null;
     return (
       <section className="grid min-w-0 gap-3">
         <p role="status">編集情報を読み込めませんでした。時間をおいてもう一度お試しください。</p>
@@ -74,9 +85,14 @@ export function OwnedPostEditor({ postId }: { postId: string }) {
   if (!loadResult) return null;
   const original = loadResult;
 
+  function returnToSummary() {
+    setDraft(null);
+    if (drawer) window.requestAnimationFrame(() => launch.current?.focus());
+  }
+
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!draft || !original || saving || blocked) return;
+    if (!draft || !original || writeInFlight.current || blocked) return;
     const url = draft.url.trim();
     if (!draft.title.trim() || !httpUrlSchema.safeParse(url).success) {
       setError("タイトルと、http または https から始まる作品URLを入力してください。");
@@ -91,31 +107,55 @@ export function OwnedPostEditor({ postId }: { postId: string }) {
     if (draft.comment !== original.comment) change.comment = draft.comment;
     if (url !== original.url) change.url = url;
     if (!Object.keys(change).length) {
-      setDraft(null);
+      returnToSummary();
       return;
     }
+    writeInFlight.current = true;
     setSaving(true);
+    drawer?.onSavingChange?.(true);
     setError("");
     try {
       const result = await saveOwnedPostForEditing(postId, change);
-      if (result === "saved") window.location.reload();
-      else {
+      if (typeof result !== "string") {
+        if (!drawer?.onSaved) {
+          window.location.reload();
+          return;
+        }
+        // A concurrent logout must not make this editor available again.
+        setLoadResult((current) => current && editablePostFields(result.post));
+        setNotice("変更を保存しました。");
+        returnToSummary();
+        drawer.onSaved(result.post);
+      } else {
         setError(SAVE_MESSAGES[result]);
         setBlocked(["unconfirmed", "relogin", "not-found"].includes(result));
       }
     } finally {
+      writeInFlight.current = false;
       setSaving(false);
+      drawer?.onSavingChange?.(false);
     }
   }
 
   return (
     <section className="grid min-w-0 gap-3">
       {!draft ? (
-        <div>
-          <button type="button" className="action-link" onClick={() => setDraft(original)}>
-            作品を編集
-          </button>
-        </div>
+        <>
+          {notice && <p role="status">{notice}</p>}
+          <div className={drawer ? "flex justify-end pt-1" : undefined}>
+            <button
+              ref={launch}
+              type="button"
+              className={drawer ? "action-link min-h-11" : "action-link"}
+              onClick={() => {
+                setNotice("");
+                setDraft(original);
+              }}
+            >
+              作品を編集
+            </button>
+          </div>
+        </>
       ) : (
         <form className="grid min-w-0 gap-3" onSubmit={save}>
           <fieldset className="grid min-w-0 gap-3" disabled={saving}>
@@ -159,7 +199,7 @@ export function OwnedPostEditor({ postId }: { postId: string }) {
                 className="action-link"
                 type="button"
                 onClick={() => {
-                  setDraft(null);
+                  returnToSummary();
                   setError("");
                   if (blocked) {
                     setLoadResult(null);
