@@ -12,7 +12,6 @@ import {
   CHALLENGE_COMMAND_NAME,
   GACHA_PREFIX,
   processGacha,
-  webGachaLink,
   activeChallenge,
 } from "./gacha";
 import {
@@ -756,22 +755,7 @@ export const createBotApp = (
         interaction.data.custom_id.startsWith(GACHA_PREFIX))
     ) {
       const discordId = interaction.member?.user?.id;
-      if (!discordId || interaction.application_id !== config.clientId)
-        return c.json(buildEphemeralMessageResponse(PERMISSION_DENIED_MESSAGE), 200);
-      // The link contains no user credentials. Launching does not draw or register anything.
-      if ("name" in interaction.data && interaction.data.name === GACHA_COMMAND_NAME) {
-        return c.json(
-          {
-            type: INTERACTION_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE,
-            data: {
-              ...webGachaLink(config.gachaUrl),
-              flags: EPHEMERAL_FLAG,
-              allowed_mentions: { parse: [] },
-            },
-          },
-          200,
-        );
-      }
+      if (!discordId) return c.json(buildEphemeralMessageResponse(PERMISSION_DENIED_MESSAGE), 200);
       const binding = c.env.BACKEND;
       if (!binding)
         return c.json(
@@ -791,7 +775,13 @@ export const createBotApp = (
         discordId,
         interaction.id,
         input,
-        config.gachaUrl,
+        {
+          displayName: resolveDiscordDisplayName(interaction) ?? "メンバー",
+          avatar: interaction.member?.avatar ?? interaction.member?.user?.avatar ?? null,
+          ...(interaction.member?.avatar && interaction.guild_id
+            ? { guildId: interaction.guild_id }
+            : {}),
+        },
       );
       safeWaitUntil(
         c,
