@@ -9,12 +9,12 @@ import {
 } from "@logeek/shared";
 import { useEffect, useId, useRef, useState } from "react";
 import { makeLogAuthClient, type LogAuthSession } from "@/lib/log-auth-client";
+import { cancelGachaResume, readGachaResume, requestGachaResume } from "@/lib/log-gacha-resume";
 import { Button } from "./ui/button";
 import { LogGachaMachine } from "./log-gacha-machine";
 import styles from "./log-gacha.module.css";
 
 const accountClient = makeLogAuthClient();
-const resumeKey = "logeek:resume-gacha";
 const labels = { theme: "テーマ", format: "制作形式", rule: "追加条件" };
 type Phase = "idle" | "drawing" | "capsule" | "opening" | "revealed";
 const status: Record<Phase, string> = {
@@ -59,6 +59,15 @@ function reducedMotion() {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
+function GachaLoginLink() {
+  return (
+    // Use full navigation for OAuth. Client-router prefetch must not start login.
+    // eslint-disable-next-line @next/next/no-html-link-for-pages
+    <a href="/api/auth/login" onClick={() => requestGachaResume(window)}>
+      Discordでログイン
+    </a>
+  );
+}
 export function LogGacha({ onStarted }: { onStarted: (challenge: PublicChallenge) => void }) {
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -68,7 +77,6 @@ export function LogGacha({ onStarted }: { onStarted: (challenge: PublicChallenge
   const audio = useRef<AudioContext | null>(null);
   const pending = useRef(false);
   const epoch = useRef(0);
-  const resumeRequested = useRef<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [phase, setPhase] = useState<Phase>("idle");
   const [draft, setDraft] = useState<WebGachaDraftResponse>();
@@ -89,6 +97,7 @@ export function LogGacha({ onStarted }: { onStarted: (challenge: PublicChallenge
   }
   async function open() {
     if (!dialog.current || dialog.current.open) return;
+    cancelGachaResume(window);
     setDraft(undefined);
     setPhase("idle");
     setMessage("");
@@ -96,35 +105,22 @@ export function LogGacha({ onStarted }: { onStarted: (challenge: PublicChallenge
     dialog.current.showModal();
     await checkAccount();
   }
-  // Only the user's own click on Discord login requests that the modal resume.
+  // Keep the page (and the account's status notice) reachable until the
+  // existing Discord session has actually been confirmed.
   useEffect(() => {
-    let resume = resumeRequested.current ?? false;
-    try {
-      if (resumeRequested.current === null) {
-        resume = sessionStorage.getItem(resumeKey) === "1";
-        resumeRequested.current = resume;
-        if (resume) sessionStorage.removeItem(resumeKey);
-      }
-    } catch {
-      /* storage may be blocked */
-    }
-    if (!resume) return;
-    // defer the initial dialog/sync until after React's first effects
-    const timer = window.setTimeout(() => {
-      if (!dialog.current?.open) {
-        dialog.current?.showModal();
-        const generation = epoch.current;
-        void accountClient.session().then(
-          (value) => {
-            if (generation === epoch.current) setAccount(value);
-          },
-          () => {
-            if (generation === epoch.current) setAccount("unknown");
-          },
-        );
-      }
-    }, 0);
-    return () => window.clearTimeout(timer);
+    const controller = new AbortController();
+    void readGachaResume(
+      window,
+      new URL(window.location.href),
+      accountClient.session,
+      controller.signal,
+    ).then((session) => {
+      const modal = dialog.current;
+      if (!session || controller.signal.aborted || !modal || modal.open) return;
+      setAccount(session);
+      modal.showModal();
+    });
+    return () => controller.abort();
   }, []);
   useEffect(() => {
     if (phase === "capsule") capsule.current?.focus({ preventScroll: true });
@@ -349,18 +345,7 @@ export function LogGacha({ onStarted }: { onStarted: (challenge: PublicChallenge
         {guest && (
           <div className={styles.account}>
             <span>ガチャを引くには、現役LoGeekメンバーのDiscordログインが必要です。</span>
-            <a
-              href="/api/auth/login"
-              onClick={() => {
-                try {
-                  sessionStorage.setItem(resumeKey, "1");
-                } catch {
-                  /* storage may be blocked */
-                }
-              }}
-            >
-              Discordでログイン
-            </a>
+            <GachaLoginLink />
           </div>
         )}
         {account === "unknown" && (

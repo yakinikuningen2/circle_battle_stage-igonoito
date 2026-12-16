@@ -72,29 +72,11 @@ export function createWebGachaRoutes(
     };
   }
 
-  routes.use("*", async (c, next) => {
-    c.header("Cache-Control", "private, no-store");
-    c.header("Referrer-Policy", "no-referrer");
-    await next();
-  });
-  routes.post("/draw", bodyLimit({ maxSize: 1024 }), async (c) => {
-    const { identity, tokens, sessionKey } = await loggedIn(c);
-    validateInput(webGachaDrawInputSchema, await parseJsonBody(c));
-    const draft = prepareWebGacha(await db(c)((client) => readGacha(client, identity.discordId)));
-    const { theme, format, rule } = draft.draw;
-    return c.json(
-      webGachaDraftResponseSchema.parse({
-        prompt: { theme, format, rule },
-        displayName: identity.displayName,
-        ticket: await tokens.issue("gacha-draft", { sessionKey, draft }, 15 * 60),
-      }),
-    );
-  });
-  routes.post("/confirm", bodyLimit({ maxSize: 8192 }), async (c) => {
-    const { config, identity, tokens, sessionKey, clear } = await loggedIn(c);
-    const { ticket } = validateInput(webGachaConfirmInputSchema, await parseJsonBody(c));
-    const result = await tokens.readGachaDraft(ticket);
-    if (!result || result.sessionKey !== sessionKey) throw staleWebGacha();
+  async function requireActiveMember(
+    c: Context<BackendAppEnv>,
+    viewer: Awaited<ReturnType<typeof loggedIn>>,
+  ) {
+    const { config, identity, clear } = viewer;
     let member;
     try {
       member = await readDiscordActiveMember(config, identity.discordId);
@@ -126,6 +108,38 @@ export function createWebGachaRoutes(
         401,
       );
     }
+    return member;
+  }
+
+  routes.use("*", async (c, next) => {
+    c.header("Cache-Control", "private, no-store");
+    c.header("Referrer-Policy", "no-referrer");
+    await next();
+  });
+  routes.post("/draw", bodyLimit({ maxSize: 1024 }), async (c) => {
+    const viewer = await loggedIn(c);
+    const { identity, tokens, sessionKey } = viewer;
+    validateInput(webGachaDrawInputSchema, await parseJsonBody(c));
+    const member = await requireActiveMember(c, viewer);
+    if (member instanceof Response) return member;
+    const draft = prepareWebGacha(await db(c)((client) => readGacha(client, identity.discordId)));
+    const { theme, format, rule } = draft.draw;
+    return c.json(
+      webGachaDraftResponseSchema.parse({
+        prompt: { theme, format, rule },
+        displayName: identity.displayName,
+        ticket: await tokens.issue("gacha-draft", { sessionKey, draft }, 15 * 60),
+      }),
+    );
+  });
+  routes.post("/confirm", bodyLimit({ maxSize: 8192 }), async (c) => {
+    const viewer = await loggedIn(c);
+    const { identity, tokens, sessionKey } = viewer;
+    const { ticket } = validateInput(webGachaConfirmInputSchema, await parseJsonBody(c));
+    const result = await tokens.readGachaDraft(ticket);
+    if (!result || result.sessionKey !== sessionKey) throw staleWebGacha();
+    const member = await requireActiveMember(c, viewer);
+    if (member instanceof Response) return member;
     const { active, started } = await db(c)((client) =>
       startWebGacha(client, identity.discordId, result.draft, member),
     );

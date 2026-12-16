@@ -63,9 +63,14 @@ function fixture() {
       return result;
     },
   });
-  const flags = { roles: [role], pending: false };
+  const flags = { roles: [role], pending: false, upstream: 200 };
   const discord = vi.fn(async (url: string) => {
     expect(url).toBe("https://discord.com/api/v10/guilds/" + guild + "/members/" + user);
+    if (flags.upstream !== 200)
+      return Response.json(
+        { code: flags.upstream === 404 ? 10007 : 0 },
+        { status: flags.upstream },
+      );
     return Response.json({
       roles: flags.roles,
       pending: flags.pending,
@@ -125,7 +130,7 @@ it("reads only until decision; repeated and concurrent clicks publish only one c
   expect(Object.keys(prompt).sort()).toEqual(["format", "rule", "theme"]);
   expect(f.sql.every((q) => q.startsWith("select"))).toBe(true);
   expect(await f.list()).toEqual([]);
-  expect(f.discord).not.toHaveBeenCalled();
+  expect(f.discord).toHaveBeenCalledTimes(1);
   const all = await Promise.all(
     Array.from({ length: 5 }, () => f.post("confirm", cookie, { ticket })),
   );
@@ -136,6 +141,7 @@ it("reads only until decision; repeated and concurrent clicks publish only one c
   expect(f.sql.filter((q) => q.startsWith('update "gacha_players"'))).toHaveLength(1);
   expect(f.sql.filter((q) => q.includes("for update"))).toHaveLength(5);
   expect(f.broadcastPostEvent).toHaveBeenCalledTimes(1);
+  expect(f.discord).toHaveBeenCalledTimes(6);
   expect(await f.list()).toEqual(values.slice(0, 1));
   expect(JSON.stringify(values)).not.toContain(user);
 });
@@ -159,6 +165,32 @@ it("rejects missing login, wrong origin, switched account, fabricated tickets an
   expect(response.headers.get("Set-Cookie")).toContain("Max-Age=0");
   expect(f.sql.every((q) => q.startsWith("select"))).toBe(true);
   expect(f.broadcastPostEvent).not.toHaveBeenCalled();
+});
+it.each([
+  ["lost role", { roles: [] }, 403],
+  ["pending membership", { pending: true }, 403],
+  ["removed member", { upstream: 404 }, 403],
+  ["Discord unavailable", { upstream: 503 }, 503],
+] as const)("fails closed before drawing from the DB with %s", async (_cause, flags, status) => {
+  const f = fixture();
+  const cookie = await f.login();
+  Object.assign(f.flags, flags);
+  const response = await f.post("draw", cookie, {});
+  expect(response.status).toBe(status);
+  expect((await response.json()).ticket).toBeUndefined();
+  if (status === 403) expect(response.headers.get("Set-Cookie")).toContain("Max-Age=0");
+  else expect(response.headers.has("Set-Cookie")).toBe(false);
+  expect(f.sql).toHaveLength(0);
+  expect(f.broadcastPostEvent).not.toHaveBeenCalled();
+});
+it("does not draw when live membership times out", async () => {
+  const f = fixture();
+  const cookie = await f.login();
+  f.discord.mockRejectedValueOnce(new Error("mock timeout"));
+  const response = await f.post("draw", cookie, {});
+  expect(response.status).toBe(503);
+  expect((await response.json()).ticket).toBeUndefined();
+  expect(f.sql).toHaveLength(0);
 });
 it("invalidates an already consumed ticket after challenge completion", () => {
   const draft = prepareWebGacha(empty);
