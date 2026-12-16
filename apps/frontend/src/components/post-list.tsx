@@ -408,7 +408,7 @@ export function PostList() {
           </button>
         </p>
       )}
-      <LogGacha onChallengeStarted={() => retry.current()} />
+      <LogGacha onChallengeChanged={() => retry.current()} />
       <ChallengeRail items={challenges} finished={finished} />
       <div className="gallery-categories" role="group" aria-label="カテゴリ">
         <button type="button" aria-pressed={!gachaOnly} onClick={() => setGachaOnly(false)}>

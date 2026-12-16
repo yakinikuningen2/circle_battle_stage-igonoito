@@ -3,10 +3,18 @@ export type LogGachaResult = {
   challengeId: string;
   notification: "sent" | "failed" | "already_started";
 };
+export type LogGachaAccount = { displayName: string; accountRevision: string };
+export type LogGachaActive = LogPrompt & { id: string; startedAt: string };
+export type LogGachaSession =
+  | { authenticated: false }
+  | ({ authenticated: true; activeChallenge: LogGachaActive | null } & LogGachaAccount);
+export type LogGachaDraft = { prompt: LogPrompt; ticket: string } & LogGachaAccount;
 export type LogGachaClient = {
-  session: () => Promise<{ authenticated: boolean; displayName?: string }>;
-  draw: () => Promise<{ prompt: LogPrompt; ticket: string }>;
+  session: () => Promise<LogGachaSession>;
+  draw: () => Promise<LogGachaDraft>;
   confirm: (ticket: string) => Promise<LogGachaResult>;
+  logout: () => Promise<void>;
+  retire: (challengeId: string, accountRevision: string) => Promise<void>;
 };
 export class LogGachaRequestError extends Error {
   constructor(
@@ -21,6 +29,55 @@ function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object")
     throw new LogGachaRequestError(503, "ガチャに接続できませんでした。");
   return value as Record<string, unknown>;
+}
+
+function parseAccount(value: Record<string, unknown>): LogGachaAccount {
+  if (
+    typeof value.displayName !== "string" ||
+    !value.displayName ||
+    typeof value.accountRevision !== "string" ||
+    !value.accountRevision
+  )
+    throw new LogGachaRequestError(503, "ログイン中のアカウントを確認できませんでした。");
+  return { displayName: value.displayName, accountRevision: value.accountRevision };
+}
+
+function parsePrompt(value: unknown): LogPrompt {
+  const prompt = object(value);
+  if (
+    typeof prompt.theme !== "string" ||
+    typeof prompt.format !== "string" ||
+    typeof prompt.rule !== "string"
+  )
+    throw new LogGachaRequestError(503, "お題を確認できませんでした。");
+  return { theme: prompt.theme, format: prompt.format, rule: prompt.rule };
+}
+
+function parseActive(value: unknown): LogGachaActive | null {
+  if (value === null) return null;
+  const active = object(value);
+  if (typeof active.id !== "string" || !active.id || typeof active.startedAt !== "string")
+    throw new LogGachaRequestError(503, "挑戦中のお題を確認できませんでした。");
+  return { ...parsePrompt(active), id: active.id, startedAt: active.startedAt };
+}
+
+export function isSameLogGachaSession(
+  expected: Pick<LogGachaAccount, "accountRevision">,
+  actual: LogGachaSession,
+): actual is Extract<LogGachaSession, { authenticated: true }> {
+  return actual.authenticated && expected.accountRevision === actual.accountRevision;
+}
+
+export async function submitReviewedLogGachaDraft(
+  client: Pick<LogGachaClient, "session" | "confirm">,
+  draft: LogGachaDraft,
+): Promise<
+  | { kind: "confirmed"; result: LogGachaResult }
+  | { kind: "session-changed"; session: LogGachaSession }
+> {
+  const session = await client.session();
+  if (!isSameLogGachaSession(draft, session)) return { kind: "session-changed", session };
+  return { kind: "confirmed", result: await client.confirm(draft.ticket) };
 }
 
 export const makeLogGachaClient = (fetcher: typeof fetch = fetch): LogGachaClient => {
@@ -54,26 +111,30 @@ export const makeLogGachaClient = (fetcher: typeof fetch = fetch): LogGachaClien
   return {
     async session() {
       const value = await send("session");
+      if (value.authenticated === false) return { authenticated: false };
+      if (value.authenticated !== true)
+        throw new LogGachaRequestError(503, "ログイン状態を確認できませんでした。");
       return {
-        authenticated: value.authenticated === true,
-        ...(typeof value.displayName === "string" ? { displayName: value.displayName } : {}),
+        authenticated: true,
+        ...parseAccount(value),
+        activeChallenge: parseActive(value.activeChallenge),
       };
     },
     async draw() {
       const value = await send("draw", {});
-      const prompt = object(value.prompt);
-      if (
-        typeof prompt.theme !== "string" ||
-        typeof prompt.format !== "string" ||
-        typeof prompt.rule !== "string" ||
-        typeof value.ticket !== "string" ||
-        !value.ticket
-      )
+      if (typeof value.ticket !== "string" || !value.ticket)
         throw new LogGachaRequestError(503, "お題を確認できませんでした。");
-      return {
-        prompt: { theme: prompt.theme, format: prompt.format, rule: prompt.rule },
-        ticket: value.ticket,
-      };
+      return { prompt: parsePrompt(value.prompt), ticket: value.ticket, ...parseAccount(value) };
+    },
+    async logout() {
+      const value = await send("logout", {});
+      if (value.authenticated !== false)
+        throw new LogGachaRequestError(503, "ログアウトを確認できませんでした。");
+    },
+    async retire(challengeId, accountRevision) {
+      const value = await send("retire", { challengeId, accountRevision });
+      if (value.retired !== true)
+        throw new LogGachaRequestError(503, "リタイアを確認できませんでした。");
     },
     async confirm(ticket) {
       const value = await send("confirm", { ticket });

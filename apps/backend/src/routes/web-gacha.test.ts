@@ -23,16 +23,22 @@ afterEach(() => {
 // lock while the tests separately assert that the real SQL takes FOR UPDATE.
 function fixture() {
   const sql: string[] = [];
-  let history: GachaState["history"] = [];
-  let active: GachaState["active"] = null;
+  const rows = new Map<string, Pick<GachaState, "history" | "active">>();
   const query = async ({ text }: { text: string }, params: unknown[]) => {
     sql.push(text);
     if (text.startsWith('update "gacha_players"')) {
-      history = JSON.parse(String(params[0]));
-      active = JSON.parse(String(params[1]));
+      rows.set(String(params.at(-1)), {
+        history: JSON.parse(String(params[0])),
+        active: JSON.parse(String(params[1])),
+      });
     }
-    if (text.startsWith('select "active"')) return { rows: active ? [[active]] : [] };
-    if (text.startsWith("select")) return { rows: [[person, history, active, 0, null, null]] };
+    if (text.startsWith('select "active"'))
+      return { rows: [...rows.values()].flatMap(({ active }) => (active ? [[active]] : [])) };
+    if (text.startsWith("select")) {
+      const id = String(params[0]);
+      const row = rows.get(id);
+      return { rows: [[id, row?.history ?? [], row?.active ?? null, 0, null, null]] };
+    }
     return { rows: [] };
   };
   const db = drizzle({ query } as unknown as Pool);
@@ -67,12 +73,18 @@ function fixture() {
     app: appId,
     targetGuild: guild,
     noticeStatus: 200,
+    noticeRedirect: false,
+    noticeRetries: [] as number[],
     timeout: false,
+    tokenRedirect: false,
     user: person,
   };
   const notices: Record<string, unknown>[] = [];
   const api = vi.fn(async (url: string, init: RequestInit) => {
     const path = new URL(url).pathname.replace("/api/v10", "");
+    if (init.redirect !== "manual") throw new Error("Discord fetch must reject redirects manually");
+    if (path === "/oauth2/token" && controls.tokenRedirect)
+      return Response.redirect("https://example.test/");
     if (path === "/oauth2/token")
       return Response.json({
         access_token: "mock-discord-access",
@@ -82,7 +94,7 @@ function fixture() {
       return Response.json({
         application: { id: controls.app },
         scopes: ["identify"],
-        user: { id: controls.user },
+        user: { id: controls.user, username: "kotorisan" },
       });
     if (path === "/guilds/" + guild + "/members/" + controls.user)
       return Response.json(controls.member, { status: controls.guildMemberStatus });
@@ -91,7 +103,9 @@ function fixture() {
     if (path === "/channels/" + channel + "/messages") {
       notices.push(JSON.parse(String(init.body)));
       if (controls.timeout) throw new Error("timeout");
-      return Response.json({ id: other }, { status: controls.noticeStatus });
+      if (controls.noticeRedirect) return Response.redirect("https://example.test/");
+      const status = controls.noticeRetries.shift() ?? controls.noticeStatus;
+      return Response.json({ id: other }, { status, headers: { "Retry-After": "0.05" } });
     }
     throw new Error("Unexpected Discord endpoint");
   });
@@ -130,6 +144,8 @@ function fixture() {
     const result = await post("draw", cookie);
     expect(result.status).toBe(200);
     return (await result.json()) as {
+      displayName: string;
+      accountRevision: string;
       ticket: string;
       prompt: { theme: string; format: string; rule: string };
     };
@@ -185,7 +201,12 @@ describe("LOG Web: Discord 本人確認", () => {
     );
     const session = await t.get("session", headers[1].split(";")[0]);
     expect(session.headers.get("cache-control")).toContain("no-store");
-    expect(await session.json()).toEqual({ authenticated: true, displayName: "小鳥" });
+    expect(await session.json()).toEqual({
+      authenticated: true,
+      displayName: "小鳥",
+      accountRevision: expect.any(String),
+      activeChallenge: null,
+    });
     const logout = await t.post("logout", headers[1].split(";")[0]);
     expect(logout.headers.getSetCookie().every((v) => v.includes("Max-Age=0"))).toBe(true);
   });
@@ -207,20 +228,30 @@ describe("LOG Web: Discord 本人確認", () => {
     );
     expect(t.api).not.toHaveBeenCalled();
   });
-  it.each(["wrong-app", "wrong-user", "pending", "missing-role", "not-a-member"])(
-    "denies %s",
+  it.each(["wrong-user", "pending", "missing-role", "not-a-member"])(
+    "authenticates owner identity but denies drawing for %s",
     async (kind) => {
       const t = fixture();
-      const { state, cookie } = await t.begin();
-      if (kind === "wrong-app") t.controls.app = other;
+      if (kind === "not-a-member") t.controls.guildMemberStatus = 404;
       if (kind === "wrong-user") t.controls.member.user.id = other;
       if (kind === "pending") t.controls.member.pending = true;
       if (kind === "missing-role") t.controls.member.roles = [];
-      if (kind === "not-a-member") t.controls.guildMemberStatus = 404;
-      const res = await t.callback(state, cookie);
-      expect(res.headers.get("location")).toContain("gachaError=forbidden");
-      expect(res.headers.get("set-cookie")).not.toContain("log-gacha-session");
+      const cookie = await t.login();
+      expect((await t.post("draw", cookie)).status).toBe(403);
       expect(t.sql).toHaveLength(0);
+    },
+  );
+  it.each(["wrong-app", "redirect"])(
+    "rejects invalid OAuth provider response: %s",
+    async (kind) => {
+      const t = fixture();
+      const { cookie, state } = await t.begin();
+      if (kind === "wrong-app") t.controls.app = other;
+      if (kind === "redirect") t.controls.tokenRedirect = true;
+      const result = await t.callback(state, cookie);
+      expect(result.headers.get("location")).toContain("gachaError=");
+      expect(result.headers.get("set-cookie")).not.toContain("log-gacha-session");
+      if (kind === "redirect") expect(t.api).toHaveBeenCalledTimes(1);
     },
   );
   it("does not use process.env or allow an insecure origin on Workers", async () => {
@@ -314,13 +345,76 @@ describe("LOG Web: 決定だけを公開", () => {
     expect((await t.confirm(cookie, ticket)).status).toBe(401);
     expect(t.sql.every((q) => q.startsWith("select"))).toBe(true);
   });
-  it.each(["channel-mismatch", "rejected", "uncertain"])(
-    "does not retry delivery or discard committed challenges on %s",
+  it("binds the name disclosed on draw to the actual name at decision", async () => {
+    const t = fixture();
+    const cookie = await t.login();
+    t.controls.member.nick = "白鳥";
+    const { ticket, displayName } = await t.draw(cookie);
+    expect(displayName).toBe("白鳥");
+    t.controls.member.nick = "つばめ";
+    expect((await t.confirm(cookie, ticket)).status).toBe(409);
+    expect(await t.list()).toEqual([]);
+    expect(t.notices).toHaveLength(0);
+  });
+
+  it("lets only the OAuth owner retire an identified challenge, even after losing access", async () => {
+    const t = fixture();
+    const cookie = await t.login();
+    const { ticket, accountRevision } = await t.draw(cookie);
+    const { challengeId } = (await (await t.confirm(cookie, ticket)).json()) as {
+      challengeId: string;
+    };
+    t.controls.user = other;
+    t.controls.member.user.id = other;
+    const otherCookie = await t.login();
+    const otherSession = (await (await t.get("session", otherCookie)).json()) as {
+      accountRevision: string;
+    };
+    expect(
+      await t.post("retire", otherCookie, {
+        challengeId,
+        accountRevision: otherSession.accountRevision,
+      }),
+    ).toHaveProperty("status", 409);
+    t.controls.user = person;
+    t.controls.member.user.id = person;
+    t.controls.guildMemberStatus = 404;
+    const ownerCookie = await t.login();
+    const ownerSession = (await (await t.get("session", ownerCookie)).json()) as {
+      activeChallenge: { id: string };
+      accountRevision: string;
+    };
+    expect(ownerSession.activeChallenge.id).toBe(challengeId);
+    expect((await t.post("retire", ownerCookie, { challengeId, accountRevision })).status).toBe(
+      409,
+    );
+    const input = { challengeId, accountRevision: ownerSession.accountRevision };
+    expect(await (await t.post("retire", ownerCookie, input)).json()).toEqual({ retired: true });
+    expect((await t.post("retire", ownerCookie, input)).status).toBe(409);
+    expect(await t.list()).toEqual([]);
+    expect(t.notices).toHaveLength(1);
+    expect(t.broadcastPostEvent).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([429, 503])("retries a transient %s with the same enforced nonce", async (status) => {
+    const t = fixture();
+    t.controls.noticeRetries = [status, 200];
+    const cookie = await t.login();
+    const { ticket } = await t.draw(cookie);
+    expect(await (await t.confirm(cookie, ticket)).json()).toMatchObject({ notification: "sent" });
+    expect(t.notices).toHaveLength(2);
+    expect(t.notices[0]).toEqual(t.notices[1]);
+    expect(t.sql.filter((q) => q.startsWith('update "gacha_players"'))).toHaveLength(1);
+  });
+
+  it.each(["channel-mismatch", "rejected", "uncertain", "redirect"])(
+    "does not resend on confirmation replay or discard committed challenges on %s",
     async (kind) => {
       const t = fixture();
       if (kind === "channel-mismatch") t.controls.targetGuild = other;
       if (kind === "rejected") t.controls.noticeStatus = 403;
       if (kind === "uncertain") t.controls.timeout = true;
+      if (kind === "redirect") t.controls.noticeRedirect = true;
       const cookie = await t.login();
       const { ticket, prompt } = await t.draw(cookie);
       const result = await t.confirm(cookie, ticket);
@@ -330,7 +424,10 @@ describe("LOG Web: 決定だけを公開", () => {
         notification: "already_started",
       });
       expect(await t.list()).toEqual([expect.objectContaining(prompt)]);
-      expect(t.notices).toHaveLength(kind === "channel-mismatch" ? 0 : 1);
+      expect(t.notices).toHaveLength(
+        kind === "channel-mismatch" ? 0 : kind === "uncertain" ? 2 : 1,
+      );
+      if (kind === "uncertain") expect(t.notices[0]).toEqual(t.notices[1]);
       expect(t.broadcastPostEvent).toHaveBeenCalledTimes(1);
     },
   );

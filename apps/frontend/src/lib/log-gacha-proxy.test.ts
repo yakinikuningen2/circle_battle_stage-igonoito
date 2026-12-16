@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { forwardLogGacha } from "./log-gacha-proxy";
-import { makeLogGachaClient } from "./log-gacha-client";
+import {
+  makeLogGachaClient,
+  submitReviewedLogGachaDraft,
+  type LogGachaDraft,
+} from "./log-gacha-client";
 
 const log = "https://logeek.example.test";
 const backend = "https://backend.example.test";
@@ -136,21 +140,90 @@ describe("LOG gacha API proxy", () => {
   });
 });
 
+const draft: LogGachaDraft = {
+  prompt: { theme: "猫", format: "Bot", rule: "音が鳴る" },
+  ticket: "signed",
+  displayName: "ユーザーA",
+  accountRevision: "session-a",
+};
+
 describe("LOG gacha browser requests", () => {
   it("sends the server ticket only, and a failed notification is not mistaken for a failed write", async () => {
     const handler = vi
       .fn<typeof fetch>()
-      .mockResolvedValueOnce(
-        json({ prompt: { theme: "猫", format: "Bot", rule: "音が鳴る" }, ticket: "signed" }),
-      )
+      .mockResolvedValueOnce(json({ ...draft, displayName: "最新の表示名" }))
       .mockResolvedValueOnce(json({ challengeId: "active", notification: "failed" }));
     const client = makeLogGachaClient(handler);
-    const { ticket } = await client.draw();
-    await expect(client.confirm(ticket)).resolves.toEqual({
+    const drawn = await client.draw();
+    expect(drawn).toEqual({ ...draft, displayName: "最新の表示名" });
+    await expect(client.confirm(drawn.ticket)).resolves.toEqual({
       challengeId: "active",
       notification: "failed",
     });
     expect(handler.mock.calls[1][0]).toBe("/api/gacha/confirm");
     expect(handler.mock.calls[1][1]?.body).toBe('{"ticket":"signed"}');
+  });
+  it("does not confirm a reviewed draft after the browser session switches accounts", async () => {
+    const current = {
+      authenticated: true,
+      displayName: "ユーザーB",
+      accountRevision: "session-b",
+      activeChallenge: null,
+    };
+    const handler = vi.fn<typeof fetch>().mockResolvedValueOnce(json(current));
+    const client = makeLogGachaClient(handler);
+    await expect(submitReviewedLogGachaDraft(client, draft)).resolves.toEqual({
+      kind: "session-changed",
+      session: current,
+    });
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler.mock.calls[0][0]).toBe("/api/gacha/session");
+  });
+
+  it("confirms only the reviewed ticket for an unchanged session", async () => {
+    const result = { challengeId: "active", notification: "sent" };
+    const handler = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        json({
+          authenticated: true,
+          displayName: "ログイン時の古い表示名",
+          accountRevision: draft.accountRevision,
+          activeChallenge: null,
+        }),
+      )
+      .mockResolvedValueOnce(json(result));
+    await expect(submitReviewedLogGachaDraft(makeLogGachaClient(handler), draft)).resolves.toEqual({
+      kind: "confirmed",
+      result,
+    });
+    expect(handler.mock.calls[1][1]?.body).toBe('{"ticket":"signed"}');
+  });
+
+  it("relays an explicit retirement for the reviewed challenge and account and supports logout", async () => {
+    const activeChallenge = { id: "active", startedAt: "2026-12-16T00:00:00Z", ...draft.prompt };
+    const handler = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        json({
+          authenticated: true,
+          displayName: draft.displayName,
+          accountRevision: draft.accountRevision,
+          activeChallenge,
+        }),
+      )
+      .mockResolvedValueOnce(json({ retired: true }))
+      .mockResolvedValueOnce(json({ authenticated: false }));
+    const client = makeLogGachaClient(handler);
+    const session = await client.session();
+    expect(session).toMatchObject({ authenticated: true, activeChallenge });
+    await client.retire(activeChallenge.id, draft.accountRevision);
+    await client.logout();
+    expect(handler.mock.calls[1][0]).toBe("/api/gacha/retire");
+    expect(JSON.parse(String(handler.mock.calls[1][1]?.body))).toEqual({
+      challengeId: activeChallenge.id,
+      accountRevision: draft.accountRevision,
+    });
+    expect(handler.mock.calls[2][0]).toBe("/api/gacha/logout");
   });
 });

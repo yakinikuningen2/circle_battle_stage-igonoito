@@ -55,7 +55,7 @@ export function createActivityRoutes(
     const url = await run(c)((db) => challengeAvatar(db, id));
     if (!url) return c.notFound();
     try {
-      const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(4000) });
+      const res = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(4000) });
       if (res.ok && res.body && res.headers.get("Content-Type")?.split(";")[0] === "image/png")
         return c.body(res.body, 200, {
           "Content-Type": "image/png",

@@ -140,6 +140,7 @@ export async function startWebChallenge(
   discordId: string,
   draft: WebDraft,
   challenger: Challenger,
+  confirmedDisplayName: string,
 ) {
   const where = eq(gachaPlayers.discordId, discordId);
   return db.transaction(async (tx) => {
@@ -152,12 +153,37 @@ export async function startWebChallenge(
       new Date(),
     );
     if (!state.active) throw new Error("Challenge invariant");
-    if (started)
+    if (started) {
+      if (challenger.displayName !== confirmedDisplayName)
+        throw new AppError({
+          statusCode: 409,
+          code: "CONFLICT",
+          message: "Discordの表示名が変わりました。もう一度引き直してください。",
+        });
       await tx
         .update(gachaPlayers)
         .set({ ...state, starts: sql`${gachaPlayers.starts} + 1` })
         .where(where);
+    }
     return { active: state.active, started };
+  });
+}
+
+export async function retireWebChallenge(
+  db: Database,
+  ownerDiscordId: string,
+  challengeId: string,
+) {
+  const where = eq(gachaPlayers.discordId, ownerDiscordId);
+  return db.transaction(async (tx) => {
+    const [row] = await tx.select().from(gachaPlayers).where(where).for("update");
+    if (!row) throw stale();
+    const state = transition(
+      gachaStateSchema.parse(row),
+      { type: "retire", id: challengeId },
+      new Date(),
+    );
+    await tx.update(gachaPlayers).set(state).where(where);
   });
 }
 

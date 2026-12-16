@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { LogGacha, logGachaEntry, logGachaPhase } from "./log-gacha";
+import { LogGacha, logGachaConfirmationMessage, logGachaEntry, logGachaPhase } from "./log-gacha";
 import { LogGachaMachine } from "./log-gacha-machine";
 
 describe("LOGのWebガチャ", () => {
@@ -24,6 +24,17 @@ describe("LOGのWebガチャ", () => {
     expect(logGachaPhase("opening", "motion-finished")).toBe("revealed");
     expect(logGachaPhase("idle", "draw", true)).toBe("capsule");
     expect(logGachaPhase("capsule", "open", true)).toBe("revealed");
+  });
+
+  it("登録とDiscord通知の不明を区別する", () => {
+    expect(logGachaConfirmationMessage({ challengeId: "r1", notification: "sent" })).toBe(
+      "開発中として掲載しました。",
+    );
+    for (const notification of ["failed", "already_started"] as const) {
+      const message = logGachaConfirmationMessage({ challengeId: "r1", notification });
+      expect(message).toContain("開発中として掲載");
+      expect(message).toContain("Discordへの通知は確認できませんでした");
+    }
   });
 
   it("描画用の筐体にハンドルとカプセルの取り出し口がある", () => {

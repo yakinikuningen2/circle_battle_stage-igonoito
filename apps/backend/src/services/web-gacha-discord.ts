@@ -62,8 +62,20 @@ const memberSchema = z.object({
   }),
 });
 
-const requestDiscord = (path: string, init: RequestInit) =>
-  fetch(API + path, { ...init, signal: AbortSignal.timeout(2500), redirect: "error" });
+async function requestDiscord(path: string, init: RequestInit, timeoutMs = 2500) {
+  const response = await fetch(API + path, {
+    ...init,
+    signal: AbortSignal.timeout(timeoutMs),
+    redirect: "manual",
+  });
+  // Workers accepts manual/follow only. Treat all Discord redirects as a failure;
+  // never follow them with authorization headers or an OAuth client secret.
+  if (response.status >= 300 && response.status < 400) {
+    void response.body?.cancel().catch(() => {});
+    throw unavailable();
+  }
+  return response;
+}
 
 export const redirectUri = (cfg: WebGachaConfig) => cfg.LOG_WEB_ORIGIN + "/api/gacha/callback";
 
@@ -93,12 +105,17 @@ export async function exchangeDiscordCode(cfg: WebGachaConfig, code: string, ver
     .object({
       application: z.object({ id: discordIdSchema }),
       scopes: z.array(z.string()),
-      user: z.object({ id: discordIdSchema }),
+      user: z.object({
+        id: discordIdSchema,
+        username: z.string().optional(),
+        global_name: z.string().nullable().optional(),
+      }),
     })
     .parse(await current.json());
   if (application.id !== cfg.DISCORD_CLIENT_ID || !scopes.includes("identify")) throw forbidden();
   // Neither Discord access nor refresh tokens leave this request.
-  return user.id;
+  const displayName = user.global_name?.trim() || user.username?.trim() || "Discord メンバー";
+  return { id: user.id, displayName: displayName.slice(0, 100) };
 }
 
 export async function getChallenger(cfg: WebGachaConfig, userId: string): Promise<Challenger> {
@@ -127,13 +144,27 @@ export async function getChallenger(cfg: WebGachaConfig, userId: string): Promis
   }
 }
 
-// Only after the first successful commit. A failed or ambiguous delivery must
-// never roll the challenge back or turn a retried confirmation into a new post.
+const MAX_NOTICE_RETRY_DELAY_MS = 400;
+const NOTICE_ATTEMPT_TIMEOUT_MS = 1200;
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function retryDelay(response: Response): number | undefined {
+  if (response.status === 429) {
+    const raw = response.headers.get("Retry-After");
+    if (raw === null) return;
+    const ms = Math.ceil(Number(raw) * 1000);
+    // Do not retry before Discord's advertised cooldown, or indefinitely.
+    if (Number.isFinite(ms) && ms >= 0 && ms <= MAX_NOTICE_RETRY_DELAY_MS) return ms;
+  } else if (response.status >= 500) return 150;
+}
+
+// Only after the first successful commit. Keep retries bounded to this request;
+// enforce_nonce with one stable nonce disambiguates a transient send failure.
 export async function announceStart(cfg: WebGachaConfig, draw: Draw, challenger: Challenger) {
   try {
     const headers = { Authorization: "Bot " + cfg.DISCORD_BOT_TOKEN };
     const path = "/channels/" + cfg.DISCORD_ALLOWED_CHANNEL_ID;
-    const channel = await requestDiscord(path, { headers });
+    const channel = await requestDiscord(path, { headers }, NOTICE_ATTEMPT_TIMEOUT_MS);
     if (!channel.ok) return "failed";
     const target = z
       .object({ id: discordIdSchema, guild_id: discordIdSchema })
@@ -142,7 +173,7 @@ export async function announceStart(cfg: WebGachaConfig, draw: Draw, challenger:
       return "failed";
     // Block mentions and render untrusted names as inline code, not Markdown.
     const name = challenger.displayName.replace(/[`\r\n]/g, " ");
-    const response = await requestDiscord(path + "/messages", {
+    const init: RequestInit = {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -158,8 +189,22 @@ export async function announceStart(cfg: WebGachaConfig, draw: Draw, challenger:
         nonce: draw.id.replaceAll("-", "").slice(0, 24),
         enforce_nonce: true,
       }),
-    });
-    return response.ok ? "sent" : "failed";
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let delay: number | undefined;
+      try {
+        const response = await requestDiscord(path + "/messages", init, NOTICE_ATTEMPT_TIMEOUT_MS);
+        if (response.ok) return "sent";
+        delay = retryDelay(response);
+        void response.body?.cancel().catch(() => {});
+      } catch (e) {
+        if (e instanceof AppError) return "failed"; // Includes explicit 3xx rejection.
+        delay = 150; // The server may have accepted the first attempt; preserve the nonce.
+      }
+      if (attempt !== 0 || delay === undefined) return "failed";
+      await pause(delay);
+    }
+    return "failed";
   } catch {
     return "failed";
   }

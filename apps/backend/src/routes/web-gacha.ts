@@ -5,7 +5,7 @@ import { getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
 import { runWithNodeDb, type DbRunner } from "../db/client";
 import { AppError } from "../errors/app-error";
-import { readGacha, startWebChallenge } from "../services/gacha";
+import { readGacha, retireWebChallenge, startWebChallenge } from "../services/gacha";
 import {
   announceStart,
   exchangeDiscordCode,
@@ -26,10 +26,18 @@ const sessionSchema = z
   .object({ user: discordIdSchema, id: z.string().uuid(), displayName: z.string() })
   .strict();
 const ticketSchema = z
-  .object({ user: discordIdSchema, session: z.string().uuid(), draft: webDraftSchema })
+  .object({
+    user: discordIdSchema,
+    session: z.string().uuid(),
+    displayName: z.string(),
+    draft: webDraftSchema,
+  })
   .strict();
 const empty = z.object({}).strict();
 const confirmation = z.object({ ticket: z.string().min(1).max(4096) }).strict();
+const retirement = z
+  .object({ challengeId: z.string().uuid(), accountRevision: z.string().uuid() })
+  .strict();
 const stateTTL = 5 * 60;
 const sessionTTL = 30 * 60;
 const draftTTL = 15 * 60;
@@ -132,10 +140,17 @@ export function createWebGachaRoutes(
     try {
       const user = await exchangeDiscordCode(cfg, code, saved.verifier);
       if (!user) return fail("signin");
-      const { displayName } = await getChallenger(cfg, user);
+      // Login identifies the owner; only drawing/starting requires current membership.
+      // An owner who has lost access can still retire a published challenge.
+      let { displayName } = user;
+      try {
+        ({ displayName } = await getChallenger(cfg, user.id));
+      } catch (e) {
+        if (!(e instanceof AppError) || e.statusCode !== 403) throw e;
+      }
       const session = await tokens.issue(
         "session",
-        { user, displayName, id: crypto.randomUUID() },
+        { user: user.id, displayName, id: crypto.randomUUID() },
         sessionTTL,
       );
       jar.set("session", session, sessionTTL);
@@ -147,11 +162,23 @@ export function createWebGachaRoutes(
 
   routes.get("/session", async (c) => {
     const session = await readSession(c);
-    return c.json(
-      session
-        ? { authenticated: true, displayName: session.displayName }
-        : { authenticated: false },
-    );
+    if (!session) return c.json({ authenticated: false });
+    const { active } = await db(c)((client) => readGacha(client, session.user));
+    const activeChallenge = active
+      ? {
+          id: active.id,
+          theme: active.theme,
+          format: active.format,
+          rule: active.rule,
+          startedAt: active.startedAt,
+        }
+      : null;
+    return c.json({
+      authenticated: true,
+      displayName: session.displayName,
+      accountRevision: session.id,
+      activeChallenge,
+    });
   });
   routes.post("/logout", async (c) => {
     validateInput(empty, await parseJsonBody(c));
@@ -163,13 +190,14 @@ export function createWebGachaRoutes(
   routes.post("/draw", async (c) => {
     const session = await requireSession(c);
     validateInput(empty, await parseJsonBody(c));
+    const { displayName } = await getChallenger(c.var.cfg, session.user);
     // Reads only: a discarded draw never creates a player or publishes an event.
     const state = await db(c)((client) => readGacha(client, session.user));
     if (state.active)
       throw new AppError({
         statusCode: 409,
         code: "CONFLICT",
-        message: "開発中の挑戦があります。Discordの /challenge で確認してください。",
+        message: "開発中の挑戦があります。ガチャを開き直して確認してください。",
       });
     const previous = state.history[0];
     const draw = { id: crypto.randomUUID(), ...drawGachaPrompt() };
@@ -181,11 +209,16 @@ export function createWebGachaRoutes(
     });
     const ticket = await c.var.tokens.issue(
       "ticket",
-      { user: session.user, session: session.id, draft },
+      { user: session.user, session: session.id, displayName, draft },
       draftTTL,
     );
     const { theme, format, rule } = draw;
-    return c.json({ prompt: { theme, format, rule }, ticket });
+    return c.json({
+      prompt: { theme, format, rule },
+      ticket,
+      displayName,
+      accountRevision: session.id,
+    });
   });
 
   routes.post("/confirm", async (c) => {
@@ -200,13 +233,27 @@ export function createWebGachaRoutes(
       });
     const challenger = await getChallenger(c.var.cfg, session.user);
     const result = await db(c)((client) =>
-      startWebChallenge(client, session.user, claims.draft, challenger),
+      startWebChallenge(client, session.user, claims.draft, challenger, claims.displayName),
     );
     const challengeId = result.active.id;
     if (!result.started) return c.json({ challengeId, notification: "already_started" });
     publishChallenges(c);
     const notification = await announceStart(c.var.cfg, result.active, challenger);
     return c.json({ challengeId, notification });
+  });
+
+  routes.post("/retire", async (c) => {
+    const session = await requireSession(c);
+    const { challengeId, accountRevision } = validateInput(retirement, await parseJsonBody(c));
+    if (session.id !== accountRevision)
+      throw new AppError({
+        statusCode: 409,
+        code: "CONFLICT",
+        message: "ログイン中のアカウントが変わりました。ガチャを開き直してください。",
+      });
+    await db(c)((client) => retireWebChallenge(client, session.user, challengeId));
+    publishChallenges(c);
+    return c.json({ retired: true });
   });
 
   return routes;

@@ -255,3 +255,23 @@
     transform: rotate(360deg);
   }
 }
+
+.account {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.2rem 0.65rem;
+  border-top: 1px solid #454b69;
+  margin-top: 0.7rem;
+  padding-top: 0.35rem;
+  color: #d4d8ec;
+  font-size: 0.77rem;
+}
+.account span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.account button {
+  min-height: 44px;
+}

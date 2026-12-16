@@ -6,11 +6,14 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Button } from "./ui/button";
 import { LogGachaMachine } from "./log-gacha-machine";
 import {
+  isSameLogGachaSession,
   LogGachaRequestError,
   makeLogGachaClient,
+  submitReviewedLogGachaDraft,
   type LogGachaClient,
+  type LogGachaDraft,
   type LogGachaResult,
-  type LogPrompt,
+  type LogGachaSession,
 } from "../lib/log-gacha-client";
 import styles from "./log-gacha.module.css";
 
@@ -19,6 +22,16 @@ const DRAW_MS = 1150;
 const OPEN_MS = 850;
 type Phase = "idle" | "drawing" | "capsule" | "opening" | "revealed";
 type Auth = "checking" | "signed-in" | "signed-out" | "unavailable";
+type Action = "draw" | "confirm" | "retire" | "logout";
+type Account = Extract<LogGachaSession, { authenticated: true }>;
+const identityChanged = "ログイン中のアカウントが変わりました。お題を引き直してください。";
+const isBlockingAction = (action: Action | null) => action !== null && action !== "draw";
+
+export function logGachaConfirmationMessage(result: LogGachaResult) {
+  return result.notification === "sent"
+    ? "開発中として掲載しました。"
+    : "開発中として掲載されています。Discordへの通知は確認できませんでした。";
+}
 
 export function logGachaEntry(search: string) {
   const params = new URLSearchParams(search);
@@ -140,10 +153,10 @@ function CapsuleButton({
 
 export function LogGacha({
   client = productionClient,
-  onChallengeStarted,
+  onChallengeChanged,
 }: {
   client?: LogGachaClient;
-  onChallengeStarted?: () => void;
+  onChallengeChanged?: () => void;
 }) {
   const titleId = useId();
   const disclosureId = useId();
@@ -152,35 +165,38 @@ export function LogGacha({
   const capsule = useRef<HTMLButtonElement>(null);
   const resultHeading = useRef<HTMLHeadingElement>(null);
   const audio = useRef<AudioContext | null>(null);
-  const action = useRef<"draw" | "confirm" | null>(null);
+  const action = useRef<Action | null>(null);
   const generation = useRef(0);
   const openCheck = useRef(false);
   const reduced = useReducedMotion() === true;
   const [auth, setAuth] = useState<Auth>("checking");
-  const [displayName, setDisplayName] = useState("");
+  const [account, setAccount] = useState<Account | null>(null);
   const [phase, setPhase] = useState<Phase>("idle");
-  const [prompt, setPrompt] = useState<{ prompt: LogPrompt; ticket: string }>();
+  const [prompt, setPrompt] = useState<LogGachaDraft>();
   const [started, setStarted] = useState<LogGachaResult>();
-  const [pending, setPending] = useState<"draw" | "confirm" | null>(null);
+  const [confirmRetirement, setConfirmRetirement] = useState(false);
+  const [pending, setPending] = useState<Action | null>(null);
   const [opened, setOpened] = useState(false);
   const [muted, setMuted] = useState(true);
   const [message, setMessage] = useState("");
 
+  const applySession = useCallback((result: LogGachaSession) => {
+    setAuth(result.authenticated ? "signed-in" : "signed-out");
+    setAccount(result.authenticated ? result : null);
+  }, []);
+
   const checkSession = useCallback(
     async (epoch: number) => {
       setAuth("checking");
-      setDisplayName("");
+      setAccount(null);
       try {
         const result = await client.session();
-        if (generation.current === epoch) {
-          setAuth(result.authenticated ? "signed-in" : "signed-out");
-          setDisplayName(result.authenticated ? (result.displayName ?? "") : "");
-        }
+        if (generation.current === epoch) applySession(result);
       } catch {
         if (generation.current === epoch) setAuth("unavailable");
       }
     },
-    [client],
+    [applySession, client],
   );
 
   const open = useCallback(
@@ -192,6 +208,7 @@ export function LogGacha({
       setPhase("idle");
       setPrompt(undefined);
       setStarted(undefined);
+      setConfirmRetirement(false);
       setPending(null);
       action.current = null;
       setOpened(true);
@@ -266,7 +283,12 @@ export function LogGacha({
 
   const handleError = (error: unknown) => {
     if (error instanceof LogGachaRequestError) {
-      if (error.status === 401) setAuth("signed-out");
+      if (error.status === 401) {
+        applySession({ authenticated: false });
+        setPrompt(undefined);
+        setPhase("idle");
+        setConfirmRetirement(false);
+      }
       setMessage(error.message);
     } else setMessage("通信を確認できませんでした。もう一度お試しください。");
   };
@@ -275,6 +297,8 @@ export function LogGacha({
     if (
       action.current ||
       auth !== "signed-in" ||
+      !account ||
+      account.activeChallenge ||
       started ||
       (phase !== "idle" && phase !== "revealed")
     )
@@ -287,10 +311,26 @@ export function LogGacha({
     try {
       const next = await client.draw();
       if (generation.current !== epoch) return;
+      if (!isSameLogGachaSession(next, account)) {
+        setMessage("ログイン中のアカウントが変わりました。決定前に表示名を確認してください。");
+      }
+      setAccount({
+        authenticated: true,
+        accountRevision: next.accountRevision,
+        displayName: next.displayName,
+        activeChallenge: null,
+      });
       setPrompt(next);
       setPhase(logGachaPhase(phase, "draw", reduced));
     } catch (error) {
-      if (generation.current === epoch) handleError(error);
+      if (generation.current === epoch) {
+        handleError(error);
+        if (error instanceof LogGachaRequestError && error.status === 409) {
+          setPrompt(undefined);
+          setPhase("idle");
+          await checkSession(epoch);
+        }
+      }
     } finally {
       if (generation.current === epoch) {
         action.current = null;
@@ -311,15 +351,18 @@ export function LogGacha({
     setPending("confirm");
     setMessage("");
     try {
-      const result = await client.confirm(prompt.ticket);
+      const outcome = await submitReviewedLogGachaDraft(client, prompt);
       if (generation.current !== epoch) return;
-      setStarted(result);
-      setMessage(
-        result.notification === "failed"
-          ? "開発中として掲載しました。Discordへの通知は確認できませんでした。"
-          : "開発中として掲載しました。",
-      );
-      onChallengeStarted?.();
+      if (outcome.kind === "session-changed") {
+        applySession(outcome.session);
+        setPrompt(undefined);
+        setPhase("idle");
+        setMessage(identityChanged);
+        return;
+      }
+      setStarted(outcome.result);
+      setMessage(logGachaConfirmationMessage(outcome.result));
+      onChallengeChanged?.();
     } catch (error) {
       if (generation.current === epoch) handleError(error);
     } finally {
@@ -329,6 +372,62 @@ export function LogGacha({
       }
     }
   };
+
+  const logout = async () => {
+    if (action.current || auth !== "signed-in") return;
+    const epoch = generation.current;
+    action.current = "logout";
+    setPending("logout");
+    try {
+      await client.logout();
+      if (generation.current !== epoch) return;
+      applySession({ authenticated: false });
+      setPrompt(undefined);
+      setPhase("idle");
+      setStarted(undefined);
+      setConfirmRetirement(false);
+      setMessage("別のアカウントを使う場合は、Discordで切り替えてからログインしてください。");
+    } catch (error) {
+      if (generation.current === epoch) handleError(error);
+    } finally {
+      if (generation.current === epoch) {
+        action.current = null;
+        setPending(null);
+      }
+    }
+  };
+
+  const retire = async () => {
+    const active = account?.activeChallenge;
+    if (action.current || !account || !active || !confirmRetirement) return;
+    const epoch = generation.current;
+    action.current = "retire";
+    setPending("retire");
+    setMessage("");
+    try {
+      await client.retire(active.id, account.accountRevision);
+      if (generation.current !== epoch) return;
+      setAccount({ ...account, activeChallenge: null });
+      setConfirmRetirement(false);
+      setMessage("挑戦をリタイアしました。");
+      onChallengeChanged?.();
+    } catch (error) {
+      if (generation.current === epoch) {
+        handleError(error);
+        if (error instanceof LogGachaRequestError && error.status === 409) {
+          setConfirmRetirement(false);
+          await checkSession(epoch);
+        }
+      }
+    } finally {
+      if (generation.current === epoch) {
+        action.current = null;
+        setPending(null);
+      }
+    }
+  };
+
+  const active = auth === "signed-in" ? account?.activeChallenge : null;
 
   return (
     <div className={styles.launch}>
@@ -346,7 +445,7 @@ export function LogGacha({
         className={styles.dialog}
         aria-labelledby={titleId}
         onCancel={(event) => {
-          if (action.current === "confirm") event.preventDefault();
+          if (isBlockingAction(action.current)) event.preventDefault();
         }}
         onClose={() => {
           generation.current++;
@@ -375,14 +474,14 @@ export function LogGacha({
               size="icon"
               type="button"
               aria-label="お題ガチャを閉じる"
-              disabled={pending === "confirm"}
+              disabled={isBlockingAction(pending)}
               onClick={() => modal.current?.close()}
             >
               ×
             </Button>
           </div>
         </header>
-        {opened && phase !== "revealed" && (
+        {opened && phase !== "revealed" && !active && (
           <div className={styles.machineStage}>
             <motion.div
               className={styles.apparatus}
@@ -421,7 +520,13 @@ export function LogGacha({
                 ? "お題を抽選しています…"
                 : pending === "confirm"
                   ? "お題を登録しています…"
-                  : stageStatus[phase])}
+                  : pending === "retire"
+                    ? "挑戦を終了しています…"
+                    : pending === "logout"
+                      ? "LOGからログアウトしています…"
+                      : active
+                        ? "開発中の挑戦があります。"
+                        : stageStatus[phase])}
         </p>
         {phase === "revealed" && prompt && (
           <section className={styles.results} aria-label="抽選結果">
@@ -466,7 +571,7 @@ export function LogGacha({
             接続を再確認
           </Button>
         )}
-        {auth === "signed-in" && phase === "idle" && (
+        {auth === "signed-in" && phase === "idle" && !active && (
           <Button
             className={styles.primary}
             disabled={pending !== null}
@@ -476,12 +581,55 @@ export function LogGacha({
             ハンドルを回す
           </Button>
         )}
-        {auth === "signed-in" && phase === "revealed" && (
+        {active && (
+          <section className={styles.results} aria-label="開発中の挑戦">
+            <h3 className={styles.resultTitle}>開発中の挑戦</h3>
+            <p>{[active.theme, active.format, active.rule].join(" × ")}</p>
+            {confirmRetirement ? (
+              <>
+                <p id={disclosureId} className={styles.disclosure}>
+                  リタイアすると、このお題はギャラリーの開発中一覧から取り除かれます。
+                </p>
+                <div className={styles.actions}>
+                  <Button
+                    variant="destructive"
+                    type="button"
+                    disabled={pending !== null}
+                    aria-describedby={disclosureId}
+                    onClick={() => void retire()}
+                  >
+                    リタイアを確定
+                  </Button>
+                  <Button
+                    variant="outline"
+                    className={styles.secondary}
+                    type="button"
+                    disabled={pending !== null}
+                    onClick={() => setConfirmRetirement(false)}
+                  >
+                    やめる
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <Button
+                className={styles.secondary}
+                variant="outline"
+                type="button"
+                disabled={pending !== null}
+                onClick={() => setConfirmRetirement(true)}
+              >
+                リタイアする
+              </Button>
+            )}
+          </section>
+        )}
+        {phase === "revealed" && auth === "signed-in" && (
           <>
             <p className={styles.disclosure} id={disclosureId}>
-              {displayName && (
+              {prompt && (
                 <>
-                  ログイン中：<strong>{displayName}</strong>。{" "}
+                  このお題を <strong>{prompt.displayName}</strong> の挑戦として登録します。{" "}
                 </>
               )}
               決定すると、Discordの表示名・アバター・お題・開始時刻がギャラリーに公開され、Discordにも挑戦開始を通知します。
@@ -507,6 +655,20 @@ export function LogGacha({
               </Button>
             </div>
           </>
+        )}
+        {auth === "signed-in" && account && (
+          <footer className={styles.account}>
+            <span>ログイン中：{account.displayName}</span>
+            <Button
+              variant="ghost"
+              size="sm"
+              type="button"
+              disabled={pending !== null}
+              onClick={() => void logout()}
+            >
+              ログアウト
+            </Button>
+          </footer>
         )}
       </dialog>
     </div>

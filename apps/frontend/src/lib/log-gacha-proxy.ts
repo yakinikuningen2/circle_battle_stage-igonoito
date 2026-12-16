@@ -5,6 +5,7 @@ const modes = {
   draw: "POST",
   confirm: "POST",
   logout: "POST",
+  retire: "POST",
 } as const;
 type Mode = keyof typeof modes;
 const cookies = new Set([

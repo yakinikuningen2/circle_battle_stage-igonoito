@@ -11,13 +11,14 @@
 
 ## 登録と検証
 
-`GET /api/gacha/login` → Discord → `GET /api/gacha/callback` は state と PKCE を使用し、成功後は LOG のモーダルに戻ります。HttpOnly セッションは 30 分。セッションの確認は `GET /api/gacha/session`、ブラウザの Cookie 破棄は `POST /api/gacha/logout`。POST はすべて LOG の Origin と JSON が必須です。
+`GET /api/gacha/login` → Discord → `GET /api/gacha/callback` は state と PKCE を使用し、成功後は LOG のモーダルに戻ります。HttpOnly セッションは 30 分。本人確認と挑戦開始の権限判定を分け、開始権限を失った本人も Web から既存挑戦を終了できます。セッションの確認は `GET /api/gacha/session`、ブラウザの Cookie 破棄は `POST /api/gacha/logout`。POST はすべて LOG の Origin と JSON が必須です。
 
 1. `POST /api/gacha/draw` に `{}` を送り、候補と 15 分間有効な本人専用のチケットを受け取ります。引き直し・閉じるだけでは DB 書き込みや通知はありません。
-2. 決定時だけ `POST /api/gacha/confirm` に `{ "ticket": "…" }` を送信。サーバー所属とロールを再確認し、既存の `gacha_players` を行ロックして登録します。DB 変更用マイグレーションは不要です。
-3. Staging では許可されたテストユーザーとチャンネルで、お題・表示名・開始時刻が「開発中」一覧に出ること、Discord の通知が一件であることを確認します。既存の `/challenge` と作品登録の処理を引き続き使えます。
+2. 決定時だけ `POST /api/gacha/confirm` に `{ "ticket": "…" }` を送信。サーバー所属とロールを再確認し、既存の `gacha_players` を行ロックして登録します。抽選時に表示した Discord 表示名が変更されていれば引き直しが必要です。DB 変更用マイグレーションは不要です。
+3. Web のリタイアは `POST /api/gacha/retire`。セッションで本人を特定し、セッション識別子と対象の挑戦 ID が両方一致する場合だけ終了します。Discord への追加通知は行いません。
+4. Staging では許可されたテストユーザーとチャンネルで、お題・表示名・開始時刻が「開発中」一覧に出ること、Discord の通知が一件であることを確認します。既存の `/challenge` と作品登録の処理を引き続き使えます。
 
-コミット後の Discord 通知はベストエフォートです。レスポンスの `notification` は `sent`（送信成功）、`failed`（失敗または到達不明）、`already_started`（同じ確認の再送）です。同じ挑戦の再送では登録も通知もしません。通信断やプロセス停止を越えた通知の永続再送は保証しません。
+コミット後の Discord 通知はベストエフォートです。レスポンスの `notification` は `sent`（送信成功）、`failed`（失敗または到達不明）、`already_started`（同じ確認の再送）です。Discord の一時障害やタイムアウト、短いレート制限の際は、同じ nonce で通知を一度だけ再試行します（Discord 側で重複抑止）。同じ挑戦の確定を再送しても登録と別の通知は行いません。長い障害やプロセス停止を越えた通知の永続再送は保証しません。
 
 ## 切り戻し
 
