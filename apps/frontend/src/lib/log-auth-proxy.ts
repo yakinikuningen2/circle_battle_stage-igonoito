@@ -1,5 +1,6 @@
 import { parseLogAuthSession } from "./log-auth-client";
 
+const callbackLimits = { code: 512, state: 1024, error: 128, iss: 1024 } as const;
 const modes = {
   session: "GET",
   login: "GET",
@@ -21,8 +22,7 @@ const fail = (status: number) =>
   );
 const localhost = (host: string) => ["127.0.0.1", "localhost", "[::1]"].includes(host);
 
-// Next dev may canonicalize the request URL's loopback alias; the backend
-// still sees and validates the original browser Origin against LOG_WEB_ORIGIN.
+// Next dev may canonicalize the request URL's loopback alias.
 function matchesLogOrigin(raw: string | null, destination: URL) {
   if (raw === destination.origin) return true;
   if (!raw || destination.protocol !== "http:" || !localhost(destination.hostname)) return false;
@@ -67,10 +67,10 @@ function outboundCookies(headers: Headers) {
   const single = headers.get("Set-Cookie");
   return single ? [single] : [];
 }
-async function limitBody(request: Request) {
+async function limitBody(request: Request, maxBytes: number) {
   const reader = request.body?.getReader();
   if (!reader) return null;
-  const body = new Uint8Array(8192);
+  const body = new Uint8Array(maxBytes);
   let n = 0;
   try {
     while (true) {
@@ -87,11 +87,45 @@ async function limitBody(request: Request) {
     reader.releaseLock();
   }
 }
-const navigationError = () =>
+const navigationError = (reason: "signin" | "unavailable" = "unavailable") =>
   new Response(null, {
     status: 303,
-    headers: { ...replyHeaders, Location: "/?authError=unavailable" },
+    headers: { ...replyHeaders, Location: "/?authError=" + reason },
   });
+
+async function localLogout(request: Request, url: URL, local: boolean) {
+  const origin = request.headers.get("Origin");
+  const fetchSite = request.headers.get("Sec-Fetch-Site");
+  if (
+    !matchesLogOrigin(origin, url) ||
+    (fetchSite !== null && fetchSite !== "same-origin") ||
+    !/^application\/json(?:\s*;|$)/i.test(request.headers.get("Content-Type") ?? "")
+  )
+    return fail(403);
+  try {
+    const body = await limitBody(request, 1024);
+    const parsed: unknown = body === null ? null : JSON.parse(body);
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      Array.isArray(parsed) ||
+      Object.keys(parsed).length
+    )
+      return fail(400);
+  } catch {
+    return fail(400);
+  }
+  const headers = new Headers(replyHeaders);
+  // Session/state are host-only, stateless cookies. Expire them even if Backend is down.
+  for (const name of cookies) {
+    if (allowedCookie(name, local))
+      headers.append(
+        "Set-Cookie",
+        `${name}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${local ? "" : "; Secure"}`,
+      );
+  }
+  return Response.json({ authenticated: false }, { headers });
+}
 
 function safeRedirect(raw: string | null, destination: URL, mode: Mode) {
   if (!raw) return null;
@@ -132,10 +166,11 @@ export async function forwardLogAuth(
   if (request.method !== modes[mode]) return fail(405);
   const navigating = mode === "login" || mode === "callback";
   const requestFailed = (status: number) => (navigating ? navigationError() : fail(status));
-  const base = backendOrigin(backendBase);
-  if (!base) return requestFailed(503);
   const url = new URL(request.url);
   const local = url.protocol === "http:" && localhost(url.hostname);
+  if (mode === "logout") return localLogout(request, url, local);
+  const base = backendOrigin(backendBase);
+  if (!base) return requestFailed(503);
   const target = new URL("/api/auth/" + mode, base);
   const headers = new Headers({ Accept: "application/json" });
   const cookie = (request.headers.get("Cookie") ?? "")
@@ -147,29 +182,22 @@ export async function forwardLogAuth(
   if (cookie) headers.set("Cookie", cookie);
   let body: string | undefined;
   try {
-    if (request.method === "POST") {
-      const origin = request.headers.get("Origin");
-      if (
-        !origin ||
-        !matchesLogOrigin(origin, url) ||
-        !/^application\/json(?:\s*;|$)/i.test(request.headers.get("Content-Type") ?? "")
-      )
-        return fail(403);
-      headers.set("Origin", origin);
-      headers.set("Content-Type", "application/json");
-      const result = await limitBody(request);
-      if (result === null) return fail(400);
-      body = result;
-    }
     if (mode === "callback") {
-      for (const k of ["code", "state", "error", "iss"] as const) {
-        const all = url.searchParams.getAll(k);
-        if (all.length > 1 || all.some((value) => value.length > 1024)) return requestFailed(400);
-        if (all[0]) target.searchParams.set(k, all[0]);
+      const fields: Record<string, string> = {};
+      for (const [key, max] of Object.entries(callbackLimits)) {
+        const values = url.searchParams.getAll(key);
+        if (values.length > 1 || (values[0]?.length ?? 0) > max) return navigationError("signin");
+        if (values.length) fields[key] = values[0];
       }
+      // Browser GET is required by OAuth; send sensitive callback data only in the relay body.
+      const localHost = local ? request.headers.get("Host") : null;
+      const browserOrigin = localHost ? "http://" + localHost : url.origin;
+      headers.set("Origin", matchesLogOrigin(browserOrigin, url) ? browserOrigin : url.origin);
+      headers.set("Content-Type", "application/json");
+      body = JSON.stringify(fields);
     }
     const upstream = await fetcher(target, {
-      method: request.method,
+      method: mode === "callback" ? "POST" : request.method,
       headers,
       body,
       redirect: "manual",
@@ -198,7 +226,6 @@ export async function forwardLogAuth(
     if (!(upstream.headers.get("Content-Type") ?? "").match(/^application\/json(?:\s*;|$)/i))
       return fail(502);
     const session = parseLogAuthSession(await upstream.json());
-    if (mode === "logout" && session.authenticated) return fail(502);
     return Response.json(session, { status: upstream.status, headers: resultHeaders });
   } catch {
     // OAuth code, cookies and upstream details must not end up in logs.

@@ -18,6 +18,14 @@ import { validateInput } from "../utils/validate-input";
 const stateSeconds = 5 * 60;
 const sessionSeconds = 30 * 60;
 const empty = z.object({}).strict();
+const callbackBody = z
+  .object({
+    code: z.string().max(512).optional(),
+    state: z.string().max(1024).optional(),
+    error: z.string().max(128).optional(),
+    iss: z.string().max(1024).optional(),
+  })
+  .strict();
 
 function cookies(c: Context<BackendAppEnv>, origin: string) {
   const secure = origin.startsWith("https://");
@@ -76,19 +84,33 @@ export function createDiscordAuthRoutes(envReader: RuntimeEnvReader) {
     return c.redirect("https://discord.com/oauth2/authorize?" + query.toString(), 303);
   });
 
-  routes.get("/callback", async (c) => {
+  // The browser's Discord callback is GET on the Web origin. That server relays
+  // approved fields as JSON so Backend invocation logs do not include OAuth data in the URL.
+  routes.post("/callback", bodyLimit({ maxSize: 16_384 }), async (c) => {
     const config = getConfig(c);
     if (!config) throw unavailable();
+    if (c.req.header("Origin") !== config.LOG_WEB_ORIGIN)
+      throw new AppError({
+        statusCode: 403,
+        code: "FORBIDDEN",
+        message: "LOGから操作してください。",
+      });
+    if (
+      new URL(c.req.url).search ||
+      !/^application\/json(?:\s*;|$)/i.test(c.req.header("Content-Type") ?? "")
+    )
+      throw new AppError({ statusCode: 400, code: "BAD_REQUEST", message: "JSONが必要です。" });
+    const parsed = callbackBody.safeParse(await parseJsonBody(c));
+    if (!parsed.success)
+      throw new AppError({ statusCode: 400, code: "BAD_REQUEST", message: "入力値が不正です。" });
+
+    const { code, state, error, iss } = parsed.data;
     const tokens = await createLogAuthTokens(config);
     const jar = cookies(c, config.LOG_WEB_ORIGIN);
     const root = config.LOG_WEB_ORIGIN + "/";
     const saved = await tokens.readState(jar.get("state"));
-    const params = new URL(c.req.url).searchParams;
-    if (["code", "state", "iss", "error"].some((key) => params.getAll(key).length > 1))
-      return c.redirect(root + "?authError=signin", 303);
     // An unmatched or expired callback must not clear another tab's login/state.
-    if (!saved || saved.state !== params.get("state"))
-      return c.redirect(root + "?authError=signin", 303);
+    if (!saved || saved.state !== state) return c.redirect(root + "?authError=signin", 303);
     jar.set("state");
     const fail = (reason: "signin" | "forbidden" | "unavailable") => {
       // After a genuine OAuth attempt, never leave an older profile signed in
@@ -96,14 +118,7 @@ export function createDiscordAuthRoutes(envReader: RuntimeEnvReader) {
       jar.set("session");
       return c.redirect(root + "?authError=" + reason, 303);
     };
-    const code = params.get("code");
-    const issuer = params.get("iss");
-    if (
-      params.has("error") ||
-      !code ||
-      code.length > 512 ||
-      (issuer !== null && issuer !== "https://discord.com")
-    )
+    if (error !== undefined || !code || (iss !== undefined && iss !== "https://discord.com"))
       return fail("signin");
 
     try {

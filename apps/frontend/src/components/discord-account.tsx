@@ -12,25 +12,30 @@ import styles from "./discord-account.module.css";
 
 const client = makeLogAuthClient();
 const refreshIntervalMs = 60_000;
+type AccountState = LogAuthSession | "checking" | "unavailable";
 
 export function DiscordAccount({ pathname }: { pathname: string }) {
-  const [session, setSession] = useState<LogAuthSession>(guestSession);
-  const [notice, setNotice] = useState("");
+  const [session, setSession] = useState<AccountState>("checking");
+  const [callbackNotice, setCallbackNotice] = useState("");
+  const [logoutNotice, setLogoutNotice] = useState("");
   const [pending, setPending] = useState(false);
+  const noticePath = useRef<string | null>(null);
   const sessionRequest = useRef<AbortController | null>(null);
   const signingOut = useRef(false);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (preserveCallbackNotice = false) => {
     if (signingOut.current) return;
     sessionRequest.current?.abort();
     const request = new AbortController();
     sessionRequest.current = request;
     try {
       const next = await client.session(request.signal);
-      if (!request.signal.aborted) setSession(next);
+      if (request.signal.aborted) return;
+      setSession(next);
+      if (next.authenticated && !preserveCallbackNotice) setCallbackNotice("");
     } catch {
-      // Auth must never block the public gallery, even if the auth service is down.
-      if (!request.signal.aborted) setSession(guestSession);
+      // A failed check is not confirmation that the local session has expired.
+      if (!request.signal.aborted) setSession("unavailable");
     } finally {
       if (sessionRequest.current === request) sessionRequest.current = null;
     }
@@ -39,10 +44,14 @@ export function DiscordAccount({ pathname }: { pathname: string }) {
   useEffect(() => {
     const result = readAuthNotice(new URL(window.location.href));
     if (result) {
-      setNotice(result.message);
+      noticePath.current = result.message ? pathname : null;
+      setCallbackNotice(result.message);
       window.history.replaceState(window.history.state, "", result.path);
+    } else if (noticePath.current !== pathname) {
+      noticePath.current = null;
+      setCallbackNotice("");
     }
-    void refresh();
+    void refresh(noticePath.current === pathname);
   }, [pathname, refresh]);
 
   useEffect(() => {
@@ -65,20 +74,24 @@ export function DiscordAccount({ pathname }: { pathname: string }) {
     };
   }, [refresh]);
 
+  const unavailable = session === "unavailable";
+  const signedIn = typeof session !== "string" && session.authenticated;
+  const shouldPoll = signedIn || unavailable;
   useEffect(() => {
-    if (!session.authenticated) return;
+    if (!shouldPoll) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState !== "hidden") void refresh();
     }, refreshIntervalMs);
     return () => window.clearInterval(timer);
-  }, [session.authenticated, refresh]);
+  }, [shouldPoll, refresh]);
 
   async function signOut() {
     if (signingOut.current) return;
     signingOut.current = true;
     sessionRequest.current?.abort();
     setPending(true);
-    setNotice("");
+    setCallbackNotice("");
+    setLogoutNotice("");
     try {
       await client.logout();
       setSession(guestSession);
@@ -89,7 +102,7 @@ export function DiscordAccount({ pathname }: { pathname: string }) {
         // Storage can be denied; focus and visibility still refresh the session.
       }
     } catch {
-      setNotice("ログアウトを確認できませんでした。もう一度お試しください。");
+      setLogoutNotice("ログアウトを確認できませんでした。もう一度お試しください。");
     } finally {
       signingOut.current = false;
       setPending(false);
@@ -99,22 +112,33 @@ export function DiscordAccount({ pathname }: { pathname: string }) {
   return (
     <div className={styles.account}>
       <div className={styles.controls}>
-        {session.authenticated ? (
-          <>
-            <span className={styles.displayName} title={session.displayName}>
-              <span className="sr-only">Discordログイン中：</span>
-              {session.displayName}
-            </span>
-            <button
-              className={styles.action}
-              type="button"
-              onClick={() => void signOut()}
-              disabled={pending}
-            >
-              ログアウト
-            </button>
-          </>
-        ) : (
+        {signedIn && (
+          <span className={styles.displayName} title={session.displayName}>
+            <span className="sr-only">Discordログイン中：</span>
+            {session.displayName}
+          </span>
+        )}
+        {unavailable && (
+          <button
+            className={styles.action}
+            type="button"
+            onClick={() => void refresh()}
+            disabled={pending}
+          >
+            再確認
+          </button>
+        )}
+        {(signedIn || unavailable) && (
+          <button
+            className={styles.action}
+            type="button"
+            onClick={() => void signOut()}
+            disabled={pending}
+          >
+            ログアウト
+          </button>
+        )}
+        {typeof session !== "string" && !session.authenticated && (
           // Use full navigation for OAuth; a client-router prefetch would start login.
           // eslint-disable-next-line @next/next/no-html-link-for-pages
           <a href="/api/auth/login" className={styles.action}>
@@ -122,9 +146,9 @@ export function DiscordAccount({ pathname }: { pathname: string }) {
           </a>
         )}
       </div>
-      {notice && (
+      {(callbackNotice || logoutNotice || unavailable) && (
         <p className={styles.notice} role="status">
-          {notice}
+          {logoutNotice || callbackNotice || "ログイン状況を確認できませんでした。"}
         </p>
       )}
     </div>

@@ -99,8 +99,16 @@ function fixture() {
       browserCookie: stateCookie.split(";", 1)[0],
     };
   };
-  const callback = (state: string, cookie: string, query = "code=mock-code") =>
-    get("callback?" + query + "&state=" + encodeURIComponent(state), cookie);
+  const callback = (
+    state: string,
+    cookie: string,
+    fields: Record<string, string> = { code: "mock-code" },
+  ) =>
+    request("/api/auth/callback", {
+      method: "POST",
+      headers: { Cookie: cookie, Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ ...fields, state }),
+    });
   const authorize = async () => {
     const start = await begin();
     const res = await callback(start.state, start.browserCookie);
@@ -147,6 +155,7 @@ describe("LOG共通のDiscord認証", () => {
     expect(link.searchParams.has("returnTo")).toBe(false);
     expect(link.href).not.toContain("mock-app-secret");
     const body = t.api.mock.calls[0][1].body as URLSearchParams;
+    expect(body.get("code")).toBe("mock-code");
     const verifier = body.get("code_verifier")!;
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
     expect(link.searchParams.get("code_challenge")).toBe(Buffer.from(digest).toString("base64url"));
@@ -202,17 +211,64 @@ describe("LOG共通のDiscord認証", () => {
     const unmatched = await t.callback("unmatched", browserCookie);
     expect(unmatched.headers.get("Location")).toBe(origin + "/?authError=signin");
     expect(unmatched.headers.getSetCookie()).toHaveLength(0);
-    const cancelled = await t.callback(state, browserCookie, "error=access_denied");
+    const cancelled = await t.callback(state, browserCookie, { error: "access_denied" });
     expect(cancelled.headers.get("Location")).toBe(origin + "/?authError=signin");
     expect(cancelled.headers.getSetCookie().every((value) => value.includes("Max-Age=0"))).toBe(
       true,
     );
-    const wrongIssuer = await t.callback(
-      state,
-      browserCookie,
-      "code=mock-code&iss=https%3A%2F%2Fexample.test",
-    );
+    const wrongIssuer = await t.callback(state, browserCookie, {
+      code: "mock-code",
+      iss: "https://example.test",
+    });
     expect(wrongIssuer.headers.get("Location")).toBe(origin + "/?authError=signin");
+    expect(wrongIssuer.headers.getSetCookie()).toHaveLength(2);
+    expect(t.api).not.toHaveBeenCalled();
+  });
+
+  it("accepts only a bounded JSON callback from the configured Web origin", async () => {
+    const t = fixture();
+    const { state, browserCookie } = await t.begin();
+    const path = "/api/auth/callback";
+    const body = JSON.stringify({ state, code: "mock-code" });
+    const headers = {
+      Cookie: browserCookie,
+      Origin: origin,
+      "Content-Type": "application/json",
+    };
+    const reject = async (res: Response, status: number) => {
+      expect(res.status).toBe(status);
+      expect(res.headers.getSetCookie()).toHaveLength(0);
+      expect(await res.text()).not.toMatch(/mock-code|mock-app-secret/);
+    };
+    await reject(await t.get("callback", browserCookie), 404);
+    await reject(
+      await t.request(path + "?source=unexpected", { method: "POST", headers, body }),
+      400,
+    );
+    await reject(
+      await t.request(path, {
+        method: "POST",
+        headers: { ...headers, Origin: "https://other.example.test" },
+        body,
+      }),
+      403,
+    );
+    await reject(
+      await t.request(path, {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "text/plain" },
+        body,
+      }),
+      400,
+    );
+    for (const invalid of [
+      "{",
+      "null",
+      JSON.stringify({ state, code: ["mock-code"] }),
+      JSON.stringify({ state, code: "mock-code", error_description: "should not be accepted" }),
+    ])
+      await reject(await t.request(path, { method: "POST", headers, body: invalid }), 400);
+    await reject(await t.request(path, { method: "POST", headers, body: " ".repeat(16_385) }), 413);
     expect(t.api).not.toHaveBeenCalled();
   });
 
