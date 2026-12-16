@@ -1,16 +1,11 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { GALLERY_RESET_EVENT, GALLERY_SEARCH_STORAGE_KEY } from "@/lib/gallery-filters";
+import { GALLERY_RESET_EVENT } from "@/lib/gallery-filters";
 
 export function SiteHeader() {
   const pathname = usePathname();
   const handleHomeReset = () => {
-    try {
-      window.sessionStorage.removeItem(GALLERY_SEARCH_STORAGE_KEY);
-    } catch {
-      // sessionStorage が使えない環境は無視する
-    }
     if (pathname === "/") {
       window.dispatchEvent(new Event(GALLERY_RESET_EVENT));
     }

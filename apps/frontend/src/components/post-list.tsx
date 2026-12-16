@@ -9,7 +9,6 @@ import { TagFilter } from "@/components/tag-filter";
 import {
   buildGalleryFilterSearch,
   GALLERY_RESET_EVENT,
-  GALLERY_SEARCH_STORAGE_KEY,
   parseGalleryFilterSearch,
 } from "@/lib/gallery-filters";
 import { PostEvents } from "@/lib/post-events";
@@ -21,7 +20,6 @@ const MAX_QUICK_TAG_PILLS = 7;
 export {
   buildGalleryFilterSearch,
   GALLERY_RESET_EVENT,
-  GALLERY_SEARCH_STORAGE_KEY,
   parseGalleryFilterSearch,
   type GalleryFilterState,
 } from "@/lib/gallery-filters";
@@ -75,7 +73,7 @@ export function filterPosts(
         const tagToken = token.slice(1);
         if (!tagToken) return normalizedTags.length > 0;
         return (
-          normalizedTags.some((value) => value.includes(tagToken)) ||
+          normalizedTags.some((value) => value === tagToken) ||
           searchableFields.some((field) => field.includes(token))
         );
       }
@@ -88,8 +86,9 @@ export function getPostTags(posts: PostResponse[]): string[] {
   const tags = new Map<string, string>();
   for (const post of posts) {
     for (const tag of post.tags) {
-      const key = tag.toLocaleLowerCase();
-      if (tag && !tags.has(key)) tags.set(key, tag);
+      const label = tag.trim();
+      const key = normalizeSearchText(label);
+      if (key && !tags.has(key)) tags.set(key, label);
     }
   }
   return [...tags.values()].sort((a, b) => a.localeCompare(b, "ja"));
@@ -99,13 +98,14 @@ function getQuickFilterTags(posts: PostResponse[]): string[] {
   const counts = new Map<string, { label: string; count: number }>();
   for (const post of posts) {
     for (const tag of post.tags) {
-      if (!tag) continue;
-      const key = tag.toLocaleLowerCase();
+      const label = tag.trim();
+      const key = normalizeSearchText(label);
+      if (!key) continue;
       const existing = counts.get(key);
       if (existing) {
         existing.count += 1;
       } else {
-        counts.set(key, { label: tag, count: 1 });
+        counts.set(key, { label, count: 1 });
       }
     }
   }
@@ -310,16 +310,10 @@ export function PostList() {
 
   useEffect(() => {
     if (!filtersReady) return;
-    const nextSearch = buildGalleryFilterSearch({ query, status, tag, gachaOnly });
-    try {
-      if (nextSearch) {
-        window.sessionStorage.setItem(GALLERY_SEARCH_STORAGE_KEY, nextSearch);
-      } else {
-        window.sessionStorage.removeItem(GALLERY_SEARCH_STORAGE_KEY);
-      }
-    } catch {
-      // sessionStorage が使えない環境でも絞り込み動作を継続する
-    }
+    const nextSearch = buildGalleryFilterSearch(
+      { query, status, tag, gachaOnly },
+      window.location.search,
+    );
     if (window.location.search !== nextSearch) {
       window.history.replaceState(
         window.history.state,

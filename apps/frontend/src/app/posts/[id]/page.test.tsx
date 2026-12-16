@@ -8,6 +8,13 @@ vi.mock("next/navigation", () => ({
     throw new Error("NOT_FOUND");
   },
 }));
+vi.mock("next/headers", () => ({
+  headers: async () =>
+    new Headers({
+      host: "logeek.example",
+      "x-forwarded-proto": "https",
+    }),
+}));
 
 const post = {
   id: "10000000-0000-4000-8000-000000000001",
@@ -65,6 +72,7 @@ describe("作品詳細ページ", () => {
     expect(metadata.openGraph).toMatchObject({
       title: "hibana",
       description: "なぞなぞに答えて花火を打ち上げよう！",
+      url: `https://logeek.example/posts/${post.id}`,
       images: [{ url: "https://momijyu-hibana.vercel.app/static/ogp.png" }],
     });
     expect(metadata.twitter).toMatchObject({

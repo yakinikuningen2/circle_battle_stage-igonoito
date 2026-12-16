@@ -8,6 +8,7 @@ import {
   parseGalleryFilterSearch,
   PostGrid,
 } from "./post-list";
+import { resolveBackToGalleryHref } from "@/lib/gallery-filters";
 import { PostCard } from "./post-card";
 import { PostDetail } from "./post-detail";
 import { PostDetailModal } from "./post-detail-modal";
@@ -113,30 +114,38 @@ describe("filterPosts", () => {
     posts[2] = {
       ...posts[2]!,
       title: "別の作品",
-      tags: ["Go"],
+      tags: ["Django"],
       author: { displayName: "別作者", githubUrl: null, xUrl: null },
     };
 
     expect(filterPosts(posts, "Ｏｖｅｒｌａｙ", "all")).toEqual([posts[0]]);
     expect(filterPosts(posts, "#Python", "all")).toEqual([posts[1]]);
+    expect(filterPosts(posts, "#Go", "all")).toEqual([]);
     expect(filterPosts(posts, "hibana Python", "all")).toEqual([posts[1]]);
     expect(filterPosts(posts, "momijyu", "all")).toEqual([posts[0], posts[1]]);
     expect(filterPosts(posts, "github", "all")).toEqual([]);
   });
 
-  it("serializes and parses gallery filter search params consistently", () => {
-    const encoded = buildGalleryFilterSearch({
-      query: "hibana Python",
-      status: "published",
-      tag: "Python",
-      gachaOnly: true,
-    });
+  it("serializes and parses gallery filter search params while preserving unrelated query params", () => {
+    const encoded = buildGalleryFilterSearch(
+      {
+        query: "hibana Python",
+        status: "published",
+        tag: "Python",
+        gachaOnly: true,
+      },
+      "?utm_source=discord&q=old",
+    );
+    expect(encoded).toContain("utm_source=discord");
     expect(parseGalleryFilterSearch(encoded)).toEqual({
       query: "hibana Python",
       status: "published",
       tag: "Python",
       gachaOnly: true,
     });
+    expect(
+      buildGalleryFilterSearch({ query: "", status: "all", tag: "", gachaOnly: false }, encoded),
+    ).toBe("?utm_source=discord");
     expect(parseGalleryFilterSearch("?status=invalid")).toEqual({
       query: "",
       status: "all",
@@ -147,13 +156,33 @@ describe("filterPosts", () => {
       "",
     );
   });
+
+  it("restores gallery search only when coming directly from the gallery page", () => {
+    expect(
+      resolveBackToGalleryHref(
+        "https://logeek.example/?q=hibana&utm_source=discord",
+        "https://logeek.example",
+      ),
+    ).toBe("/?q=hibana&utm_source=discord");
+    expect(resolveBackToGalleryHref("", "https://logeek.example")).toBe("/");
+    expect(
+      resolveBackToGalleryHref("https://discord.com/channels/1/2", "https://logeek.example"),
+    ).toBe("/");
+    expect(
+      resolveBackToGalleryHref(
+        "https://logeek.example/posts/abc?q=hibana",
+        "https://logeek.example",
+      ),
+    ).toBe("/");
+  });
 });
 
 describe("tag selection", () => {
-  it("derives unique options from all posts without losing case-insensitive matches", () => {
-    const posts = makePosts(2);
+  it("derives unique options from all posts without losing case-insensitive or full-width matches", () => {
+    const posts = makePosts(3);
     posts[0]!.tags = ["React", "TypeScript"];
     posts[1]!.tags = ["react", "Python"];
+    posts[2]!.tags = ["Ｐｙｔｈｏｎ"];
     expect(getPostTags(posts)).toEqual(["Python", "React", "TypeScript"]);
     const html = renderToStaticMarkup(
       <TagFilter tags={getPostTags(posts)} selectedTag="React" onChange={() => {}} />,

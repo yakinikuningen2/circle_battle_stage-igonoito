@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import { cache } from "react";
 import { PostDetail } from "@/components/post-detail";
 import { fetchPosts } from "@/lib/api-client";
@@ -9,6 +10,24 @@ const findPostById = cache(async (id: string): Promise<PostResponse | null> => {
   const posts = await fetchPosts(AbortSignal.timeout(10000));
   return posts.find((item) => item.id.toLowerCase() === id.toLowerCase()) ?? null;
 });
+
+async function resolveSiteOrigin(): Promise<string | null> {
+  const configured = process.env.NEXT_PUBLIC_SITE_URL;
+  if (configured) {
+    const parsed = httpUrlSchema.safeParse(configured);
+    if (parsed.success) return new URL(parsed.data).origin;
+  }
+  try {
+    const requestHeaders = await headers();
+    const host = requestHeaders.get("x-forwarded-host") ?? requestHeaders.get("host");
+    if (!host) return null;
+    const proto = requestHeaders.get("x-forwarded-proto") === "http" ? "http" : "https";
+    const parsed = httpUrlSchema.safeParse(`${proto}://${host}`);
+    return parsed.success ? new URL(parsed.data).origin : null;
+  } catch {
+    return null;
+  }
+}
 
 export async function generateMetadata({
   params,
@@ -37,6 +56,8 @@ export async function generateMetadata({
       : `${post.title} — LoGeekの作品`);
   const safeImage = post.ogpImageUrl ? httpUrlSchema.safeParse(post.ogpImageUrl) : null;
   const ogImageUrl = safeImage?.success ? safeImage.data : undefined;
+  const siteOrigin = await resolveSiteOrigin();
+  const canonicalUrl = siteOrigin ? `${siteOrigin}/posts/${post.id}` : undefined;
 
   return {
     title: post.title,
@@ -45,6 +66,7 @@ export async function generateMetadata({
       title: post.title,
       description,
       type: "article",
+      ...(canonicalUrl ? { url: canonicalUrl } : {}),
       ...(ogImageUrl ? { images: [{ url: ogImageUrl }] } : {}),
     },
     twitter: {

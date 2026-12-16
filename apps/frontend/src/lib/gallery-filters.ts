@@ -1,5 +1,6 @@
-export const GALLERY_SEARCH_STORAGE_KEY = "logeek:gallery-search";
 export const GALLERY_RESET_EVENT = "logeek:reset-gallery";
+
+const MANAGED_FILTER_KEYS = ["q", "status", "tag", "gacha"] as const;
 
 export interface GalleryFilterState {
   query: string;
@@ -19,12 +20,28 @@ export function parseGalleryFilterSearch(search: string): GalleryFilterState {
   };
 }
 
-export function buildGalleryFilterSearch(filters: GalleryFilterState): string {
-  const params = new URLSearchParams();
+export function buildGalleryFilterSearch(filters: GalleryFilterState, existingSearch = ""): string {
+  const params = new URLSearchParams(existingSearch);
+  for (const key of MANAGED_FILTER_KEYS) {
+    params.delete(key);
+  }
   if (filters.query.trim()) params.set("q", filters.query);
   if (filters.status !== "all") params.set("status", filters.status);
   if (filters.tag) params.set("tag", filters.tag);
   if (filters.gachaOnly) params.set("gacha", "1");
   const encoded = params.toString();
   return encoded ? `?${encoded}` : "";
+}
+
+export function resolveBackToGalleryHref(referrer: string, currentOrigin: string): string {
+  if (!referrer || !currentOrigin) return "/";
+  try {
+    const refUrl = new URL(referrer);
+    if (refUrl.origin !== currentOrigin || refUrl.pathname !== "/") {
+      return "/";
+    }
+    return refUrl.search ? `/${refUrl.search}` : "/";
+  } catch {
+    return "/";
+  }
 }

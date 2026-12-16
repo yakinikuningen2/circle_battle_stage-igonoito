@@ -2,20 +2,13 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { GALLERY_SEARCH_STORAGE_KEY } from "@/lib/gallery-filters";
+import { resolveBackToGalleryHref } from "@/lib/gallery-filters";
 
 export function BackToGalleryLink() {
   const [href, setHref] = useState("/");
 
   useEffect(() => {
-    try {
-      const savedSearch = window.sessionStorage.getItem(GALLERY_SEARCH_STORAGE_KEY);
-      if (savedSearch && savedSearch.startsWith("?")) {
-        setHref(`/${savedSearch}`);
-      }
-    } catch {
-      // sessionStorage が参照できない場合は一覧ルートへ戻す
-    }
+    setHref(resolveBackToGalleryHref(document.referrer, window.location.origin));
   }, []);
 
   return (

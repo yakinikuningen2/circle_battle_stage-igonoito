@@ -62,7 +62,24 @@ export function ChallengeRail({
     <section className="challenge-rail" aria-label="ガチャの挑戦">
       {finished && (
         <div role="status" key={finished.id}>
-          <Link href={"/posts/" + finished.post.id} className="challenge-finished">
+          <Link
+            href={"/posts/" + finished.post.id}
+            className="challenge-finished"
+            onClick={(event) => {
+              if (
+                event.button !== 0 ||
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey
+              ) {
+                return;
+              }
+              // 戻り遷移の履歴整合性と一覧の絞り込み状態（referrer）を保つためブラウザ標準遷移を使う
+              event.preventDefault();
+              window.location.assign("/posts/" + finished.post.id);
+            }}
+          >
             🎉 挑戦完了 「{finished.post.title}」をギャラリーで見る →
           </Link>
         </div>
