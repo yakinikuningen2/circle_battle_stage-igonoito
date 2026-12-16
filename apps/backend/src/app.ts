@@ -10,6 +10,7 @@ import {
 import { createEventsRoutes, type EventsRouteDeps } from "./routes/events";
 import { healthRoutes } from "./routes/health";
 import { createActivityRoutes } from "./routes/activity";
+import { createDiscordAuthRoutes } from "./routes/auth";
 import { createGraphRoutes } from "./routes/graph";
 import {
   createPostsInternalReadRoutes,
@@ -47,6 +48,7 @@ export const createApp = (deps?: AppDependencies): Hono<BackendAppEnv> => {
 
   // 各機能ルートは src/routes/ に分割し、ここでマウントする
   app.route("/health", healthRoutes);
+  app.route("/api/auth", createDiscordAuthRoutes(envReader));
   app.route("/api", createActivityRoutes(envReader, deps?.resolveDbRunner));
   app.route(
     "/api/posts",

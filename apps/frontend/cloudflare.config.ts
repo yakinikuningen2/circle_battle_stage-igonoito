@@ -8,6 +8,8 @@ export default defineConfig({
     compatibilityDate: "2026-11-23",
     compatibilityFlags: ["global_fetch_strictly_public"],
     previewUrls: false,
+    // The OAuth redirect lands here with a short-lived code and state in the query.
+    observability: { redactQueryString: true },
     assets: {
       htmlHandling: "none",
       notFoundHandling: "none",
