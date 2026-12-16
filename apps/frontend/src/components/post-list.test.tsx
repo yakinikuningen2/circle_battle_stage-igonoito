@@ -5,6 +5,7 @@ import {
   buildGalleryFilterSearch,
   filterPosts,
   getPostTags,
+  isSameNormalizedTag,
   parseGalleryFilterSearch,
   PostGrid,
 } from "./post-list";
@@ -113,14 +114,19 @@ describe("filterPosts", () => {
     };
     posts[2] = {
       ...posts[2]!,
-      title: "別の作品",
-      tags: ["Django"],
+      title: "第1回 #Google",
+      tags: ["Django", "Tailwind CSS", "Cloudflare Workers", "React Native"],
       author: { displayName: "別作者", githubUrl: null, xUrl: null },
     };
 
     expect(filterPosts(posts, "Ｏｖｅｒｌａｙ", "all")).toEqual([posts[0]]);
     expect(filterPosts(posts, "#Python", "all")).toEqual([posts[1]]);
     expect(filterPosts(posts, "#Go", "all")).toEqual([]);
+    expect(filterPosts(posts, "#Google", "all")).toEqual([]);
+    expect(filterPosts(posts, "#Tailwind CSS", "all")).toEqual([posts[2]]);
+    expect(filterPosts(posts, "#Cloudflare Workers", "all")).toEqual([posts[2]]);
+    expect(filterPosts(posts, "#React Native", "all")).toEqual([posts[2]]);
+    expect(filterPosts(posts, "第1回 #Tailwind CSS", "all")).toEqual([posts[2]]);
     expect(filterPosts(posts, "hibana Python", "all")).toEqual([posts[1]]);
     expect(filterPosts(posts, "momijyu", "all")).toEqual([posts[0], posts[1]]);
     expect(filterPosts(posts, "github", "all")).toEqual([]);
@@ -184,6 +190,8 @@ describe("tag selection", () => {
     posts[1]!.tags = ["react", "Python"];
     posts[2]!.tags = ["Ｐｙｔｈｏｎ"];
     expect(getPostTags(posts)).toEqual(["Python", "React", "TypeScript"]);
+    expect(isSameNormalizedTag("Ｐｙｔｈｏｎ", "Python")).toBe(true);
+    expect(isSameNormalizedTag("", "Python")).toBe(false);
     const html = renderToStaticMarkup(
       <TagFilter tags={getPostTags(posts)} selectedTag="React" onChange={() => {}} />,
     );

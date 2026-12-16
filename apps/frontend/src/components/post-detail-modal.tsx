@@ -6,6 +6,7 @@ import Link from "next/link";
 import { AuthorByline } from "@/components/author-byline";
 import { FallbackArtwork } from "@/components/fallback-art";
 import { PostPrompt } from "@/components/post-prompt";
+import { navigateOnPrimaryClick } from "@/lib/gallery-filters";
 
 const FOCUSABLE_SELECTOR =
   'a[href], area[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -292,21 +293,9 @@ export function PostDetailModal({
             <Link
               href={`/posts/${post.id}`}
               className="action-link"
-              onClick={(event) => {
-                if (
-                  event.button !== 0 ||
-                  event.metaKey ||
-                  event.ctrlKey ||
-                  event.shiftKey ||
-                  event.altKey
-                ) {
-                  return;
-                }
-                // vinext の SPA 履歴制御で一覧エントリが飛ばされるのを防ぐためブラウザ標準遷移を使う
-                event.preventDefault();
-                dialogRef.current?.close();
-                window.location.assign(`/posts/${post.id}`);
-              }}
+              onClick={(event) =>
+                navigateOnPrimaryClick(event, `/posts/${post.id}`, () => dialogRef.current?.close())
+              }
             >
               詳細ページを見る →
             </Link>

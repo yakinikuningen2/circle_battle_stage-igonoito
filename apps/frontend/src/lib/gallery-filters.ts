@@ -45,3 +45,24 @@ export function resolveBackToGalleryHref(referrer: string, currentOrigin: string
     return "/";
   }
 }
+
+export function navigateOnPrimaryClick(
+  event: {
+    button: number;
+    metaKey: boolean;
+    ctrlKey: boolean;
+    shiftKey: boolean;
+    altKey: boolean;
+    preventDefault: () => void;
+  },
+  path: string,
+  beforeNavigate?: () => void,
+): void {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+    return;
+  }
+  event.preventDefault();
+  beforeNavigate?.();
+  // vinext の SPA 履歴制御で一覧エントリが飛ばされる問題と referrer 欠落を防ぐため標準遷移を使う
+  window.location.assign(path);
+}

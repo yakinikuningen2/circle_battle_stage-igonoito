@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { PostResponse, PublicChallenge } from "@logeek/shared";
+import { navigateOnPrimaryClick } from "@/lib/gallery-filters";
 
 function Avatar({ item }: { item: PublicChallenge }) {
   const [failed, setFailed] = useState(false);
@@ -65,20 +66,7 @@ export function ChallengeRail({
           <Link
             href={"/posts/" + finished.post.id}
             className="challenge-finished"
-            onClick={(event) => {
-              if (
-                event.button !== 0 ||
-                event.metaKey ||
-                event.ctrlKey ||
-                event.shiftKey ||
-                event.altKey
-              ) {
-                return;
-              }
-              // 戻り遷移の履歴整合性と一覧の絞り込み状態（referrer）を保つためブラウザ標準遷移を使う
-              event.preventDefault();
-              window.location.assign("/posts/" + finished.post.id);
-            }}
+            onClick={(event) => navigateOnPrimaryClick(event, "/posts/" + finished.post.id)}
           >
             🎉 挑戦完了 「{finished.post.title}」をギャラリーで見る →
           </Link>

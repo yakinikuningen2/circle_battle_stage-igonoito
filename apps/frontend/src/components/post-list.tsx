@@ -28,6 +28,13 @@ function normalizeSearchText(value: string): string {
   return value.normalize("NFKC").toLocaleLowerCase("ja");
 }
 
+export function isSameNormalizedTag(selectedTag: string, candidateTag: string): boolean {
+  const normalizedSelected = normalizeSearchText(selectedTag).trim();
+  return (
+    normalizedSelected !== "" && normalizedSelected === normalizeSearchText(candidateTag).trim()
+  );
+}
+
 function extractUrlHandle(rawUrl: string | null | undefined): string {
   if (!rawUrl) return "";
   try {
@@ -37,6 +44,66 @@ function extractUrlHandle(rawUrl: string | null | undefined): string {
   }
 }
 
+type SearchToken =
+  { kind: "anyTag" } | { kind: "tag"; value: string } | { kind: "text"; value: string };
+
+function collectKnownNormalizedTags(posts: readonly PostResponse[]): string[] {
+  const unique = new Set<string>();
+  for (const post of posts) {
+    for (const rawTag of post.tags) {
+      const normalized = normalizeSearchText(rawTag).trim();
+      if (normalized) unique.add(normalized);
+    }
+  }
+  // 空白を含む複合タグ（Tailwind CSS 等）を短い単語より先に照合するため長い順に並べる
+  return [...unique].sort((a, b) => b.length - a.length);
+}
+
+function parseSearchTokens(query: string, knownTags: readonly string[]): SearchToken[] {
+  const normalized = normalizeSearchText(query).trim();
+  const tokens: SearchToken[] = [];
+  let index = 0;
+
+  while (index < normalized.length) {
+    while (index < normalized.length && /\s/.test(normalized[index]!)) {
+      index += 1;
+    }
+    if (index >= normalized.length) break;
+
+    if (normalized[index] === "#") {
+      const afterHash = normalized.slice(index + 1);
+      const matchedKnown = knownTags.find((knownTag) => {
+        if (!afterHash.startsWith(knownTag)) return false;
+        const nextChar = afterHash[knownTag.length];
+        return nextChar === undefined || /\s/.test(nextChar);
+      });
+      if (matchedKnown) {
+        tokens.push({ kind: "tag", value: matchedKnown });
+        index += 1 + matchedKnown.length;
+        continue;
+      }
+
+      let end = index + 1;
+      while (end < normalized.length && !/\s/.test(normalized[end]!)) {
+        end += 1;
+      }
+      const tagValue = normalized.slice(index + 1, end);
+      tokens.push(tagValue ? { kind: "tag", value: tagValue } : { kind: "anyTag" });
+      index = end;
+      continue;
+    }
+
+    let end = index;
+    while (end < normalized.length && !/\s/.test(normalized[end]!)) {
+      end += 1;
+    }
+    tokens.push({ kind: "text", value: normalized.slice(index, end) });
+    index = end;
+  }
+
+  return tokens;
+}
+
 export function filterPosts(
   posts: PostResponse[],
   query: string,
@@ -44,20 +111,21 @@ export function filterPosts(
   tag = "",
   gachaOnly = false,
 ): PostResponse[] {
-  const tokens = normalizeSearchText(query).trim().split(/\s+/).filter(Boolean);
-  const normalizedSelectedTag = normalizeSearchText(tag);
+  const knownTags = collectKnownNormalizedTags(posts);
+  const tokens = parseSearchTokens(query, knownTags);
+  const normalizedSelectedTag = normalizeSearchText(tag).trim();
   return posts.filter((post) => {
     if (gachaOnly && !post.prompt) return false;
     if (status !== "all" && post.status !== status) return false;
     if (
       normalizedSelectedTag &&
-      !post.tags.some((value) => normalizeSearchText(value) === normalizedSelectedTag)
+      !post.tags.some((value) => normalizeSearchText(value).trim() === normalizedSelectedTag)
     ) {
       return false;
     }
     if (tokens.length === 0) return true;
 
-    const normalizedTags = post.tags.map(normalizeSearchText);
+    const normalizedTags = post.tags.map((value) => normalizeSearchText(value).trim());
     const searchableFields = [
       post.title,
       post.author?.displayName ?? "",
@@ -69,15 +137,13 @@ export function filterPosts(
       .map(normalizeSearchText);
 
     return tokens.every((token) => {
-      if (token.startsWith("#")) {
-        const tagToken = token.slice(1);
-        if (!tagToken) return normalizedTags.length > 0;
-        return (
-          normalizedTags.some((value) => value === tagToken) ||
-          searchableFields.some((field) => field.includes(token))
-        );
+      if (token.kind === "anyTag") {
+        return normalizedTags.length > 0;
       }
-      return searchableFields.some((field) => field.includes(token));
+      if (token.kind === "tag") {
+        return normalizedTags.some((value) => value === token.value);
+      }
+      return searchableFields.some((field) => field.includes(token.value));
     });
   });
 }
@@ -389,6 +455,10 @@ export function PostList() {
     () => (state.status === "success" ? getQuickFilterTags(state.posts) : []),
     [state],
   );
+  const resolvedSelectedTag = useMemo(
+    () => (tag.trim() ? (tags.find((item) => isSameNormalizedTag(tag, item)) ?? tag) : ""),
+    [tags, tag],
+  );
   const hasFilters = Boolean(gachaOnly || query || tag || status !== "all");
 
   return (
@@ -466,7 +536,7 @@ export function PostList() {
                 ALL NODES
               </button>
               {quickTags.map((quickTag) => {
-                const isSelected = tag.toLocaleLowerCase() === quickTag.toLocaleLowerCase();
+                const isSelected = isSameNormalizedTag(tag, quickTag);
                 return (
                   <button
                     key={quickTag}
@@ -481,7 +551,7 @@ export function PostList() {
               })}
             </div>
             {tags.length > MAX_QUICK_TAG_PILLS && (
-              <TagFilter tags={tags} selectedTag={tag} onChange={setTag} />
+              <TagFilter tags={tags} selectedTag={resolvedSelectedTag} onChange={setTag} />
             )}
           </div>
         )}
