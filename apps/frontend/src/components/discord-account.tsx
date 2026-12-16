@@ -8,6 +8,7 @@ import {
   sessionChangeKey,
   type LogAuthSession,
 } from "@/lib/log-auth-client";
+import { cancelGachaResume } from "@/lib/log-gacha-resume";
 import styles from "./discord-account.module.css";
 
 const client = makeLogAuthClient();
@@ -44,6 +45,7 @@ export function DiscordAccount({ pathname }: { pathname: string }) {
   useEffect(() => {
     const result = readAuthNotice(new URL(window.location.href));
     if (result) {
+      cancelGachaResume(window);
       noticePath.current = result.message ? pathname : null;
       setCallbackNotice(result.message);
       window.history.replaceState(window.history.state, "", result.path);

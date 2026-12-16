@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChallengeRail } from "./challenge-rail";
+import { LogGacha } from "./log-gacha";
 import { publicChallengeSchema, type PublicChallenge, type PostResponse } from "@logeek/shared";
 import { PostCard } from "@/components/post-card";
 import { PostDetailModal } from "@/components/post-detail-modal";
@@ -565,6 +566,12 @@ export function PostList() {
           </button>
         </p>
       )}
+      <LogGacha
+        onStarted={(challenge) => {
+          setChallenges((items) => [challenge, ...items.filter(({ id }) => id !== challenge.id)]);
+          void retry.current();
+        }}
+      />
       <ChallengeRail items={challenges} finished={finished} />
       <div className="gallery-categories" role="group" aria-label="カテゴリ">
         <button type="button" aria-pressed={!gachaOnly} onClick={() => setGachaOnly(false)}>
