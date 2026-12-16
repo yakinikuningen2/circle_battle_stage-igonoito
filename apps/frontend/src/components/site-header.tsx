@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { GALLERY_RESET_EVENT } from "@/lib/gallery-filters";
+import { DiscordAccount } from "./discord-account";
 
 export function SiteHeader() {
   const pathname = usePathname();
@@ -36,6 +37,7 @@ export function SiteHeader() {
           >
             作品一覧
           </Link>
+          <DiscordAccount pathname={pathname} />
         </nav>
       </div>
     </header>

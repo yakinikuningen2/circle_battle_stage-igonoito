@@ -30,7 +30,17 @@ export interface PostBroadcastHubNamespace {
   get(id: DurableObjectIdLike): PostBroadcastHubStub;
 }
 
-export interface BackendBindings {
+export interface DiscordAuthBindings {
+  LOG_WEB_ORIGIN?: string;
+  LOG_AUTH_SESSION_SECRET?: string;
+  DISCORD_CLIENT_ID?: string;
+  DISCORD_CLIENT_SECRET?: string;
+  DISCORD_BOT_TOKEN?: string;
+  DISCORD_GUILD_ID?: string;
+  DISCORD_ACTIVE_MEMBER_ROLE_ID?: string;
+}
+
+export interface BackendBindings extends DiscordAuthBindings {
   CORS_ORIGIN?: string;
   INTERNAL_API_SECRET?: string;
   GITHUB_TOKEN?: string;
@@ -51,15 +61,27 @@ export interface RuntimeEnvReader {
   getCorsOrigin: (env: BackendBindings | undefined) => string | undefined;
   getInternalApiSecret: (env: BackendBindings | undefined) => string | undefined;
   getGithubToken?: (env: BackendBindings | undefined) => string | undefined;
+  getDiscordAuth?: (env: BackendBindings | undefined) => DiscordAuthBindings | undefined;
 }
 
 export const workerRuntimeEnvReader: RuntimeEnvReader = {
+  getDiscordAuth: (env) => env,
   getCorsOrigin: (env) => env?.CORS_ORIGIN,
   getInternalApiSecret: (env) => env?.INTERNAL_API_SECRET,
   getGithubToken: (env) => env?.GITHUB_TOKEN,
 };
 
 export const nodeRuntimeEnvReader: RuntimeEnvReader = {
+  getDiscordAuth: (env) => ({
+    LOG_WEB_ORIGIN: env?.LOG_WEB_ORIGIN ?? process.env.LOG_WEB_ORIGIN,
+    LOG_AUTH_SESSION_SECRET: env?.LOG_AUTH_SESSION_SECRET ?? process.env.LOG_AUTH_SESSION_SECRET,
+    DISCORD_CLIENT_ID: env?.DISCORD_CLIENT_ID ?? process.env.DISCORD_CLIENT_ID,
+    DISCORD_CLIENT_SECRET: env?.DISCORD_CLIENT_SECRET ?? process.env.DISCORD_CLIENT_SECRET,
+    DISCORD_BOT_TOKEN: env?.DISCORD_BOT_TOKEN ?? process.env.DISCORD_BOT_TOKEN,
+    DISCORD_GUILD_ID: env?.DISCORD_GUILD_ID ?? process.env.DISCORD_GUILD_ID,
+    DISCORD_ACTIVE_MEMBER_ROLE_ID:
+      env?.DISCORD_ACTIVE_MEMBER_ROLE_ID ?? process.env.DISCORD_ACTIVE_MEMBER_ROLE_ID,
+  }),
   getCorsOrigin: (env) => env?.CORS_ORIGIN ?? process.env.CORS_ORIGIN,
   getInternalApiSecret: (env) => env?.INTERNAL_API_SECRET ?? process.env.INTERNAL_API_SECRET,
   getGithubToken: (env) => env?.GITHUB_TOKEN ?? process.env.GITHUB_TOKEN,
