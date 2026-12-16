@@ -5,6 +5,7 @@ import {
   updatePostInputSchema,
   type PostDiffEvent,
   type PostResponse,
+  type UpdatePostInput,
 } from "@logeek/shared";
 import { Hono, type Context } from "hono";
 import { runWithNodeDb, type DbRunner } from "../db/client";
@@ -112,6 +113,50 @@ const dispatchPostEventBestEffort = (
   });
 };
 
+export async function updateGalleryPost(
+  c: Context<BackendAppEnv>,
+  deps: PostsWriteRouteDeps,
+  id: string,
+  input: UpdatePostInput,
+): Promise<PostResponse> {
+  let updated: PostResponse;
+
+  if (deps.updatePost) {
+    updated = await deps.updatePost(id, input);
+  } else {
+    const runWithDb = deps.resolveDbRunner ? deps.resolveDbRunner(c.env) : runWithNodeDb;
+    const githubToken =
+      deps.githubToken ?? (deps.envReader ?? nodeRuntimeEnvReader).getGithubToken?.(c.env);
+    // 404 / 403 所有者検証と本文更新・旧自動タグ除去を先に確定してから外部取得を行う
+    const {
+      post: committed,
+      tagVersion,
+      urlChanged,
+      authorGithubUsername,
+      publicAuthor,
+      authorLookupFailed,
+      canRefreshAuthor,
+    } = await runWithDb((db) => commitPostUpdatePhase1(id, input, db));
+    updated =
+      input.url !== undefined
+        ? await enrichPostMetadataBestEffort(committed, runWithDb, {
+            extractMetadata: deps.extractMetadata,
+            expectedTagVersion: tagVersion,
+            allowClearAutoTags: !urlChanged && committed.tags.length > 0,
+            allowClearOgp: !urlChanged && committed.ogpImageUrl !== null,
+            authorDiscordId: input.authorDiscordId,
+            authorGithubUsername,
+            publicAuthor,
+            authorLookupFailed,
+            canRefreshAuthor,
+            githubToken,
+          })
+        : committed;
+  }
+  dispatchPostEventBestEffort(c, deps, { type: "post.updated", post: updated });
+  return updated;
+}
+
 export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<BackendAppEnv> => {
   const routes = new Hono<BackendAppEnv>();
   const internalAuth = createInternalAuthMiddleware({
@@ -211,41 +256,7 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
     const id = validateInput(postIdSchema, c.req.param("id")).toLowerCase();
     const rawBody = await parseJsonBody(c);
     const input = validateInput(updatePostInputSchema, rawBody);
-    let updated: PostResponse;
-
-    if (deps.updatePost) {
-      updated = await deps.updatePost(id, input);
-    } else {
-      const runWithDb = deps.resolveDbRunner ? deps.resolveDbRunner(c.env) : runWithNodeDb;
-      const githubToken =
-        deps.githubToken ?? (deps.envReader ?? nodeRuntimeEnvReader).getGithubToken?.(c.env);
-      // 404 / 403 所有者検証と本文更新・旧自動タグ除去を先に確定してから外部取得を行う
-      const {
-        post: committed,
-        tagVersion,
-        urlChanged,
-        authorGithubUsername,
-        publicAuthor,
-        authorLookupFailed,
-        canRefreshAuthor,
-      } = await runWithDb((db) => commitPostUpdatePhase1(id, input, db));
-      updated =
-        input.url !== undefined
-          ? await enrichPostMetadataBestEffort(committed, runWithDb, {
-              extractMetadata: deps.extractMetadata,
-              expectedTagVersion: tagVersion,
-              allowClearAutoTags: !urlChanged && committed.tags.length > 0,
-              allowClearOgp: !urlChanged && committed.ogpImageUrl !== null,
-              authorDiscordId: input.authorDiscordId,
-              authorGithubUsername,
-              publicAuthor,
-              authorLookupFailed,
-              canRefreshAuthor,
-              githubToken,
-            })
-          : committed;
-    }
-    dispatchPostEventBestEffort(c, deps, { type: "post.updated", post: updated });
+    const updated = await updateGalleryPost(c, deps, id, input);
     return c.json(updated, 200);
   });
 

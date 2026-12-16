@@ -1,7 +1,9 @@
+import { postIdSchema, postResponseSchema, updatePostInputSchema } from "@logeek/shared";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
+import { runWithNodeDb, type DbRunner } from "../db/client";
 import { AppError } from "../errors/app-error";
 import {
   authenticateDiscordMember,
@@ -10,10 +12,18 @@ import {
   randomToken,
   readDiscordAuthConfig,
   redirectUri,
+  verifyDiscordEditingMember,
+  type LogIdentity,
 } from "../services/discord-auth";
-import type { BackendAppEnv, RuntimeEnvReader } from "../types/bindings";
+import {
+  createDrizzlePostReadRepository,
+  createPostReadService,
+  type AuthorPostReadService,
+} from "../services/post-read-service";
+import type { BackendAppEnv, BackendBindings, RuntimeEnvReader } from "../types/bindings";
 import { parseJsonBody } from "../utils/parse-json-body";
 import { validateInput } from "../utils/validate-input";
+import { updateGalleryPost, type PostsWriteRouteDeps } from "./posts-write";
 
 const stateSeconds = 5 * 60;
 const sessionSeconds = 30 * 60;
@@ -50,7 +60,31 @@ const unavailable = () =>
     message: "Discordログインを利用できません。",
   });
 
-export function createDiscordAuthRoutes(envReader: RuntimeEnvReader) {
+type OwnPostDeps = {
+  resolveDbRunner?: (env: BackendBindings | undefined) => DbRunner;
+  read?: Pick<AuthorPostReadService, "getOwnedPostById">;
+  write?: PostsWriteRouteDeps;
+};
+const hasLogSession = (c: Context<BackendAppEnv>) =>
+  /(?:^|;)\s*(?:__Host-)?log-auth-session=/.test(c.req.header("Cookie") ?? "");
+const postMissing = () =>
+  new AppError({
+    statusCode: 404,
+    code: "NOT_FOUND",
+    message: "編集できる作品が見つかりません。",
+  });
+const hideOtherPost = (error: unknown): never => {
+  if (error instanceof AppError && (error.statusCode === 403 || error.statusCode === 404))
+    throw postMissing();
+  throw error;
+};
+const readOwnPostId = (id: string) => {
+  const parsed = postIdSchema.safeParse(id.toLowerCase());
+  if (!parsed.success) throw postMissing();
+  return parsed.data;
+};
+
+export function createDiscordAuthRoutes(envReader: RuntimeEnvReader, ownPosts: OwnPostDeps = {}) {
   const routes = new Hono<BackendAppEnv>();
   const getConfig = (c: Context<BackendAppEnv>) =>
     readDiscordAuthConfig(envReader.getDiscordAuth?.(c.env));
@@ -138,8 +172,7 @@ export function createDiscordAuthRoutes(envReader: RuntimeEnvReader) {
     if (!config) {
       // The previous login can still have a Cookie while this Worker is unconfigured.
       // Only check the two known names; do not read or decrypt either value.
-      if (/(?:^|;)\s*(?:__Host-)?log-auth-session=/.test(c.req.header("Cookie") ?? ""))
-        throw unavailable();
+      if (hasLogSession(c)) throw unavailable();
       return c.json({ authenticated: false });
     }
     const tokens = await createLogAuthTokens(config);
@@ -149,6 +182,102 @@ export function createDiscordAuthRoutes(envReader: RuntimeEnvReader) {
         ? { authenticated: true, displayName: identity.displayName }
         : { authenticated: false },
     );
+  });
+
+  const requirePostEditor = async (
+    c: Context<BackendAppEnv>,
+    writing: boolean,
+  ): Promise<LogIdentity | Response> => {
+    const config = getConfig(c);
+    const notSignedIn = () =>
+      c.json(
+        {
+          error: { code: "UNAUTHORIZED", message: "Discordでログインしてください。" },
+        },
+        401,
+      );
+    const authUnavailable = () =>
+      c.json(
+        {
+          error: {
+            code: "INTERNAL_SERVER_ERROR",
+            message: "作品の編集権限を確認できませんでした。",
+            details: { editOutcome: ["not-saved"] },
+          },
+        },
+        503,
+      );
+    if (!config) return hasLogSession(c) ? authUnavailable() : notSignedIn();
+    if (writing && c.req.header("Origin") !== config.LOG_WEB_ORIGIN)
+      throw new AppError({
+        statusCode: 403,
+        code: "FORBIDDEN",
+        message: "LOGから操作してください。",
+      });
+    const jar = cookies(c, config.LOG_WEB_ORIGIN);
+    try {
+      const identity = await (await createLogAuthTokens(config)).readSession(jar.get("session"));
+      if (!identity) return notSignedIn();
+      if (await verifyDiscordEditingMember(config, identity.discordId)) return identity;
+    } catch {
+      return authUnavailable();
+    }
+    jar.set("session");
+    return c.json(
+      {
+        error: {
+          code: "FORBIDDEN",
+          message: "指定のDiscordサーバーと現役生ロールを確認してください。",
+          details: { reauthenticate: ["true"] },
+        },
+      },
+      403,
+    );
+  };
+
+  routes.get("/posts/:id", async (c) => {
+    const id = readOwnPostId(c.req.param("id"));
+    const editor = await requirePostEditor(c, false);
+    if (editor instanceof Response) return editor;
+    const runWithDb = ownPosts.resolveDbRunner?.(c.env) ?? runWithNodeDb;
+    try {
+      const post = ownPosts.read
+        ? await ownPosts.read.getOwnedPostById(id, editor.discordId)
+        : await runWithDb((db) =>
+            createPostReadService(createDrizzlePostReadRepository(() => db)).getOwnedPostById(
+              id,
+              editor.discordId,
+            ),
+          );
+      return c.json(postResponseSchema.parse(post), 200);
+    } catch (error) {
+      return hideOtherPost(error);
+    }
+  });
+
+  routes.patch("/posts/:id", bodyLimit({ maxSize: 16_384 }), async (c) => {
+    const id = readOwnPostId(c.req.param("id"));
+    const editor = await requirePostEditor(c, true);
+    if (editor instanceof Response) return editor;
+    if (!/^application\/json(?:\s*;|$)/i.test(c.req.header("Content-Type") ?? ""))
+      throw new AppError({ statusCode: 400, code: "BAD_REQUEST", message: "JSONが必要です。" });
+    const body = await parseJsonBody(c);
+    const edit =
+      body && typeof body === "object" && !Array.isArray(body)
+        ? (body as Record<string, unknown>)
+        : {};
+    const input = validateInput(updatePostInputSchema, {
+      title: edit.title,
+      comment: edit.comment,
+      url: edit.url,
+      authorDiscordId: editor.discordId,
+    });
+    try {
+      const post = await updateGalleryPost(c, ownPosts.write ?? {}, id, input);
+      return c.json(postResponseSchema.parse(post), 200);
+    } catch (error) {
+      return hideOtherPost(error);
+    }
   });
 
   routes.post("/logout", bodyLimit({ maxSize: 1024 }), async (c) => {

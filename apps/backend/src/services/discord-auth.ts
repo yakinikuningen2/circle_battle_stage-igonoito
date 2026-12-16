@@ -64,6 +64,36 @@ const memberSchema = z.object({
   }),
 });
 
+function fetchDiscordGuildMember(config: DiscordAuthConfig, discordId: string) {
+  return discordRequest("/guilds/" + config.DISCORD_GUILD_ID + "/members/" + discordId, {
+    headers: { Authorization: "Bot " + config.DISCORD_BOT_TOKEN },
+  });
+}
+function activeMember(
+  config: DiscordAuthConfig,
+  discordId: string,
+  member: z.infer<typeof memberSchema>,
+) {
+  return (
+    member.user.id === discordId &&
+    !member.pending &&
+    member.roles.includes(config.DISCORD_ACTIVE_MEMBER_ROLE_ID)
+  );
+}
+
+export async function verifyDiscordEditingMember(config: DiscordAuthConfig, discordId: string) {
+  const result = await fetchDiscordGuildMember(config, discordId);
+  if (!result.ok) {
+    if (result.status === 403 || result.status === 404) {
+      // Unknown Member / User Is Banned. An unknown guild or Bot configuration error is not revocation.
+      const body = z.object({ code: z.number() }).safeParse(await result.json().catch(() => null));
+      if (body.success && (body.data.code === 10007 || body.data.code === 40007)) return false;
+    }
+    throw new Error("Discord membership unavailable");
+  }
+  return activeMember(config, discordId, memberSchema.parse(await result.json()));
+}
+
 export const redirectUri = (config: DiscordAuthConfig) =>
   config.LOG_WEB_ORIGIN + "/api/auth/callback";
 export const logIdentitySchema = z
@@ -103,21 +133,11 @@ export async function authenticateDiscordMember(
   if (application.id !== config.DISCORD_CLIENT_ID || !scopes.includes("identify"))
     return { status: "forbidden" };
 
-  const result = await discordRequest(
-    "/guilds/" + config.DISCORD_GUILD_ID + "/members/" + user.id,
-    {
-      headers: { Authorization: "Bot " + config.DISCORD_BOT_TOKEN },
-    },
-  );
+  const result = await fetchDiscordGuildMember(config, user.id);
   if (result.status === 404) return { status: "forbidden" };
   if (!result.ok) throw new Error("Discord membership unavailable");
   const member = memberSchema.parse(await result.json());
-  if (
-    member.user.id !== user.id ||
-    member.pending ||
-    !member.roles.includes(config.DISCORD_ACTIVE_MEMBER_ROLE_ID)
-  )
-    return { status: "forbidden" };
+  if (!activeMember(config, user.id, member)) return { status: "forbidden" };
   const displayName =
     member.nick?.trim() || member.user.global_name?.trim() || member.user.username;
   return {

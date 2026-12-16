@@ -1,0 +1,180 @@
+"use client";
+
+import { useEffect, useState, type FormEvent } from "react";
+import { httpUrlSchema } from "@logeek/shared";
+import {
+  loadOwnedPostForEditing,
+  saveOwnedPostForEditing,
+  type EditablePost,
+  type LoadResult,
+  type SaveFailure,
+} from "@/lib/owned-post-client";
+import { sessionChangeKey } from "@/lib/log-auth-client";
+
+const SAVE_MESSAGES: Record<SaveFailure, string> = {
+  relogin: "編集にはDiscordでの再ログインが必要です。入力はこの画面に残っています。",
+  denied: "このリクエストでは作品を編集できませんでした。",
+  "not-found": "編集できる作品が見つかりませんでした。",
+  input: "保存できませんでした。入力内容を確認してください。",
+  "not-saved": "変更は保存されませんでした。時間をおいてからもう一度お試しください。",
+  unconfirmed:
+    "保存結果を確認できませんでした。再送信する前にページを再読み込みして、変更が反映されているか確認してください。",
+};
+
+export function OwnedPostEditor({ postId }: { postId: string }) {
+  const [loadResult, setLoadResult] = useState<LoadResult>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [draft, setDraft] = useState<EditablePost | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [blocked, setBlocked] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadOwnedPostForEditing(postId, controller.signal).then((result) => {
+      if (!controller.signal.aborted) setLoadResult(result);
+    });
+    const onLogout = (event: StorageEvent) => {
+      if (event.key !== sessionChangeKey || !event.newValue) return;
+      controller.abort();
+      setLoadResult(null);
+      setDraft(null);
+    };
+    const onRestore = (event: PageTransitionEvent) => {
+      if (event.persisted) setLoadAttempt((n) => n + 1);
+    };
+    window.addEventListener("storage", onLogout);
+    window.addEventListener("pageshow", onRestore);
+    return () => {
+      controller.abort();
+      window.removeEventListener("storage", onLogout);
+      window.removeEventListener("pageshow", onRestore);
+    };
+  }, [postId, loadAttempt]);
+
+  if (loadResult === "unavailable") {
+    return (
+      <section className="grid min-w-0 gap-3">
+        <p role="status">編集情報を読み込めませんでした。時間をおいてもう一度お試しください。</p>
+        <div>
+          <button
+            className="action-link"
+            type="button"
+            onClick={() => {
+              setLoadResult(null);
+              setLoadAttempt((attempt) => attempt + 1);
+            }}
+          >
+            再読み込み
+          </button>
+        </div>
+      </section>
+    );
+  }
+  if (!loadResult) return null;
+  const original = loadResult;
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!draft || !original || saving || blocked) return;
+    const url = draft.url.trim();
+    if (!draft.title.trim() || !httpUrlSchema.safeParse(url).success) {
+      setError("タイトルと、http または https から始まる作品URLを入力してください。");
+      return;
+    }
+    if (draft.title.trim().length > 100 || draft.comment.trim().length > 500) {
+      setError("タイトルは100文字、紹介文は500文字以内で入力してください。");
+      return;
+    }
+    const change: Partial<EditablePost> = {};
+    if (draft.title.trim() !== original.title) change.title = draft.title.trim();
+    if (draft.comment !== original.comment) change.comment = draft.comment;
+    if (url !== original.url) change.url = url;
+    if (!Object.keys(change).length) {
+      setDraft(null);
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      const result = await saveOwnedPostForEditing(postId, change);
+      if (result === "saved") window.location.reload();
+      else {
+        setError(SAVE_MESSAGES[result]);
+        setBlocked(["unconfirmed", "relogin", "not-found"].includes(result));
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <section className="grid min-w-0 gap-3">
+      {!draft ? (
+        <div>
+          <button type="button" className="action-link" onClick={() => setDraft(original)}>
+            作品を編集
+          </button>
+        </div>
+      ) : (
+        <form className="grid min-w-0 gap-3" onSubmit={save}>
+          <fieldset className="grid min-w-0 gap-3" disabled={saving}>
+            <legend className="font-semibold">作品を編集</legend>
+            <label className="grid min-w-0 gap-1">
+              タイトル
+              <input
+                className="min-w-0 w-full rounded border border-orbit bg-abyss-plate p-2 text-base"
+                autoFocus
+                required
+                maxLength={100}
+                value={draft.title}
+                onChange={(event) => setDraft({ ...draft, title: event.target.value })}
+              />
+            </label>
+            <label className="grid min-w-0 gap-1">
+              紹介文
+              <textarea
+                className="min-w-0 w-full rounded border border-orbit bg-abyss-plate p-2 text-base"
+                rows={4}
+                maxLength={500}
+                value={draft.comment}
+                onChange={(event) => setDraft({ ...draft, comment: event.target.value })}
+              />
+            </label>
+            <label className="grid min-w-0 gap-1">
+              作品URL
+              <input
+                className="min-w-0 w-full rounded border border-orbit bg-abyss-plate p-2 text-base"
+                type="url"
+                required
+                value={draft.url}
+                onChange={(event) => setDraft({ ...draft, url: event.target.value })}
+              />
+            </label>
+            <div className="flex flex-wrap gap-2">
+              <button className="action-link disabled:opacity-50" type="submit" disabled={blocked}>
+                {saving ? "保存中…" : "保存"}
+              </button>
+              <button
+                className="action-link"
+                type="button"
+                onClick={() => {
+                  setDraft(null);
+                  setError("");
+                  if (blocked) {
+                    setLoadResult(null);
+                    setBlocked(false);
+                    setLoadAttempt((n) => n + 1);
+                  }
+                }}
+              >
+                キャンセル
+              </button>
+            </div>
+          </fieldset>
+          {error && <p role="alert">{error}</p>}
+        </form>
+      )}
+    </section>
+  );
+}
