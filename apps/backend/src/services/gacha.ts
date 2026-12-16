@@ -1,7 +1,8 @@
+import type { WebDraft } from "./web-gacha-draft";
 import {
   type Challenger,
   publicChallengeSchema,
-  type categoryKeys,
+  drawGachaPrompt,
   gachaStateSchema,
   type Draw,
   type GachaAction,
@@ -12,39 +13,6 @@ import { eq, sql, isNotNull, desc } from "drizzle-orm";
 import type { Database } from "../db/client";
 import { gachaPlayers } from "../db/schema";
 import { AppError } from "../errors/app-error";
-
-const pool = {
-  theme: [
-    "宇宙",
-    "大学生活",
-    "猫",
-    "睡眠",
-    "放課後",
-    "深海",
-    "駅のホーム",
-    "おやつ",
-    "雨の日",
-    "図書館",
-  ],
-  format: ["Webアプリ", "ゲーム", "Bot", "CLI", "時計", "おみくじ", "楽器", "日記"],
-  easy: [
-    "役に立たない",
-    "絵文字を使う",
-    "色は3色まで",
-    "音が鳴る",
-    "名前をつけられる",
-    "夜だけ変わる",
-  ],
-  chaos: [
-    "無駄に豪華",
-    "操作は1回だけ",
-    "使うたびに小さくなる",
-    "結果が翌日に届く",
-    "文字を使わない",
-    "必ず遠回りする",
-    "5秒で消える",
-  ],
-};
 
 const stale = () =>
   new AppError({
@@ -92,19 +60,13 @@ export function transition(state: GachaState, action: GachaAction, now: Date): G
     action.type === "draw" && previous && action.locked.includes("rule")
       ? previous.level
       : action.level;
-  const pick = (key: (typeof categoryKeys)[number]) => {
-    if (action.type === "draw" && previous && action.locked.includes(key)) return previous[key];
-    const options = pool[key === "rule" ? effectiveLevel : key].filter(
-      (v) => v !== previous?.[key],
-    );
-    return options[Math.floor(Math.random() * options.length)]!;
-  };
   const draw: Draw = {
     id: crypto.randomUUID(),
-    level: effectiveLevel,
-    theme: pick("theme"),
-    format: pick("format"),
-    rule: pick("rule"),
+    ...drawGachaPrompt({
+      previous,
+      level: effectiveLevel,
+      locked: action.type === "draw" ? action.locked : [],
+    }),
   };
   return { history: [draw, ...state.history].slice(0, 10), active: null, completedPostId: null };
 }
@@ -139,6 +101,89 @@ export async function readGacha(
       })
       .where(where);
     return next;
+  });
+}
+
+// The draw is authenticated by the LOG API and pinned to the previously read
+// state. Reusing the draw ID as the Web challenge ID makes a retry safe.
+export function transitionWebStart(
+  state: GachaState,
+  draft: WebDraft,
+  challenger: Challenger,
+  now: Date,
+): { state: GachaState; started: boolean } {
+  if (state.active?.id === draft.draw.id) return { state, started: false };
+  const latest = state.history[0];
+  if (
+    state.active ||
+    (latest?.id ?? null) !== draft.previous ||
+    Boolean(latest?.consumed) !== draft.previousConsumed ||
+    state.completedPostId !== draft.completedPostId ||
+    state.history.some(({ id }) => id === draft.draw.id)
+  )
+    throw stale();
+
+  const next = transition(
+    { ...state, history: [draft.draw, ...state.history].slice(0, 10), completedPostId: null },
+    { type: "start", id: draft.draw.id, minutes: null },
+    now,
+  );
+  if (!next.active) throw new Error("Challenge invariant");
+  return {
+    state: { ...next, active: { ...next.active, id: draft.draw.id, challenger } },
+    started: true,
+  };
+}
+
+export async function startWebChallenge(
+  db: Database,
+  discordId: string,
+  draft: WebDraft,
+  challenger: Challenger,
+  confirmedDisplayName: string,
+) {
+  const where = eq(gachaPlayers.discordId, discordId);
+  return db.transaction(async (tx) => {
+    await tx.insert(gachaPlayers).values({ discordId }).onConflictDoNothing();
+    const [row] = await tx.select().from(gachaPlayers).where(where).for("update");
+    const { state, started } = transitionWebStart(
+      gachaStateSchema.parse(row),
+      draft,
+      challenger,
+      new Date(),
+    );
+    if (!state.active) throw new Error("Challenge invariant");
+    if (started) {
+      if (challenger.displayName !== confirmedDisplayName)
+        throw new AppError({
+          statusCode: 409,
+          code: "CONFLICT",
+          message: "Discordの表示名が変わりました。もう一度引き直してください。",
+        });
+      await tx
+        .update(gachaPlayers)
+        .set({ ...state, starts: sql`${gachaPlayers.starts} + 1` })
+        .where(where);
+    }
+    return { active: state.active, started };
+  });
+}
+
+export async function retireWebChallenge(
+  db: Database,
+  ownerDiscordId: string,
+  challengeId: string,
+) {
+  const where = eq(gachaPlayers.discordId, ownerDiscordId);
+  return db.transaction(async (tx) => {
+    const [row] = await tx.select().from(gachaPlayers).where(where).for("update");
+    if (!row) throw stale();
+    const state = transition(
+      gachaStateSchema.parse(row),
+      { type: "retire", id: challengeId },
+      new Date(),
+    );
+    await tx.update(gachaPlayers).set(state).where(where);
   });
 }
 

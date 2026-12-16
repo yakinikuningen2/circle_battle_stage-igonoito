@@ -1,0 +1,277 @@
+.launch {
+  display: flex;
+  justify-content: center;
+  margin-block: 0.75rem;
+}
+.trigger,
+.primary {
+  background: #535edb;
+  color: #fff;
+  font-weight: 750;
+  min-height: 44px;
+}
+.trigger:hover,
+.primary:hover {
+  background: #424bc0;
+}
+.dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(100% - 1.25rem, 28rem);
+  max-height: calc(100dvh - 1.25rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  color-scheme: dark;
+  border: 1px solid #454b69;
+  border-radius: 1rem;
+  padding: clamp(0.75rem, 4vw, 1.35rem);
+  background: radial-gradient(ellipse at 50% 25%, #2a2e4a 0%, #20222f 72%);
+  color: #f1f2fb;
+  box-shadow: 0 18px 80px #080912b5;
+}
+.dialog::backdrop {
+  background: #080a18cc;
+}
+.header {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+.header span {
+  color: #b8c0ff;
+  font-weight: 700;
+  font-size: 0.7rem;
+}
+.header h2 {
+  font-size: clamp(1.35rem, 6vw, 1.8rem);
+  font-weight: 850;
+  line-height: 1.2;
+}
+.settings {
+  display: flex;
+  align-items: center;
+  color: #eef0fc;
+}
+.settings button {
+  min-height: 44px;
+}
+.machineStage {
+  position: relative;
+  width: min(100%, 12rem, 34dvh);
+  min-width: 6.75rem;
+  margin: 0.6rem auto 0;
+  padding-bottom: 1.9rem;
+}
+.machineStage svg {
+  display: block;
+  width: 100%;
+}
+.capsuleSlot {
+  position: absolute;
+  bottom: -0.15rem;
+  left: 50%;
+  translate: -50% 0;
+}
+.capsule {
+  position: relative;
+  z-index: 1;
+  width: 4.25rem;
+  height: 4.25rem;
+  border-radius: 50%;
+  background: transparent;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+.capsule:disabled {
+  cursor: default;
+}
+.capsule:not(:disabled):focus-visible {
+  outline: 2px solid #c4caff;
+  outline-offset: -5px;
+}
+.status {
+  margin: 0.25rem 0 0.65rem;
+  color: #d4d8ec;
+  text-align: center;
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+.dialog > .primary {
+  width: 100%;
+}
+.results {
+  margin: 0.35rem 0;
+}
+.resultTitle {
+  font-size: 1rem;
+  color: #e2e6ff;
+  margin: 0 0 0.4rem;
+}
+.results dl {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0;
+}
+.prompt {
+  display: grid;
+  grid-template-columns: 5rem minmax(0, 1fr);
+  align-items: center;
+  column-gap: 0.4rem;
+  min-height: 2.65rem;
+  padding: 0.45rem 0.7rem;
+  border: 1px solid #495482;
+  border-radius: 0.55rem;
+  background: #2d3450;
+}
+.prompt dt {
+  color: #c6cffb;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+.prompt dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-weight: 800;
+}
+.disclosure {
+  margin: 0.7rem 0;
+  color: #d1d4e3;
+  font-size: 0.74rem;
+  line-height: 1.45;
+}
+.actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem;
+}
+.secondary {
+  min-height: 44px;
+  color: #e8ebff;
+  background: #353b58;
+  border-color: #545e8b;
+}
+.secondary:hover {
+  background: #41496d;
+  color: #fff;
+}
+.active {
+  display: inline-block;
+  margin-top: 0.55rem;
+  padding: 0.15rem 0.55rem;
+  border-radius: 100px;
+  color: #a9f1da;
+  background: #1d413c;
+  font-size: 0.75rem;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dialog button,
+  .dialog a {
+    transition: none;
+  }
+}
+
+.apparatus {
+  position: relative;
+}
+.handleTarget {
+  position: absolute;
+  left: 50%;
+  top: 70%;
+  translate: -50% -50%;
+  width: 2.875rem;
+  height: 2.875rem;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.handleTarget:hover {
+  background: #aab7ff17;
+}
+
+/* The machine and its moving parts move independently of the released capsule. */
+.machine {
+  margin: 0.55rem auto 0;
+  max-width: 15.5rem;
+}
+.balls {
+  transform-origin: 160px 142px;
+}
+.crank {
+  transform-origin: 160px 226px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .machine[data-phase="drawing"] {
+    animation: machineShake 680ms ease-out both;
+  }
+  .machine[data-phase="drawing"] .balls {
+    animation: capsuleHop 650ms ease-in-out both;
+  }
+  .machine[data-phase="drawing"] .crank {
+    animation: handleTurn 650ms cubic-bezier(0.33, 0.05, 0.35, 1) both;
+  }
+}
+@keyframes machineShake {
+  0%,
+  100% {
+    transform: translateX(0) rotate(0);
+  }
+  18%,
+  46% {
+    transform: translateX(-2px) rotate(-2deg);
+  }
+  31%,
+  60% {
+    transform: translateX(3px) rotate(1.5deg);
+  }
+  77% {
+    transform: translateX(-1px) rotate(-0.75deg);
+  }
+}
+@keyframes capsuleHop {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  24% {
+    transform: translate(1px, -10px) rotate(6deg);
+  }
+  47% {
+    transform: translate(-1px, 2px) rotate(-4deg);
+  }
+  70% {
+    transform: translate(1px, -5px) rotate(2deg);
+  }
+}
+@keyframes handleTurn {
+  0% {
+    transform: rotate(0);
+  }
+  13% {
+    transform: rotate(-13deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+.account {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.2rem 0.65rem;
+  border-top: 1px solid #454b69;
+  margin-top: 0.7rem;
+  padding-top: 0.35rem;
+  color: #d4d8ec;
+  font-size: 0.77rem;
+}
+.account span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.account button {
+  min-height: 44px;
+}

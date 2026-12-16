@@ -1,8 +1,8 @@
 import { z } from "zod";
 
 export const categoryKeys = ["theme", "format", "rule"] as const;
-export const categories = { theme: "テーマ", format: "制作形式", rule: "特殊条件" };
-export const levels = { easy: "ゆるめ", chaos: "カオス" };
+export const categories = { theme: "テーマ", format: "制作形式", rule: "追加条件" };
+// For persisted prompts and old Discord payloads only. New draws have a single pool.
 const levelSchema = z.enum(["easy", "chaos"]);
 export const promptSchema = z.object({
   level: levelSchema,
@@ -11,7 +11,7 @@ export const promptSchema = z.object({
   rule: z.string(),
 });
 export type Prompt = z.infer<typeof promptSchema>;
-const drawSchema = promptSchema.extend({ id: z.string().uuid() });
+export const drawSchema = promptSchema.extend({ id: z.string().uuid() });
 export type Draw = z.infer<typeof drawSchema>;
 export const timerMinutes = [60, 90, 120] as const;
 export const challengerSchema = z.object({

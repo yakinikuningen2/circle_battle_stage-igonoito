@@ -83,7 +83,7 @@ export function ChallengeRail({
                 <p>
                   <span aria-label="テーマ">{item.theme}</span> ×{" "}
                   <span aria-label="制作形式">{item.format}</span> ×{" "}
-                  <span aria-label="特殊条件">{item.rule}</span>
+                  <span aria-label="追加条件">{item.rule}</span>
                 </p>
                 <time dateTime={item.startedAt}>
                   {date.format(new Date(item.startedAt))} 開始（日本時間）

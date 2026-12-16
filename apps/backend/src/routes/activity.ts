@@ -19,6 +19,24 @@ const gachaInput = z.union([
     challenger: challengerSchema.optional(),
   }),
 ]);
+export function publishChallenges(c: Pick<Context<BackendAppEnv>, "env" | "executionCtx">) {
+  let waitUntil;
+  try {
+    waitUntil = c.executionCtx.waitUntil.bind(c.executionCtx);
+  } catch {
+    /* Node has no execution context */
+  }
+  notifyPostEventBestEffort({
+    hubNamespace: c.env?.POST_BROADCAST_HUB,
+    waitUntil,
+    event: {
+      type: "challenges.changed",
+      eventId: crypto.randomUUID(),
+      occurredAt: new Date().toISOString(),
+    },
+  });
+}
+
 export function createActivityRoutes(
   envReader: RuntimeEnvReader,
   resolve?: (env: BackendBindings | undefined) => DbRunner,
@@ -31,26 +49,13 @@ export function createActivityRoutes(
     c.header("Cache-Control", "private, no-store");
     await next();
   });
-  function publish(c: Context<BackendAppEnv>, type: "challenges.changed") {
-    let waitUntil;
-    try {
-      waitUntil = c.executionCtx.waitUntil.bind(c.executionCtx);
-    } catch {
-      /* Node has no execution context */
-    }
-    notifyPostEventBestEffort({
-      hubNamespace: c.env?.POST_BROADCAST_HUB,
-      waitUntil,
-      event: { type, eventId: crypto.randomUUID(), occurredAt: new Date().toISOString() },
-    });
-  }
   routes.get("/activity/challenges", async (c) => c.json(await run(c)(listChallenges)));
   routes.get("/activity/challenges/:id/avatar", async (c) => {
     const id = validateInput(z.string().uuid(), c.req.param("id"));
     const url = await run(c)((db) => challengeAvatar(db, id));
     if (!url) return c.notFound();
     try {
-      const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(4000) });
+      const res = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(4000) });
       if (res.ok && res.body && res.headers.get("Content-Type")?.split(";")[0] === "image/png")
         return c.body(res.body, 200, {
           "Content-Type": "image/png",
@@ -68,7 +73,7 @@ export function createActivityRoutes(
     const mutation = "action" in input ? input : undefined;
     const state = await run(c)((db) => readGacha(db, input.discordId, mutation));
     if (mutation?.action.type === "start" || mutation?.action.type === "retire")
-      publish(c, "challenges.changed");
+      publishChallenges(c);
     return c.json(state);
   });
   return routes;
