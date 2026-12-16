@@ -4,6 +4,12 @@
   gap: 4px;
   padding-block: 4px;
   min-width: 0;
+  max-inline-size: 100%;
+}
+@media (max-width: 480px) {
+  .account {
+    margin-inline-start: auto;
+  }
 }
 .controls {
   display: flex;

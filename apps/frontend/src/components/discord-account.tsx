@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   guestSession,
   makeLogAuthClient,
@@ -15,14 +15,21 @@ const client = makeLogAuthClient();
 const refreshIntervalMs = 60_000;
 type AccountState = LogAuthSession | "checking" | "unavailable";
 
-export function DiscordAccount({ pathname }: { pathname: string }) {
+export function DiscordAccount({
+  pathname,
+  renderNav,
+}: {
+  pathname: string;
+  renderNav?: (signedIn: boolean, onAuthRejected: (message: string) => void) => ReactNode;
+}) {
   const [session, setSession] = useState<AccountState>("checking");
   const [callbackNotice, setCallbackNotice] = useState("");
-  const [logoutNotice, setLogoutNotice] = useState("");
+  const [actionNotice, setActionNotice] = useState("");
   const [pending, setPending] = useState(false);
   const noticePath = useRef<string | null>(null);
   const sessionRequest = useRef<AbortController | null>(null);
   const signingOut = useRef(false);
+  const loginLink = useRef<HTMLAnchorElement>(null);
 
   const refresh = useCallback(async (preserveCallbackNotice = false) => {
     if (signingOut.current) return;
@@ -93,7 +100,7 @@ export function DiscordAccount({ pathname }: { pathname: string }) {
     sessionRequest.current?.abort();
     setPending(true);
     setCallbackNotice("");
-    setLogoutNotice("");
+    setActionNotice("");
     try {
       await client.logout();
       setSession(guestSession);
@@ -104,14 +111,21 @@ export function DiscordAccount({ pathname }: { pathname: string }) {
         // Storage can be denied; focus and visibility still refresh the session.
       }
     } catch {
-      setLogoutNotice("ログアウトを確認できませんでした。もう一度お試しください。");
+      setActionNotice("ログアウトを確認できませんでした。もう一度お試しください。");
     } finally {
       signingOut.current = false;
       setPending(false);
     }
   }
 
-  return (
+  function onAuthRejected(message: string) {
+    sessionRequest.current?.abort();
+    setSession(guestSession);
+    setActionNotice(message);
+    window.requestAnimationFrame(() => loginLink.current?.focus());
+  }
+
+  const controls = (
     <div className={styles.account}>
       <div className={styles.controls}>
         {signedIn && (
@@ -143,16 +157,28 @@ export function DiscordAccount({ pathname }: { pathname: string }) {
         {typeof session !== "string" && !session.authenticated && (
           // Use full navigation for OAuth; a client-router prefetch would start login.
           // eslint-disable-next-line @next/next/no-html-link-for-pages
-          <a href="/api/auth/login" className={styles.action} aria-label="log：Discordでログイン">
+          <a
+            ref={loginLink}
+            href="/api/auth/login"
+            className={styles.action}
+            aria-label="log：Discordでログイン"
+          >
             log
           </a>
         )}
       </div>
-      {(callbackNotice || logoutNotice || unavailable) && (
+      {(callbackNotice || actionNotice || unavailable) && (
         <p className={styles.notice} role="status">
-          {logoutNotice || callbackNotice || "ログイン状況を確認できませんでした。"}
+          {actionNotice || callbackNotice || "ログイン状況を確認できませんでした。"}
         </p>
       )}
     </div>
+  );
+
+  return (
+    <>
+      {renderNav?.(signedIn, onAuthRejected)}
+      {controls}
+    </>
   );
 }

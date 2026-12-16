@@ -8,10 +8,13 @@ export type SaveFailure =
 
 const options = { cache: "no-store", credentials: "same-origin", redirect: "error" } as const;
 const endpoint = (id: string) => "/api/me/posts/" + encodeURIComponent(id);
-function readPost(raw: unknown, id: string): EditablePost | null {
+function readPost(raw: unknown, id: string): PostResponse | null {
   const parsed = postResponseSchema.safeParse(raw);
   if (!parsed.success || parsed.data.id.toLowerCase() !== id.toLowerCase()) return null;
-  const { title, comment, url } = parsed.data;
+  return parsed.data;
+}
+
+export function editablePostFields({ title, comment, url }: PostResponse): EditablePost {
   return { title, comment, url };
 }
 
@@ -38,7 +41,7 @@ export async function loadOwnedPostForEditing(
     if (response.status === 404) return null;
     if (response.status === 200) {
       const post = readPost(await response.json(), id);
-      if (post) return post;
+      if (post) return editablePostFields(post);
     }
   } catch {
     // Leave the public page unchanged unless we can confirm a signed-in session.
@@ -54,7 +57,7 @@ export async function loadOwnedPostForEditing(
 export async function saveOwnedPostForEditing(
   id: string,
   change: Partial<EditablePost>,
-): Promise<"saved" | SaveFailure> {
+): Promise<{ post: PostResponse } | SaveFailure> {
   try {
     const response = await fetch(endpoint(id), {
       ...options,
@@ -64,7 +67,10 @@ export async function saveOwnedPostForEditing(
       body: JSON.stringify(change),
     });
     const data = await response.json().catch(() => null);
-    if (response.status === 200) return readPost(data, id) ? "saved" : "unconfirmed";
+    if (response.status === 200) {
+      const post = readPost(data, id);
+      return post ? { post } : "unconfirmed";
+    }
     if (response.status === 401 || response.status === 403) {
       if (response.status === 401 || data?.code === "reauthenticate") {
         notifyHeader();

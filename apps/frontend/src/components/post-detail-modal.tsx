@@ -2,11 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { httpUrlSchema, type PostResponse } from "@logeek/shared";
-import Link from "next/link";
 import { AuthorByline } from "@/components/author-byline";
 import { FallbackArtwork } from "@/components/fallback-art";
+import { OwnedPostEditor } from "@/components/owned-post-editor";
 import { PostPrompt } from "@/components/post-prompt";
-import { navigateOnPrimaryClick } from "@/lib/gallery-filters";
 
 const FOCUSABLE_SELECTOR =
   'a[href], area[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -33,19 +32,28 @@ function getVisibleFocusables(container: HTMLElement): HTMLElement[] {
   );
 }
 
+function readDrawerMotion(panel: HTMLElement): "none" | "left" | "right" {
+  const style = getComputedStyle(panel);
+  if (style.getPropertyValue("--detail-drawer-slide").trim() !== "1") return "none";
+  return style.getPropertyValue("--detail-drawer-exit").trim() === "left" ? "left" : "right";
+}
+
 export function PostDetailModal({
   post,
   onClose,
-  showDetailLink = true,
+  onPostSaved,
 }: {
   post: PostResponse;
   onClose: () => void;
-  showDetailLink?: boolean;
+  onPostSaved?: (post: PostResponse) => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const shadeRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
   const closingRef = useRef(false);
+  const savingRef = useRef(false);
+  const [savingEdit, setSavingEdit] = useState(false);
   const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
   const safeUrl = httpUrlSchema.safeParse(post.url);
   const safeImage = post.ogpImageUrl ? httpUrlSchema.safeParse(post.ogpImageUrl) : null;
@@ -62,16 +70,25 @@ export function PostDetailModal({
   const animateDrawer = useCallback((opening: boolean): Animation | null => {
     const panel = panelRef.current;
     const shade = shadeRef.current;
-    if (!panel || !shade || typeof window === "undefined") return null;
-    const motionOk =
-      typeof window.matchMedia !== "function" ||
-      window.matchMedia("(prefers-reduced-motion: no-preference)").matches;
-    if (!motionOk || typeof panel.animate !== "function" || typeof shade.animate !== "function") {
+    const dialog = dialogRef.current;
+    if (!dialog || !panel || !shade || typeof window === "undefined") return null;
+    const motion = readDrawerMotion(panel);
+    if (
+      motion === "none" ||
+      typeof panel.animate !== "function" ||
+      typeof shade.animate !== "function"
+    ) {
       return null;
     }
 
     const startTransform = opening ? "translateX(100%)" : getComputedStyle(panel).transform;
-    const startOpacity = opening ? "0" : getComputedStyle(shade).opacity;
+    const startOpacity = opening
+      ? motion === "left"
+        ? "1"
+        : "0"
+      : getComputedStyle(shade).opacity;
+    // A landscape drawer can be narrower than the viewport; move it fully past the left edge.
+    const exit = motion === "left" ? `translateX(-${dialog.clientWidth}px)` : "translateX(100%)";
     for (const node of [panel, shade]) {
       node.getAnimations?.().forEach((animation) => animation.cancel());
     }
@@ -82,7 +99,7 @@ export function PostDetailModal({
 
     shade.animate([{ opacity: startOpacity }, { opacity: opening ? "1" : "0" }], options);
     const panelAnimation = panel.animate(
-      [{ transform: startTransform }, { transform: opening ? "none" : "translateX(100%)" }],
+      [{ transform: startTransform }, { transform: opening ? "none" : exit }],
       options,
     );
     if (opening) {
@@ -94,7 +111,7 @@ export function PostDetailModal({
 
   const requestClose = useCallback(async () => {
     const dialog = dialogRef.current;
-    if (!dialog || !dialog.open || closingRef.current) return;
+    if (!dialog || !dialog.open || closingRef.current || savingRef.current) return;
     closingRef.current = true;
     const animation = animateDrawer(false);
     if (animation) {
@@ -110,28 +127,27 @@ export function PostDetailModal({
     const panel = panelRef.current;
     const shade = shadeRef.current;
     closingRef.current = false;
+    const motion =
+      panel && shade && typeof panel.animate === "function" && typeof shade.animate === "function"
+        ? readDrawerMotion(panel)
+        : "none";
     if (dialog && !dialog.open) {
-      const motionOk =
-        typeof window !== "undefined" &&
-        (typeof window.matchMedia !== "function" ||
-          window.matchMedia("(prefers-reduced-motion: no-preference)").matches);
-      if (
-        motionOk &&
-        panel &&
-        shade &&
-        typeof panel.animate === "function" &&
-        typeof shade.animate === "function"
-      ) {
-        // showModal() 直後の未変形フレーム（左端チラつき）を防ぐため開く前に右外へ退避する
+      if (panel && shade && motion !== "none") {
+        // Avoid a frame at the resting position before the opening animation starts.
         panel.style.transform = "translateX(100%)";
-        shade.style.opacity = "0";
+        shade.style.opacity = motion === "left" ? "1" : "0";
+        // Safari's automatic focus can pan a translated panel into view.
+        if (motion === "left") panel.style.visibility = "hidden";
       }
       dialog.showModal();
       if (panel) {
+        panel.style.visibility = "";
         panel.scrollTop = 0;
       }
-      animateDrawer(true);
+      if (motion === "left") closeButtonRef.current?.focus({ preventScroll: true });
     }
+    // In development Strict Mode the setup after cleanup reuses the already-open dialog.
+    if (dialog?.open) animateDrawer(true);
     return () => {
       for (const node of [panel, shade]) {
         node?.getAnimations?.().forEach((animation) => animation.cancel());
@@ -177,9 +193,11 @@ export function PostDetailModal({
         <div className="detail-head">
           <span className="font-mono text-[11px] text-cyan">WORK DETAIL</span>
           <button
+            ref={closeButtonRef}
             type="button"
             className="detail-close-btn"
             aria-label="閉じる"
+            disabled={savingEdit}
             onClick={() => void requestClose()}
           >
             <svg
@@ -288,19 +306,17 @@ export function PostDetailModal({
           </a>
         )}
 
-        {showDetailLink && (
-          <div className="flex justify-end pt-1">
-            <Link
-              href={`/posts/${post.id}`}
-              className="action-link"
-              onClick={(event) =>
-                navigateOnPrimaryClick(event, `/posts/${post.id}`, () => dialogRef.current?.close())
-              }
-            >
-              詳細ページを見る →
-            </Link>
-          </div>
-        )}
+        <OwnedPostEditor
+          key={post.id}
+          postId={post.id}
+          drawer={{
+            onSaved: onPostSaved,
+            onSavingChange: (saving) => {
+              savingRef.current = saving;
+              setSavingEdit(saving);
+            },
+          }}
+        />
       </div>
     </dialog>
   );

@@ -187,8 +187,8 @@ it("never retries a PATCH and requires confirmation from the expected post", asy
     .mockResolvedValueOnce(Response.json({}))
     .mockResolvedValueOnce(Response.json(post));
   vi.stubGlobal("fetch", fetcher);
-  for (const status of ["unconfirmed", "not-saved", "unconfirmed", "saved"]) {
-    expect(await saveOwnedPostForEditing(id, { title: fields.title })).toBe(status);
+  for (const status of ["unconfirmed", "not-saved", "unconfirmed", { post }]) {
+    expect(await saveOwnedPostForEditing(id, { title: fields.title })).toEqual(status);
   }
   expect(fetcher).toHaveBeenCalledTimes(4);
   expect(fetcher).toHaveBeenCalledWith(

@@ -1,16 +1,13 @@
 .launch {
   display: flex;
   justify-content: center;
-  margin-block: 0.75rem;
 }
-.trigger,
 .primary {
   background: #535edb;
   color: #fff;
   font-weight: 750;
   min-height: 44px;
 }
-.trigger:hover,
 .primary:hover {
   background: #424bc0;
 }
@@ -57,6 +54,21 @@
 }
 .settings button {
   min-height: 44px;
+}
+@media (max-width: 400px) {
+  .header {
+    flex-wrap: wrap;
+  }
+  .header > :first-child {
+    flex: 0 0 auto;
+    max-inline-size: 100%;
+  }
+  .settings {
+    margin-inline-start: auto;
+  }
+  .settings button {
+    padding-inline: 0.5rem;
+  }
 }
 .machineStage {
   position: relative;
