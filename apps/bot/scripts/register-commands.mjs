@@ -30,7 +30,7 @@ export const PROFILE_COMMAND = {
   type: 1,
 };
 
-export const GACHA_COMMAND = { name: "gacha", description: "LOGのお題ガチャを開きます", type: 1 };
+export const GACHA_COMMAND = { name: "gacha", description: "3カテゴリのお題を引きます", type: 1 };
 export const CHALLENGE_COMMAND = {
   name: "challenge",
   description: "現在の挑戦を確認・リタイアします",

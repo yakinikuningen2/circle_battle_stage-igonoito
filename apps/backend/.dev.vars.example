@@ -15,15 +15,3 @@ INTERNAL_API_SECRET=change-me-to-a-strong-random-secret
 
 # wrangler dev で Hyperdrive バインディングをローカル検証する場合のみ、シェル環境変数として指定してください:
 # CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE=postgresql://user:password@localhost:5432/logeek
-
-# LOG Web ガチャ（任意。設定不足時はガチャ API のみ 503。実値は Git 対象外のローカル環境または Workers Secrets へ）
-# Bot の LOG_WEB_ORIGIN と一致させる。末尾 / は不要。HTTPS 必須（ローカル開発時のみ HTTP 可）。
-# Discord Developer Portal の OAuth2 Redirects: http://localhost:3000/api/gacha/callback
-# LOG_WEB_ORIGIN=http://localhost:3000
-# LOG_GACHA_SECRET=  # 環境別に独立した 32 バイト以上の乱数を base64 等で指定
-# DISCORD_CLIENT_ID=
-# DISCORD_CLIENT_SECRET=
-# DISCORD_BOT_TOKEN=
-# DISCORD_GUILD_ID=
-# DISCORD_ALLOWED_CHANNEL_ID=
-# DISCORD_ALLOWED_ROLE_ID=  # Bot がロール制限を設ける場合は必ず同じ ID にする。制限なしの場合はこの行を省略。

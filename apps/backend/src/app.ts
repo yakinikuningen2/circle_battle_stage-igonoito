@@ -10,7 +10,6 @@ import {
 import { createEventsRoutes, type EventsRouteDeps } from "./routes/events";
 import { healthRoutes } from "./routes/health";
 import { createActivityRoutes } from "./routes/activity";
-import { createWebGachaRoutes } from "./routes/web-gacha";
 import { createGraphRoutes } from "./routes/graph";
 import {
   createPostsInternalReadRoutes,
@@ -49,7 +48,6 @@ export const createApp = (deps?: AppDependencies): Hono<BackendAppEnv> => {
   // 各機能ルートは src/routes/ に分割し、ここでマウントする
   app.route("/health", healthRoutes);
   app.route("/api", createActivityRoutes(envReader, deps?.resolveDbRunner));
-  app.route("/api/gacha", createWebGachaRoutes(envReader, deps?.resolveDbRunner));
   app.route(
     "/api/posts",
     createPostsReadRoutes({

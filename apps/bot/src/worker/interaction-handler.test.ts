@@ -360,141 +360,28 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
     });
   });
 
-  describe("/gacha からLOGを開く", () => {
-    const command = {
-      ...buildModalSubmitPayload(),
-      type: INTERACTION_TYPE.APPLICATION_COMMAND,
-      data: { type: 1, name: "gacha" },
-    };
-    const web = { LOG_WEB_ORIGIN: "https://log.example.com/" };
-
-    it("署名済みのコマンドに本人だけが見える固定リンクを返し、再送されても抽選・登録・通知しない", async () => {
-      const fetch = vi.fn();
-      const sendPublicFollowUp = vi.fn();
-      const app = createBotApp({
-        nowMs: () => FIXED_NOW_MS,
-        discordRestClient: {
-          editOriginalResponse: vi.fn(),
-          sendPublicFollowUp,
-          getOriginalContent: vi.fn(),
-        },
-      });
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const { res, pendingCount } = await postSigned(
-          app,
-          JSON.stringify(command),
-          makeEnv(fetch, web),
-        );
-        expect(res.status).toBe(200);
-        const body = await res.json();
-        expect(body).toEqual({
-          type: INTERACTION_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE,
-          data: {
-            flags: EPHEMERAL_FLAG,
-            allowed_mentions: { parse: [] },
-            content: expect.stringContaining("LOG"),
-            embeds: [],
-            components: [
-              {
-                type: 1,
-                components: [
-                  {
-                    type: 2,
-                    style: 5,
-                    label: "お題ガチャを引く",
-                    url: "https://log.example.com/?gacha=1",
-                  },
-                ],
-              },
-            ],
-          },
-        });
-        expect(pendingCount).toBe(0);
-        for (const value of [TEST_USER_ID, TEST_INTERACTION_TOKEN, TEST_INTERNAL_SECRET])
-          expect(JSON.stringify(body)).not.toContain(value);
-      }
-      expect(fetch).not.toHaveBeenCalled();
-      expect(sendPublicFollowUp).not.toHaveBeenCalled();
-    });
-
-    it.each([
-      undefined,
-      "http://log.example.com",
-      "https://log.example.com/path",
-      "https://log.example.com?next=x",
-      "https://log.example.com/#frag",
-      "https://user:pass@log.example.com",
-      "https://log.example.com:abc",
-      "not a URL",
-    ])("未設定・不正なLOGの配信先ではリンクだけを無効にする: %s", async (origin) => {
-      const app = createBotApp({ nowMs: () => FIXED_NOW_MS });
-      const backend = vi.fn();
-      const env = makeEnv(backend, { LOG_WEB_ORIGIN: origin });
-      const { res } = await postSigned(app, JSON.stringify(command), env);
-      expect(await res.json()).toMatchObject({
-        type: 4,
-        data: {
-          flags: EPHEMERAL_FLAG,
-          content: expect.stringContaining("開けません"),
-          components: [],
-        },
-      });
-      const ping = await postSigned(app, JSON.stringify({ type: INTERACTION_TYPE.PING }), env);
-      expect(await ping.res.json()).toEqual({ type: 1 });
-      expect(backend).not.toHaveBeenCalled();
-    });
-
-    it("署名、アプリ、サーバー、チャンネル、ロール、本人を確認してからリンクを返す", async () => {
-      const app = createBotApp({ nowMs: () => FIXED_NOW_MS });
-      const env = makeEnv(vi.fn(), web);
-      const unsigned = await postSigned(app, JSON.stringify(command), env, { omitHeaders: true });
-      expect(unsigned.res.status).toBe(401);
-      for (const changes of [
-        { application_id: "123" },
-        { guild_id: null },
-        { guild_id: "123" },
-        { channel_id: "123" },
-        { member: { roles: [TEST_ROLE_ID] } },
-        { member: { ...command.member, roles: [] } },
-      ]) {
-        const { res } = await postSigned(app, JSON.stringify({ ...command, ...changes }), env);
-        expect(await res.json()).toEqual({
-          type: 4,
-          data: { content: PERMISSION_DENIED_MESSAGE, flags: EPHEMERAL_FLAG },
-        });
-      }
-    });
-  });
-
-  it("LOGで確定済みの挑戦を署名付き /challenge で確認・リタイアし、古いボタンで再開しない", async () => {
+  it("署名付きの抽選・再抽選・確定・ロック・状況確認・リタイア・再開を実際の状態遷移とDiscord返信形式で検証する", async () => {
     const { transition } = await import("../../../backend/src/services/gacha");
     const { gachaActionSchema, gachaStateSchema } = await import("@logeek/shared");
-    const draw = {
-      id: crypto.randomUUID(),
-      theme: "猫",
-      format: "ゲーム",
-      rule: "音が鳴る",
-      level: "easy",
-    };
-    let state = gachaStateSchema.parse({
-      active: { ...draw, startedAt: new Date(FIXED_NOW_MS).toISOString(), endsAt: null },
-      history: [draw],
-      completedPostId: null,
-    });
-    const requests: unknown[] = [];
-    const env = makeEnv(
-      async (_, init) => {
-        const request = JSON.parse(String(init?.body));
-        requests.push(request);
-        expect(request.discordId).toBe(TEST_USER_ID);
-        if (request.action) {
-          const parsed = gachaActionSchema.parse(request.action);
+    let state = gachaStateSchema.parse({ active: null, history: [], completedPostId: null });
+    const env = makeEnv(async (_, init) => {
+      const { action, discordId, challenger } = JSON.parse(String(init?.body));
+      if (action?.type === "start")
+        expect(challenger).toEqual({ displayName: "りん", avatar: "a".repeat(32) });
+      else expect(challenger).toBeUndefined();
+      expect(discordId).toBe(TEST_USER_ID);
+      if (action) {
+        const parsed = gachaActionSchema.parse(action);
+        try {
           state = transition(state, parsed, new Date(FIXED_NOW_MS));
+        } catch (error) {
+          if ((error as { statusCode: number }).statusCode === 409)
+            return new Response(null, { status: 409 });
+          throw error;
         }
-        return Response.json(state);
-      },
-      { LOG_WEB_ORIGIN: "https://log.example.com" },
-    );
+      }
+      return Response.json(state);
+    });
     type Panel = {
       content: string;
       embeds: { fields: { value: string }[] }[];
@@ -535,54 +422,90 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
     }
     const button = (panel: Panel, label: string) =>
       panel.components.flatMap((row) => row.components).find((b) => b.label === label)!.custom_id;
+    const first = await run("gacha");
+    expect(first.embeds[0]!.fields).toHaveLength(3);
+    const next = await run(button(first, "カオスで引き直す"));
+    expect(next.embeds).not.toEqual(first.embeds);
+    const start = button(next, "挑戦する");
+    const locked = await run(start);
+    expect(locked.content).toContain("挑戦中");
+    const challengeId = state.active?.id;
+    expect(challengeId).toBeTruthy();
+    expect((await run(start)).embeds).toEqual(locked.embeds);
+    expect((await run("gacha")).content).toContain("新しいお題を引けません");
+    expect(state.active?.id).toBe(challengeId);
     const status = await run("challenge");
-    expect(status.content).toContain("挑戦中");
-    expect(status.embeds[0]?.fields.map((field) => field.value)).toEqual([
+    expect(status.embeds).toEqual(locked.embeds);
+    const confirm = await run(button(status, "リタイア"));
+    expect(state.active?.id).toBe(challengeId);
+    await run(button(confirm, "リタイアする"));
+    await run(start);
+    expect(state.active).toBeNull();
+    expect((await run("gacha")).embeds).not.toEqual(next.embeds);
+    expect(state.history).toHaveLength(3);
+  });
+
+  it("/gacha とボタン操作では署名済みの本人のIDを使い、非公開パネルを更新する", async () => {
+    const editOriginalResponse = vi.fn();
+    const sendPublicFollowUp = vi.fn();
+    const app = createBotApp({
+      nowMs: () => FIXED_NOW_MS,
+      discordRestClient: { editOriginalResponse, sendPublicFollowUp, getOriginalContent: vi.fn() },
+    });
+    const requests: unknown[] = [];
+    const draw = {
+      id: crypto.randomUUID(),
+      theme: "猫",
+      format: "ゲーム",
+      rule: "音が鳴る",
+      level: "easy",
+    };
+    const backend = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({ path: new URL(String(url)).pathname, body: JSON.parse(String(init?.body)) });
+      return Response.json({ active: null, history: [draw], completedPostId: null });
+    });
+    const payload = {
+      ...buildModalSubmitPayload(),
+      type: INTERACTION_TYPE.APPLICATION_COMMAND,
+      data: { type: 1, name: "gacha" },
+    };
+    const { res, flush } = await postSigned(app, JSON.stringify(payload), makeEnv(backend));
+    expect(await res.json()).toMatchObject({ type: 5, data: { flags: EPHEMERAL_FLAG } });
+    await flush();
+    const panel = editOriginalResponse.mock.calls[0]?.[2];
+    expect(panel.embeds[0].fields.map((field: { value: string }) => field.value)).toEqual([
       "猫",
       "ゲーム",
       "音が鳴る",
     ]);
-    const confirm = await run(button(status, "リタイア"));
-    expect(state.active?.id).toBe(draw.id);
-    const done = await run(button(confirm, "リタイアする"));
-    expect(state.active).toBeNull();
-    expect(done.components[0]?.components[0]).toMatchObject({
-      label: "お題ガチャを引く",
-      url: "https://log.example.com/?gacha=1",
-    });
-    const old = await run(`gacha:${TEST_USER_ID}:start:${draw.id}:0:0`);
-    expect(old.components).toEqual([done.components[0]]);
+    const click = {
+      ...payload,
+      id: "800000000000000051",
+      type: INTERACTION_TYPE.MESSAGE_COMPONENT,
+      data: { custom_id: panel.components[1].components[0].custom_id, component_type: 2 },
+    };
+    const update = await postSigned(app, JSON.stringify(click), makeEnv(backend));
+    expect(await update.res.json()).toEqual({ type: 6 });
+    await update.flush();
+    const path = "/api/internal/activity/gacha";
     expect(requests).toEqual([
-      { discordId: TEST_USER_ID },
-      { discordId: TEST_USER_ID },
       {
-        discordId: TEST_USER_ID,
-        interactionId: "800000000000000103",
-        action: { type: "retire", id: draw.id },
+        path,
+        body: {
+          discordId: TEST_USER_ID,
+          interactionId: payload.id,
+          action: { type: "roll", level: "easy" },
+        },
+      },
+      {
+        path,
+        body: {
+          discordId: TEST_USER_ID,
+          interactionId: click.id,
+          action: { type: "draw", level: "easy", previous: draw.id, locked: [] },
+        },
       },
     ]);
-    expect(state.active).toBeNull();
-  });
-
-  it("旧パネルでも所有者とサーバー・チャンネル・ロールを検証する", async () => {
-    const backend = vi.fn();
-    const sendPublicFollowUp = vi.fn();
-    const app = createBotApp({
-      nowMs: () => FIXED_NOW_MS,
-      discordRestClient: {
-        editOriginalResponse: vi.fn(),
-        sendPublicFollowUp,
-        getOriginalContent: vi.fn(),
-      },
-    });
-    const click = {
-      ...buildModalSubmitPayload(),
-      type: INTERACTION_TYPE.MESSAGE_COMPONENT,
-      data: {
-        custom_id: `gacha:${TEST_USER_ID}:retire:${crypto.randomUUID()}:0:0`,
-        component_type: 2,
-      },
-    };
     const alien = await postSigned(
       app,
       JSON.stringify({ ...click, member: { ...click.member, user: { id: "999999999999999999" } } }),
@@ -610,9 +533,10 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
       makeEnv(backend),
     );
     expect(await denied.res.json()).toMatchObject({ data: { content: PERMISSION_DENIED_MESSAGE } });
-    expect(backend).not.toHaveBeenCalled();
+    expect(backend).toHaveBeenCalledTimes(2);
     expect(sendPublicFollowUp).not.toHaveBeenCalled();
   });
+
   it("挑戦中の登録成功で本人には解放を案内し、公開通知にはお題を添える", async () => {
     const editOriginalResponse = vi.fn();
     const sendPublicFollowUp = vi.fn();

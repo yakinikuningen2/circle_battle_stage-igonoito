@@ -21,53 +21,61 @@ const active: GachaState = {
     endsAt: "2026-12-15T01:00:00Z",
   },
 };
-type PanelButton = { label: string; custom_id?: string; url?: string };
-const url = "https://log.example.com/?gacha=1";
-
+type PanelButton = { label: string; custom_id: string; disabled: boolean };
 function buttons(panel: DiscordWebhookEditPayload) {
-  return panel.components?.flatMap((row) => row.components as PanelButton[]) ?? [];
+  const rows = panel.components ?? [];
+  expect(rows.length).toBeLessThanOrEqual(5);
+  const buttons = rows.flatMap((row) => {
+    const controls = row.components as PanelButton[];
+    expect(controls.length).toBeLessThanOrEqual(5);
+    return controls;
+  });
+  expect(new Set(buttons.map((b) => b.custom_id)).size).toBe(buttons.length);
+  for (const b of buttons) expect(b.custom_id.length).toBeLessThanOrEqual(100);
+  return buttons;
 }
-
 function click(panel: DiscordWebhookEditPayload, label: string) {
-  const id = buttons(panel).find((b) => b.label === label)?.custom_id;
-  if (!id || id.length > 100) throw new Error(label);
-  const parsed = parseGachaControl(id, user);
+  const button = buttons(panel).find((b) => b.label === label && !b.disabled);
+  if (!button) throw new Error(label);
+  const parsed = parseGachaControl(button.custom_id, user);
   if (!parsed) throw new Error("invalid button");
   return parsed;
 }
 
 describe("Discordのお題ガチャ", () => {
-  it("古い抽選結果も履歴に残し、ガチャと挑戦開始はLOGに集約する", () => {
-    const legacy = { ...draw, theme: "宇宙", rule: "無駄に豪華", level: "chaos" as const };
-    const state = { ...ready, history: [legacy, draw] };
-    const panel = gachaPanel(state, user, undefined, url);
-    expect(panel.embeds).toEqual([]);
-    expect(buttons(panel).map((b) => b.label)).toEqual(["お題ガチャを引く", "抽選履歴"]);
-    expect(buttons(panel)[0]).toEqual({ type: 2, style: 5, label: "お題ガチャを引く", url });
-    const history = gachaPanel(state, user, click(panel, "抽選履歴"), url);
-    expect(history.content).toContain("1. 宇宙 × ゲーム × 無駄に豪華");
-    expect(history.content).toContain("2. 猫 × ゲーム × 音が鳴る");
-    expect(history.content).not.toMatch(/カオス|ゆるめ/);
-    expect(click(history, "履歴を閉じる").view).toBe("main");
+  it("難易度変更、2カテゴリ固定、固定解除、履歴を1つの非公開パネルで扱う", () => {
+    const initial = gachaPanel({ ...ready, history: [] }, user);
+    expect(click(initial, "ゆるめで引く").action).toEqual({
+      type: "draw",
+      previous: null,
+      level: "easy",
+      locked: [],
+    });
+    const first = gachaPanel(ready, user);
+    const one = gachaPanel(ready, user, click(first, "テーマを固定"));
+    const two = gachaPanel(ready, user, click(one, "制作形式を固定"));
+    expect(click(two, "カオスで引き直す").action).toEqual({
+      type: "draw",
+      previous: draw.id,
+      locked: ["theme", "format"],
+      level: "chaos",
+    });
+    expect(buttons(two).find((b) => b.label === "特殊条件を固定")?.disabled).toBe(true);
+    const ruleLocked = gachaPanel(ready, user, click(first, "特殊条件を固定"));
+    expect(buttons(ruleLocked).find((b) => b.label === "カオスで引き直す")?.disabled).toBe(true);
+    expect(buttons(ruleLocked).find((b) => b.label === "ゆるめで引き直す")?.disabled).toBe(false);
+    const history = gachaPanel(ready, user, click(two, "抽選履歴"));
+    expect(history.content).toContain("1. 猫 × ゲーム × 音が鳴る");
+    const unlocked = gachaPanel(ready, user, click(history, "🔒 テーマを解除"));
+    expect(click(unlocked, "ゆるめで引き直す").action).toMatchObject({ locked: ["format"] });
   });
-
-  it.each(["easy", "chaos", "start"])("旧ボタン %s は更新せず、LOGへ案内する", async (op) => {
-    const fetch = vi.fn();
-    const customId = `gacha:${user}:${op}:${draw.id}:0:${op === "start" ? "60" : "0"}`;
-    const panel = await processGacha(
-      { fetch },
-      crypto.randomUUID(),
-      user,
-      "800000000000000001",
-      customId,
-      url,
-    );
-    expect(fetch).not.toHaveBeenCalled();
-    expect(buttons(panel)).toEqual([{ type: 2, style: 5, label: "お題ガチャを引く", url }]);
+  it.each([null, 60, 90, 120])("任意タイマー %s で挑戦できる", (minutes) => {
+    expect(
+      click(gachaPanel(ready, user), minutes ? minutes + "分で挑戦" : "挑戦する").action,
+    ).toEqual({ type: "start", id: draw.id, minutes });
   });
-
-  it("挑戦中は抽選不可、リタイアは確認後のみ、完了時はLOGへ案内", () => {
-    const panel = gachaPanel(active, user, undefined, url);
+  it("挑戦中は抽選不可、リタイアは確認後のみ、完了時は再抽選可能", () => {
+    const panel = gachaPanel(active, user);
     expect(panel.content).toContain("<t:");
     expect(buttons(panel).map((b) => b.label)).toEqual(["リタイア", "抽選履歴"]);
     const confirm = click(panel, "リタイア");
@@ -75,32 +83,27 @@ describe("Discordのお題ガチャ", () => {
     const dialog = gachaPanel(active, user, confirm);
     expect(click(dialog, "リタイアする").action).toEqual({ type: "retire", id: active.active!.id });
     expect(click(dialog, "挑戦を続ける").action).toBeUndefined();
-    const completed = gachaPanel(
-      { ...ready, completedPostId: crypto.randomUUID() },
-      user,
-      undefined,
-      url,
-    );
+    const completed = gachaPanel({ ...ready, completedPostId: crypto.randomUUID() }, user);
     const deleted = gachaPanel({ ...ready, history: [{ ...draw, consumed: true }] }, user);
     expect(buttons(deleted).map((b) => b.label)).not.toContain("挑戦する");
     expect(completed.content).toContain("挑戦クリア");
-    expect(buttons(completed)[0]?.url).toBe(url);
+    expect(click(completed, "カオスで引く").action).toMatchObject({ previous: draw.id });
   });
-
-  it("古いリタイアボタンの409は状態を再取得して表示し、再試行で更新しない", async () => {
+  it("古い操作の409は状態を再取得して表示し、再試行で更新しない", async () => {
     const fetch = vi
       .fn()
       .mockResolvedValueOnce(new Response(null, { status: 409 }))
       .mockResolvedValueOnce(Response.json(active));
+    const button = buttons(gachaPanel(ready, user)).find((b) => b.label === "挑戦する")!;
     const panel = await processGacha(
       { fetch },
       crypto.randomUUID(),
       user,
       "800000000000000001",
-      `gacha:${user}:retire:${draw.id}:0:0`,
+      button.custom_id,
     );
     expect(panel.content).toContain("挑戦中");
-    expect(JSON.parse(fetch.mock.calls[1]![1].body)).toEqual({ discordId: user });
+    expect(JSON.parse(fetch.mock.calls[1]![1].body)).toEqual({ discordId: "123456789123456789" });
     expect(fetch).toHaveBeenCalledTimes(2);
   });
   it("不正なボタンからはDBを操作しない", async () => {
