@@ -1,0 +1,171 @@
+import { webGachaPool, type GachaState } from "@logeek/shared";
+import { drizzle } from "drizzle-orm/node-postgres";
+import type { Pool } from "pg";
+import { afterEach, expect, it, vi } from "vitest";
+import { createApp } from "../app";
+import { createLogAuthTokens, readDiscordAuthConfig } from "../services/discord-auth";
+import { decideWebGacha, prepareWebGacha } from "../services/web-gacha";
+import { workerRuntimeEnvReader, type BackendBindings } from "../types/bindings";
+
+const user = "100000000000000004",
+  other = "100000000000000005";
+const role = "100000000000000003",
+  guild = "100000000000000002";
+const origin = "https://log.example.test";
+const member = { displayName: "小鳥", avatar: null };
+const empty: GachaState = { history: [], active: null, completedPostId: null };
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+function fixture() {
+  const broadcastPostEvent = vi.fn();
+  const env: BackendBindings = {
+    LOG_WEB_ORIGIN: origin,
+    LOG_AUTH_SESSION_SECRET: crypto.randomUUID(),
+    DISCORD_CLIENT_ID: "100000000000000001",
+    DISCORD_CLIENT_SECRET: "mock-client",
+    DISCORD_BOT_TOKEN: "mock-bot",
+    DISCORD_GUILD_ID: guild,
+    DISCORD_ACTIVE_MEMBER_ROLE_ID: role,
+    POST_BROADCAST_HUB: {
+      idFromName: () => ({ toString: () => "mock" }),
+      get: () => ({
+        fetch: async () => new Response(null),
+        broadcastPostEvent,
+      }),
+    },
+  };
+  let history: GachaState["history"] = [];
+  let active: GachaState["active"] = null;
+  const sql: string[] = [];
+  const db = drizzle({
+    query: async ({ text }: { text: string }, params: unknown[]) => {
+      sql.push(text);
+      if (text.startsWith('update "gacha_players"')) {
+        active = JSON.parse(String(params[1]));
+        history = JSON.parse(String(params[0]));
+      }
+      if (text.startsWith('select "active"')) return { rows: active ? [[active]] : [] };
+      if (text.startsWith("select")) return { rows: [[user, history, active, 0, null, null]] };
+      return { rows: [] };
+    },
+  } as unknown as Pool);
+  let latest = Promise.resolve();
+  const app = createApp({
+    envReader: workerRuntimeEnvReader,
+    resolveDbRunner: () => (fn) => {
+      const result = latest.then(() => fn(db));
+      latest = result.then(
+        () => {},
+        () => {},
+      );
+      return result;
+    },
+  });
+  const flags = { roles: [role], pending: false };
+  const discord = vi.fn(async (url: string) => {
+    expect(url).toBe("https://discord.com/api/v10/guilds/" + guild + "/members/" + user);
+    return Response.json({
+      roles: flags.roles,
+      pending: flags.pending,
+      nick: member.displayName,
+      user: { username: "fixture", id: user },
+    });
+  });
+  vi.stubGlobal("fetch", discord);
+  const login = async (discordId = user) => {
+    const tokens = await createLogAuthTokens(readDiscordAuthConfig(env)!);
+    return (
+      "__Host-log-auth-session=" +
+      (await tokens.issue("session", { discordId, displayName: member.displayName }, 1800))
+    );
+  };
+  const post = (
+    action: string,
+    cookie: string,
+    data: unknown,
+    headers: Record<string, string> = {},
+  ) =>
+    app.request(
+      "/api/auth/gacha/" + action,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookie, Origin: origin, ...headers },
+        body: JSON.stringify(data),
+      },
+      env,
+    );
+  return {
+    post,
+    login,
+    sql,
+    discord,
+    flags,
+    broadcastPostEvent,
+    list: async () => (await app.request("/api/activity/challenges", {}, env)).json(),
+  };
+}
+
+it("contains exactly the agreed Web prompt pool and does not offer difficulty", () => {
+  expect(webGachaPool.theme.join("、")).toBe(
+    "食べ物、睡眠、猫、お金、時間、暇、天気、運、音、数字、言葉、スマホ、課題、遅刻、二度寝、言い訳、忘れ物、やる気、休日、買い物",
+  );
+  expect(webGachaPool.format.join("、")).toBe(
+    "Webアプリ、ゲーム、Bot、CLI、時計、おみくじ、楽器、日記",
+  );
+  expect(webGachaPool.rule.join("、")).toBe("絵文字を使う、色は3色まで、音が鳴る");
+});
+it("reads only until decision; repeated and concurrent clicks publish only one challenge", async () => {
+  const f = fixture(),
+    cookie = await f.login();
+  const draw = await f.post("draw", cookie, {});
+  expect(draw.status).toBe(200);
+  const { prompt, ticket } = await draw.json();
+  expect(Object.keys(prompt).sort()).toEqual(["format", "rule", "theme"]);
+  expect(f.sql.every((q) => q.startsWith("select"))).toBe(true);
+  expect(await f.list()).toEqual([]);
+  expect(f.discord).not.toHaveBeenCalled();
+  const all = await Promise.all(
+    Array.from({ length: 5 }, () => f.post("confirm", cookie, { ticket })),
+  );
+  expect(all.every((res) => res.status === 200)).toBe(true);
+  const values = await Promise.all(all.map((res) => res.json()));
+  expect(values.every((v) => v.id === values[0].id)).toBe(true);
+  expect(values[0]).toMatchObject({ ...prompt, displayName: member.displayName });
+  expect(f.sql.filter((q) => q.startsWith('update "gacha_players"'))).toHaveLength(1);
+  expect(f.sql.filter((q) => q.includes("for update"))).toHaveLength(5);
+  expect(f.broadcastPostEvent).toHaveBeenCalledTimes(1);
+  expect(await f.list()).toEqual(values.slice(0, 1));
+  expect(JSON.stringify(values)).not.toContain(user);
+});
+it("rejects missing login, wrong origin, switched account, fabricated tickets and lost roles", async () => {
+  const f = fixture(),
+    cookie = await f.login();
+  expect((await f.post("draw", "", {})).status).toBe(401);
+  expect((await f.post("draw", cookie, {}, { Origin: "https://wrong.example.test" })).status).toBe(
+    403,
+  );
+  expect((await f.post("draw", cookie, {}, { "Sec-Fetch-Site": "cross-site" })).status).toBe(403);
+  expect((await f.post("draw", cookie, { theme: "fabricated" })).status).toBe(400);
+  const { ticket } = await (await f.post("draw", cookie, {})).json();
+  expect((await f.post("confirm", await f.login(other), { ticket })).status).toBe(409);
+  expect((await f.post("confirm", await f.login(), { ticket })).status).toBe(409);
+  expect((await f.post("confirm", cookie, { ticket: "x".repeat(80) })).status).toBe(409);
+  expect((await f.post("confirm", cookie, { ticket, discordId: other })).status).toBe(400);
+  f.flags.roles = [];
+  const response = await f.post("confirm", cookie, { ticket });
+  expect(response.status).toBe(403);
+  expect(response.headers.get("Set-Cookie")).toContain("Max-Age=0");
+  expect(f.sql.every((q) => q.startsWith("select"))).toBe(true);
+  expect(f.broadcastPostEvent).not.toHaveBeenCalled();
+});
+it("invalidates an already consumed ticket after challenge completion", () => {
+  const draft = prepareWebGacha(empty);
+  const r = decideWebGacha(empty, draft, member, new Date());
+  const completed = {
+    ...empty,
+    history: r.history.map((item) => ({ ...item, consumed: true as const })),
+  };
+  expect(() => decideWebGacha(completed, draft, member, new Date())).toThrow();
+});

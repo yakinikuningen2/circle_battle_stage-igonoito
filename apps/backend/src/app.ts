@@ -11,6 +11,7 @@ import { createEventsRoutes, type EventsRouteDeps } from "./routes/events";
 import { healthRoutes } from "./routes/health";
 import { createActivityRoutes } from "./routes/activity";
 import { createDiscordAuthRoutes } from "./routes/auth";
+import { createWebGachaRoutes } from "./routes/web-gacha";
 import { createGraphRoutes } from "./routes/graph";
 import {
   createPostsInternalReadRoutes,
@@ -61,6 +62,7 @@ export const createApp = (deps?: AppDependencies): Hono<BackendAppEnv> => {
     }),
   );
   app.route("/api", createActivityRoutes(envReader, deps?.resolveDbRunner));
+  app.route("/api/auth/gacha", createWebGachaRoutes(envReader, deps?.resolveDbRunner));
   app.route(
     "/api/posts",
     createPostsReadRoutes({

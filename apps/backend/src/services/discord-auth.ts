@@ -1,4 +1,4 @@
-import { discordIdSchema } from "@logeek/shared";
+import { challengerSchema, discordIdSchema, webGachaDraftSchema } from "@logeek/shared";
 import { z } from "zod";
 import type { DiscordAuthBindings } from "../types/bindings";
 
@@ -57,10 +57,12 @@ const memberSchema = z.object({
   roles: z.array(discordIdSchema),
   pending: z.boolean().optional(),
   nick: z.string().nullable().optional(),
+  avatar: challengerSchema.shape.avatar.catch(null).optional(),
   user: z.object({
     id: discordIdSchema,
     username: z.string().trim().min(1).max(100),
     global_name: z.string().nullable().optional(),
+    avatar: challengerSchema.shape.avatar.catch(null).optional(),
   }),
 });
 
@@ -81,17 +83,31 @@ function activeMember(
   );
 }
 
-export async function verifyDiscordEditingMember(config: DiscordAuthConfig, discordId: string) {
+export async function readDiscordActiveMember(config: DiscordAuthConfig, discordId: string) {
   const result = await fetchDiscordGuildMember(config, discordId);
   if (!result.ok) {
     if (result.status === 403 || result.status === 404) {
       // Unknown Member / User Is Banned. An unknown guild or Bot configuration error is not revocation.
       const body = z.object({ code: z.number() }).safeParse(await result.json().catch(() => null));
-      if (body.success && (body.data.code === 10007 || body.data.code === 40007)) return false;
+      if (body.success && (body.data.code === 10007 || body.data.code === 40007)) return null;
     }
     throw new Error("Discord membership unavailable");
   }
-  return activeMember(config, discordId, memberSchema.parse(await result.json()));
+  const member = memberSchema.parse(await result.json());
+  if (!activeMember(config, discordId, member)) return null;
+  return challengerSchema.parse({
+    displayName: (
+      member.nick?.trim() ||
+      member.user.global_name?.trim() ||
+      member.user.username
+    ).slice(0, 100),
+    avatar: member.avatar || member.user.avatar || null,
+    ...(member.avatar ? { guildId: config.DISCORD_GUILD_ID } : {}),
+  });
+}
+
+export async function verifyDiscordEditingMember(config: DiscordAuthConfig, discordId: string) {
+  return (await readDiscordActiveMember(config, discordId)) !== null;
 }
 
 export const redirectUri = (config: DiscordAuthConfig) =>
@@ -164,7 +180,7 @@ export async function codeChallenge(verifier: string) {
   return base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(verifier))));
 }
 
-type TokenPurpose = "state" | "session";
+type TokenPurpose = "state" | "session" | "gacha-draft";
 
 export async function createLogAuthTokens(config: DiscordAuthConfig) {
   const key = await crypto.subtle.importKey(
@@ -222,6 +238,18 @@ export async function createLogAuthTokens(config: DiscordAuthConfig) {
     readState(value: string | undefined) {
       const secret = z.string().regex(/^[\w-]{43}$/);
       return read("state", value, z.object({ state: secret, verifier: secret }).strict());
+    },
+    readGachaDraft(value: string | undefined) {
+      return read(
+        "gacha-draft",
+        value,
+        z
+          .object({
+            sessionKey: z.string().regex(/^[\w-]{43}$/),
+            draft: webGachaDraftSchema,
+          })
+          .strict(),
+      );
     },
     // Server-side identity only. Privileged writes must also re-check current membership and role.
     readSession(value: string | undefined) {

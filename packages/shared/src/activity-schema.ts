@@ -11,7 +11,7 @@ export const promptSchema = z.object({
   rule: z.string(),
 });
 export type Prompt = z.infer<typeof promptSchema>;
-const drawSchema = promptSchema.extend({ id: z.string().uuid() });
+export const drawSchema = promptSchema.extend({ id: z.string().uuid() });
 export type Draw = z.infer<typeof drawSchema>;
 export const timerMinutes = [60, 90, 120] as const;
 export const challengerSchema = z.object({
