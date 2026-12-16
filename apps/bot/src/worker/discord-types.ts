@@ -31,6 +31,7 @@ export const BUTTON_STYLE = {
   SECONDARY: 2,
   SUCCESS: 3,
   DANGER: 4,
+  LINK: 5,
 } as const;
 
 export const TEXT_INPUT_STYLE = {

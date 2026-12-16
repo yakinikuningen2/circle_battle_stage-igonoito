@@ -1,0 +1,24 @@
+# LOG Web お題ガチャの接続手順
+
+`/gacha` は LOG の `/?gacha=1` を開くリンクだけを返します。LOG から直接開いた場合も、ユーザー ID や権限を URL から受け取らず、同じ Discord OAuth2 で本人確認します。既存の Discord Activity 設定は不要で、削除もしません。
+
+## 環境ごとの設定
+
+- Discord アプリの管理者が OAuth2 Redirects に **LOG の Frontend** の `<LOG_WEB_ORIGIN>/api/gacha/callback` を追加します。Staging の例：`https://logeek-frontend-staging.ikumi-w0613.workers.dev/api/gacha/callback`。既存のリダイレクト先は残します。スコープは `identify` のみです。
+- Backend の `LOG_WEB_ORIGIN` は Bot と同じ HTTPS オリジンを末尾のスラッシュなしで指定します。ローカル開発のみ `http://localhost:3000` なども可。既存のギャラリー用 `CORS_ORIGIN` にもこのオリジンが必要です。Frontend の `NEXT_PUBLIC_API_URL` は対象 Backend のオリジン。ブラウザからのガチャ API はすべて LOG と同一オリジンのプロキシ経由です。
+- Backend に同じ Bot の `DISCORD_CLIENT_ID`、`DISCORD_GUILD_ID`、`DISCORD_ALLOWED_CHANNEL_ID` を指定。ロール制限ありなら **必ず** Bot と同じ `DISCORD_ALLOWED_ROLE_ID` を指定します。未設定時はサーバーの参加済みメンバー全員が対象です。通知先で Bot にチャンネル閲覧・送信権限が必要です。
+- Backend のシークレットは `DISCORD_CLIENT_SECRET`、`DISCORD_BOT_TOKEN`、`LOG_GACHA_SECRET`（環境ごとに独立した 32 バイト以上の乱数を Base64 等で指定）。公開環境変数や Git、ログに入れません。OAuth コード・Cookie を記録しないようアクセスログも確認してください。
+
+## 登録と検証
+
+`GET /api/gacha/login` → Discord → `GET /api/gacha/callback` は state と PKCE を使用し、成功後は LOG のモーダルに戻ります。HttpOnly セッションは 30 分。セッションの確認は `GET /api/gacha/session`、ブラウザの Cookie 破棄は `POST /api/gacha/logout`。POST はすべて LOG の Origin と JSON が必須です。
+
+1. `POST /api/gacha/draw` に `{}` を送り、候補と 15 分間有効な本人専用のチケットを受け取ります。引き直し・閉じるだけでは DB 書き込みや通知はありません。
+2. 決定時だけ `POST /api/gacha/confirm` に `{ "ticket": "…" }` を送信。サーバー所属とロールを再確認し、既存の `gacha_players` を行ロックして登録します。DB 変更用マイグレーションは不要です。
+3. Staging では許可されたテストユーザーとチャンネルで、お題・表示名・開始時刻が「開発中」一覧に出ること、Discord の通知が一件であることを確認します。既存の `/challenge` と作品登録の処理を引き続き使えます。
+
+コミット後の Discord 通知はベストエフォートです。レスポンスの `notification` は `sent`（送信成功）、`failed`（失敗または到達不明）、`already_started`（同じ確認の再送）です。同じ挑戦の再送では登録も通知もしません。通信断やプロセス停止を越えた通知の永続再送は保証しません。
+
+## 切り戻し
+
+Bot、Frontend、Backend の対象環境だけを直前の版に戻します。Worker の切り戻しでは既に登録した挑戦や送信済みの通知は戻りません。必要なら `LOG_GACHA_SECRET` を更新してセッションと未使用チケットを無効化します。別環境の Bot・Discord Activity・DB は変更不要です。

@@ -44,7 +44,9 @@ describe("filterPosts", () => {
     expect(cardHtml).toContain("お題ガチャ作品");
     const modalHtml = renderToStaticMarkup(<PostDetailModal post={post} onClose={() => {}} />);
     const detailHtml = renderToStaticMarkup(<PostDetail post={post} />);
-    for (const part of ["猫", "日記", "音が鳴る", "ゆるめ"]) {
+    expect(modalHtml).not.toContain("ゆるめ");
+    expect(detailHtml).not.toContain("ゆるめ");
+    for (const part of ["猫", "日記", "音が鳴る"]) {
       expect(modalHtml).toContain(part);
       expect(detailHtml).toContain(part);
     }
