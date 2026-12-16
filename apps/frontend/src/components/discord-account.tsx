@@ -141,8 +141,8 @@ export function DiscordAccount({ pathname }: { pathname: string }) {
         {typeof session !== "string" && !session.authenticated && (
           // Use full navigation for OAuth; a client-router prefetch would start login.
           // eslint-disable-next-line @next/next/no-html-link-for-pages
-          <a href="/api/auth/login" className={styles.action}>
-            Discordでログイン
+          <a href="/api/auth/login" className={styles.action} aria-label="log：Discordでログイン">
+            log
           </a>
         )}
       </div>

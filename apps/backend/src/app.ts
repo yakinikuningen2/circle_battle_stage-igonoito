@@ -48,7 +48,18 @@ export const createApp = (deps?: AppDependencies): Hono<BackendAppEnv> => {
 
   // 各機能ルートは src/routes/ に分割し、ここでマウントする
   app.route("/health", healthRoutes);
-  app.route("/api/auth", createDiscordAuthRoutes(envReader));
+  app.route(
+    "/api/auth",
+    createDiscordAuthRoutes(envReader, {
+      read: deps?.postsInternalRead?.authorPostReadService,
+      resolveDbRunner: deps?.postsInternalRead?.resolveDbRunner ?? deps?.resolveDbRunner,
+      write: {
+        ...deps?.postsWrite,
+        resolveDbRunner: deps?.postsWrite?.resolveDbRunner ?? deps?.resolveDbRunner,
+        envReader: deps?.postsWrite?.envReader ?? envReader,
+      },
+    }),
+  );
   app.route("/api", createActivityRoutes(envReader, deps?.resolveDbRunner));
   app.route(
     "/api/posts",

@@ -2,6 +2,7 @@ import { httpUrlSchema, type PostResponse } from "@logeek/shared";
 import { AuthorByline } from "@/components/author-byline";
 import { BackToGalleryLink } from "@/components/back-to-gallery-link";
 import { FallbackArtwork } from "@/components/fallback-art";
+import { OwnedPostEditor } from "@/components/owned-post-editor";
 import { PostPrompt } from "@/components/post-prompt";
 import { ShareButton } from "@/components/share-button";
 
@@ -73,6 +74,7 @@ export function PostDetail({ post }: { post: PostResponse }) {
           )}
           <ShareButton />
         </div>
+        <OwnedPostEditor key={post.id} postId={post.id} />
       </article>
     </main>
   );

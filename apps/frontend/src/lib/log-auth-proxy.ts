@@ -20,10 +20,10 @@ const fail = (status: number) =>
     { error: { code: "AUTH_UNAVAILABLE", message: "ログイン状況を確認できませんでした。" } },
     { status, headers: replyHeaders },
   );
-const localhost = (host: string) => ["127.0.0.1", "localhost", "[::1]"].includes(host);
+export const localhost = (host: string) => ["127.0.0.1", "localhost", "[::1]"].includes(host);
 
 // Next dev may canonicalize the request URL's loopback alias.
-function matchesLogOrigin(raw: string | null, destination: URL) {
+export function matchesLogOrigin(raw: string | null, destination: URL) {
   if (raw === destination.origin) return true;
   if (!raw || destination.protocol !== "http:" || !localhost(destination.hostname)) return false;
   try {
@@ -39,7 +39,7 @@ function matchesLogOrigin(raw: string | null, destination: URL) {
   }
 }
 
-function backendOrigin(raw: string | undefined): string | null {
+export function backendOrigin(raw: string | undefined): string | null {
   if (!raw) return null;
   try {
     const url = new URL(raw);
@@ -58,7 +58,7 @@ function allowedCookie(value: string, local: boolean) {
   const name = nameFromCookie(value);
   return cookies.has(name) && (local ? !name.startsWith("__Host-") : name.startsWith("__Host-"));
 }
-function outboundCookies(headers: Headers) {
+export function outboundCookies(headers: Headers) {
   const list = headers.getSetCookie?.();
   if (list?.length) return list;
   // Cloudflare's Web API makes this available for Set-Cookie specifically.
@@ -67,23 +67,32 @@ function outboundCookies(headers: Headers) {
   const single = headers.get("Set-Cookie");
   return single ? [single] : [];
 }
-async function limitBody(request: Request, maxBytes: number) {
+export async function limitBody(
+  request: Pick<Request, "body">,
+  maxBytes: number,
+  signal?: AbortSignal,
+) {
   const reader = request.body?.getReader();
   if (!reader) return null;
+  const cancel = () => void reader.cancel().catch(() => {});
+  signal?.addEventListener("abort", cancel, { once: true });
   const body = new Uint8Array(maxBytes);
   let n = 0;
   try {
+    signal?.throwIfAborted();
     while (true) {
       const { value, done } = await reader.read();
+      signal?.throwIfAborted();
       if (done) return new TextDecoder().decode(body.subarray(0, n));
       if (n + value.byteLength > body.length) {
-        void reader.cancel().catch(() => {});
+        cancel();
         return null;
       }
       body.set(value, n);
       n += value.byteLength;
     }
   } finally {
+    signal?.removeEventListener("abort", cancel);
     reader.releaseLock();
   }
 }
