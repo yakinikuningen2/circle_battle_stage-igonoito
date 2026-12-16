@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { PostResponse, PublicChallenge } from "@logeek/shared";
+import { navigateOnPrimaryClick } from "@/lib/gallery-filters";
 
 function Avatar({ item }: { item: PublicChallenge }) {
   const [failed, setFailed] = useState(false);
@@ -62,7 +63,11 @@ export function ChallengeRail({
     <section className="challenge-rail" aria-label="ガチャの挑戦">
       {finished && (
         <div role="status" key={finished.id}>
-          <Link href={"/posts/" + finished.post.id} className="challenge-finished">
+          <Link
+            href={"/posts/" + finished.post.id}
+            className="challenge-finished"
+            onClick={(event) => navigateOnPrimaryClick(event, "/posts/" + finished.post.id)}
+          >
             🎉 挑戦完了 「{finished.post.title}」をギャラリーで見る →
           </Link>
         </div>

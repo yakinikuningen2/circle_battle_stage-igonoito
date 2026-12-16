@@ -1,13 +1,20 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { GALLERY_RESET_EVENT } from "@/lib/gallery-filters";
 
 export function SiteHeader() {
   const pathname = usePathname();
+  const handleHomeReset = () => {
+    if (pathname === "/") {
+      window.dispatchEvent(new Event(GALLERY_RESET_EVENT));
+    }
+  };
+
   return (
     <header className="site-header">
       <div className="shell header-inner">
-        <Link className="brand" href="/">
+        <Link className="brand" href="/" onClick={handleHomeReset}>
           <svg width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true">
             <circle
               cx="14"
@@ -22,11 +29,12 @@ export function SiteHeader() {
           <span>LOG</span>
         </Link>
         <nav className="header-nav" aria-label="メインナビゲーション">
-          <Link href="/" aria-current={pathname === "/" ? "page" : undefined}>
+          <Link
+            href="/"
+            aria-current={pathname === "/" ? "page" : undefined}
+            onClick={handleHomeReset}
+          >
             作品一覧
-          </Link>
-          <Link href="/graph" aria-current={pathname === "/graph" ? "page" : undefined}>
-            技術マップ
           </Link>
         </nav>
       </div>

@@ -1,6 +1,6 @@
 import { httpUrlSchema, type PostResponse } from "@logeek/shared";
-import Link from "next/link";
 import { AuthorByline } from "@/components/author-byline";
+import { BackToGalleryLink } from "@/components/back-to-gallery-link";
 import { FallbackArtwork } from "@/components/fallback-art";
 import { PostPrompt } from "@/components/post-prompt";
 import { ShareButton } from "@/components/share-button";
@@ -11,9 +11,7 @@ export function PostDetail({ post }: { post: PostResponse }) {
 
   return (
     <main id="main-content" className="shell detail-page">
-      <Link className="back-link" href="/">
-        ← 作品一覧
-      </Link>
+      <BackToGalleryLink />
       <article className="real-detail">
         <div className="detail-title">
           <h1>{post.title}</h1>

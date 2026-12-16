@@ -1,7 +1,15 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { PostResponse } from "@logeek/shared";
-import { filterPosts, getPostTags, PostGrid } from "./post-list";
+import {
+  buildGalleryFilterSearch,
+  filterPosts,
+  getPostTags,
+  isSameNormalizedTag,
+  parseGalleryFilterSearch,
+  PostGrid,
+} from "./post-list";
+import { resolveBackToGalleryHref } from "@/lib/gallery-filters";
 import { PostCard } from "./post-card";
 import { PostDetail } from "./post-detail";
 import { PostDetailModal } from "./post-detail-modal";
@@ -81,14 +89,109 @@ describe("filterPosts", () => {
     expect(html).not.toContain("作品を登録");
     expect(html).not.toContain("掲載内容を編集");
   });
+
+  it("handles full-width characters, leading # tags, multi-term queries, and author GitHub handles", () => {
+    const posts = makePosts(3);
+    posts[0] = {
+      ...posts[0]!,
+      title: "Overlay",
+      tags: ["Next.js", "TypeScript"],
+      author: {
+        displayName: "もみじまんじゅ",
+        githubUrl: "https://github.com/momijyu",
+        xUrl: null,
+      },
+    };
+    posts[1] = {
+      ...posts[1]!,
+      title: "hibana",
+      tags: ["Python", "Vercel"],
+      author: {
+        displayName: "もみじまんじゅ",
+        githubUrl: "https://github.com/momijyu",
+        xUrl: null,
+      },
+    };
+    posts[2] = {
+      ...posts[2]!,
+      title: "第1回 #Google",
+      tags: ["Django", "Tailwind CSS", "Cloudflare Workers", "React Native"],
+      author: { displayName: "別作者", githubUrl: null, xUrl: null },
+    };
+
+    expect(filterPosts(posts, "Ｏｖｅｒｌａｙ", "all")).toEqual([posts[0]]);
+    expect(filterPosts(posts, "#Python", "all")).toEqual([posts[1]]);
+    expect(filterPosts(posts, "#Go", "all")).toEqual([]);
+    expect(filterPosts(posts, "#Google", "all")).toEqual([]);
+    expect(filterPosts(posts, "#Tailwind CSS", "all")).toEqual([posts[2]]);
+    expect(filterPosts(posts, "#Cloudflare Workers", "all")).toEqual([posts[2]]);
+    expect(filterPosts(posts, "#React Native", "all")).toEqual([posts[2]]);
+    expect(filterPosts(posts, "第1回 #Tailwind CSS", "all")).toEqual([posts[2]]);
+    expect(filterPosts(posts, "hibana Python", "all")).toEqual([posts[1]]);
+    expect(filterPosts(posts, "momijyu", "all")).toEqual([posts[0], posts[1]]);
+    expect(filterPosts(posts, "github", "all")).toEqual([]);
+  });
+
+  it("serializes and parses gallery filter search params while preserving unrelated query params", () => {
+    const encoded = buildGalleryFilterSearch(
+      {
+        query: "hibana Python",
+        status: "published",
+        tag: "Python",
+        gachaOnly: true,
+      },
+      "?utm_source=discord&q=old",
+    );
+    expect(encoded).toContain("utm_source=discord");
+    expect(parseGalleryFilterSearch(encoded)).toEqual({
+      query: "hibana Python",
+      status: "published",
+      tag: "Python",
+      gachaOnly: true,
+    });
+    expect(
+      buildGalleryFilterSearch({ query: "", status: "all", tag: "", gachaOnly: false }, encoded),
+    ).toBe("?utm_source=discord");
+    expect(parseGalleryFilterSearch("?status=invalid")).toEqual({
+      query: "",
+      status: "all",
+      tag: "",
+      gachaOnly: false,
+    });
+    expect(buildGalleryFilterSearch({ query: "", status: "all", tag: "", gachaOnly: false })).toBe(
+      "",
+    );
+  });
+
+  it("restores gallery search only when coming directly from the gallery page", () => {
+    expect(
+      resolveBackToGalleryHref(
+        "https://logeek.example/?q=hibana&utm_source=discord",
+        "https://logeek.example",
+      ),
+    ).toBe("/?q=hibana&utm_source=discord");
+    expect(resolveBackToGalleryHref("", "https://logeek.example")).toBe("/");
+    expect(
+      resolveBackToGalleryHref("https://discord.com/channels/1/2", "https://logeek.example"),
+    ).toBe("/");
+    expect(
+      resolveBackToGalleryHref(
+        "https://logeek.example/posts/abc?q=hibana",
+        "https://logeek.example",
+      ),
+    ).toBe("/");
+  });
 });
 
 describe("tag selection", () => {
-  it("derives unique options from all posts without losing case-insensitive matches", () => {
-    const posts = makePosts(2);
+  it("derives unique options from all posts without losing case-insensitive or full-width matches", () => {
+    const posts = makePosts(3);
     posts[0]!.tags = ["React", "TypeScript"];
     posts[1]!.tags = ["react", "Python"];
+    posts[2]!.tags = ["Ｐｙｔｈｏｎ"];
     expect(getPostTags(posts)).toEqual(["Python", "React", "TypeScript"]);
+    expect(isSameNormalizedTag("Ｐｙｔｈｏｎ", "Python")).toBe(true);
+    expect(isSameNormalizedTag("", "Python")).toBe(false);
     const html = renderToStaticMarkup(
       <TagFilter tags={getPostTags(posts)} selectedTag="React" onChange={() => {}} />,
     );

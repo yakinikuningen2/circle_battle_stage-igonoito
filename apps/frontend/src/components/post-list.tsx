@@ -6,12 +6,103 @@ import { publicChallengeSchema, type PublicChallenge, type PostResponse } from "
 import { PostCard } from "@/components/post-card";
 import { PostDetailModal } from "@/components/post-detail-modal";
 import { TagFilter } from "@/components/tag-filter";
+import {
+  buildGalleryFilterSearch,
+  GALLERY_RESET_EVENT,
+  parseGalleryFilterSearch,
+} from "@/lib/gallery-filters";
 import { PostEvents } from "@/lib/post-events";
 
 type State =
   { status: "loading" } | { status: "error" } | { status: "success"; posts: PostResponse[] };
 
 const MAX_QUICK_TAG_PILLS = 7;
+export {
+  buildGalleryFilterSearch,
+  GALLERY_RESET_EVENT,
+  parseGalleryFilterSearch,
+  type GalleryFilterState,
+} from "@/lib/gallery-filters";
+
+function normalizeSearchText(value: string): string {
+  return value.normalize("NFKC").toLocaleLowerCase("ja");
+}
+
+export function isSameNormalizedTag(selectedTag: string, candidateTag: string): boolean {
+  const normalizedSelected = normalizeSearchText(selectedTag).trim();
+  return (
+    normalizedSelected !== "" && normalizedSelected === normalizeSearchText(candidateTag).trim()
+  );
+}
+
+function extractUrlHandle(rawUrl: string | null | undefined): string {
+  if (!rawUrl) return "";
+  try {
+    return new URL(rawUrl).pathname.replace(/^\/+|\/+$/g, "").replace(/^@/, "");
+  } catch {
+    return "";
+  }
+}
+
+type SearchToken =
+  { kind: "anyTag" } | { kind: "tag"; value: string } | { kind: "text"; value: string };
+
+function collectKnownNormalizedTags(posts: readonly PostResponse[]): string[] {
+  const unique = new Set<string>();
+  for (const post of posts) {
+    for (const rawTag of post.tags) {
+      const normalized = normalizeSearchText(rawTag).trim();
+      if (normalized) unique.add(normalized);
+    }
+  }
+  // 空白を含む複合タグ（Tailwind CSS 等）を短い単語より先に照合するため長い順に並べる
+  return [...unique].sort((a, b) => b.length - a.length);
+}
+
+function parseSearchTokens(query: string, knownTags: readonly string[]): SearchToken[] {
+  const normalized = normalizeSearchText(query).trim();
+  const tokens: SearchToken[] = [];
+  let index = 0;
+
+  while (index < normalized.length) {
+    while (index < normalized.length && /\s/.test(normalized[index]!)) {
+      index += 1;
+    }
+    if (index >= normalized.length) break;
+
+    if (normalized[index] === "#") {
+      const afterHash = normalized.slice(index + 1);
+      const matchedKnown = knownTags.find((knownTag) => {
+        if (!afterHash.startsWith(knownTag)) return false;
+        const nextChar = afterHash[knownTag.length];
+        return nextChar === undefined || /\s/.test(nextChar);
+      });
+      if (matchedKnown) {
+        tokens.push({ kind: "tag", value: matchedKnown });
+        index += 1 + matchedKnown.length;
+        continue;
+      }
+
+      let end = index + 1;
+      while (end < normalized.length && !/\s/.test(normalized[end]!)) {
+        end += 1;
+      }
+      const tagValue = normalized.slice(index + 1, end);
+      tokens.push(tagValue ? { kind: "tag", value: tagValue } : { kind: "anyTag" });
+      index = end;
+      continue;
+    }
+
+    let end = index;
+    while (end < normalized.length && !/\s/.test(normalized[end]!)) {
+      end += 1;
+    }
+    tokens.push({ kind: "text", value: normalized.slice(index, end) });
+    index = end;
+  }
+
+  return tokens;
+}
 
 export function filterPosts(
   posts: PostResponse[],
@@ -20,25 +111,50 @@ export function filterPosts(
   tag = "",
   gachaOnly = false,
 ): PostResponse[] {
-  const term = query.trim().toLocaleLowerCase();
-  return posts.filter(
-    (post) =>
-      (!gachaOnly || !!post.prompt) &&
-      (status === "all" || post.status === status) &&
-      (!tag || post.tags.some((value) => value.toLocaleLowerCase() === tag.toLocaleLowerCase())) &&
-      (!term ||
-        [post.title, post.author?.displayName ?? "", ...post.tags].some((text) =>
-          text.toLocaleLowerCase().includes(term),
-        )),
-  );
+  const knownTags = collectKnownNormalizedTags(posts);
+  const tokens = parseSearchTokens(query, knownTags);
+  const normalizedSelectedTag = normalizeSearchText(tag).trim();
+  return posts.filter((post) => {
+    if (gachaOnly && !post.prompt) return false;
+    if (status !== "all" && post.status !== status) return false;
+    if (
+      normalizedSelectedTag &&
+      !post.tags.some((value) => normalizeSearchText(value).trim() === normalizedSelectedTag)
+    ) {
+      return false;
+    }
+    if (tokens.length === 0) return true;
+
+    const normalizedTags = post.tags.map((value) => normalizeSearchText(value).trim());
+    const searchableFields = [
+      post.title,
+      post.author?.displayName ?? "",
+      extractUrlHandle(post.author?.githubUrl),
+      extractUrlHandle(post.author?.xUrl),
+      ...post.tags,
+    ]
+      .filter(Boolean)
+      .map(normalizeSearchText);
+
+    return tokens.every((token) => {
+      if (token.kind === "anyTag") {
+        return normalizedTags.length > 0;
+      }
+      if (token.kind === "tag") {
+        return normalizedTags.some((value) => value === token.value);
+      }
+      return searchableFields.some((field) => field.includes(token.value));
+    });
+  });
 }
 
 export function getPostTags(posts: PostResponse[]): string[] {
   const tags = new Map<string, string>();
   for (const post of posts) {
     for (const tag of post.tags) {
-      const key = tag.toLocaleLowerCase();
-      if (tag && !tags.has(key)) tags.set(key, tag);
+      const label = tag.trim();
+      const key = normalizeSearchText(label);
+      if (key && !tags.has(key)) tags.set(key, label);
     }
   }
   return [...tags.values()].sort((a, b) => a.localeCompare(b, "ja"));
@@ -48,13 +164,14 @@ function getQuickFilterTags(posts: PostResponse[]): string[] {
   const counts = new Map<string, { label: string; count: number }>();
   for (const post of posts) {
     for (const tag of post.tags) {
-      if (!tag) continue;
-      const key = tag.toLocaleLowerCase();
+      const label = tag.trim();
+      const key = normalizeSearchText(label);
+      if (!key) continue;
       const existing = counts.get(key);
       if (existing) {
         existing.count += 1;
       } else {
-        counts.set(key, { label: tag, count: 1 });
+        counts.set(key, { label, count: 1 });
       }
     }
   }
@@ -223,14 +340,54 @@ export function PostGrid({ posts, finishedId }: { posts: PostResponse[]; finishe
 export function PostList() {
   const [state, setState] = useState<State>({ status: "loading" });
   const [query, setQuery] = useState("");
-  const [status, setStatus] = useState("all");
+  const [status, setStatus] = useState<"all" | "published" | "wip">("all");
   const [gachaOnly, setGachaOnly] = useState(false);
   const [tag, setTag] = useState("");
+  const [filtersReady, setFiltersReady] = useState(false);
   const [challenges, setChallenges] = useState<PublicChallenge[]>([]);
   const [completions, setCompletions] = useState<{ id: string; post: PostResponse }[]>([]);
   const finished = completions[0] ?? null;
   const [syncFailed, setSyncFailed] = useState(false);
   const retry = useRef<() => void>(() => {});
+  const resetFilters = useCallback(() => {
+    setGachaOnly(false);
+    setQuery("");
+    setTag("");
+    setStatus("all");
+  }, []);
+
+  useEffect(() => {
+    const syncFromLocation = () => {
+      const parsed = parseGalleryFilterSearch(window.location.search);
+      setQuery(parsed.query);
+      setStatus(parsed.status);
+      setTag(parsed.tag);
+      setGachaOnly(parsed.gachaOnly);
+    };
+    syncFromLocation();
+    setFiltersReady(true);
+    window.addEventListener("popstate", syncFromLocation);
+    window.addEventListener(GALLERY_RESET_EVENT, resetFilters);
+    return () => {
+      window.removeEventListener("popstate", syncFromLocation);
+      window.removeEventListener(GALLERY_RESET_EVENT, resetFilters);
+    };
+  }, [resetFilters]);
+
+  useEffect(() => {
+    if (!filtersReady) return;
+    const nextSearch = buildGalleryFilterSearch(
+      { query, status, tag, gachaOnly },
+      window.location.search,
+    );
+    if (window.location.search !== nextSearch) {
+      window.history.replaceState(
+        window.history.state,
+        "",
+        `${window.location.pathname}${nextSearch}${window.location.hash}`,
+      );
+    }
+  }, [filtersReady, query, status, tag, gachaOnly]);
   useEffect(() => {
     if (!finished) return;
     const timeout = setTimeout(() => {
@@ -298,13 +455,11 @@ export function PostList() {
     () => (state.status === "success" ? getQuickFilterTags(state.posts) : []),
     [state],
   );
+  const resolvedSelectedTag = useMemo(
+    () => (tag.trim() ? (tags.find((item) => isSameNormalizedTag(tag, item)) ?? tag) : ""),
+    [tags, tag],
+  );
   const hasFilters = Boolean(gachaOnly || query || tag || status !== "all");
-  const resetFilters = () => {
-    setGachaOnly(false);
-    setQuery("");
-    setTag("");
-    setStatus("all");
-  };
 
   return (
     <main id="main-content" className="shell flex-1 pt-5 pb-12 flex flex-col gap-4">
@@ -346,7 +501,10 @@ export function PostList() {
               id="gallery-status"
               className="orbital-select"
               value={status}
-              onChange={(event) => setStatus(event.target.value)}
+              onChange={(event) => {
+                const value = event.target.value;
+                setStatus(value === "published" || value === "wip" ? value : "all");
+              }}
             >
               <option value="all">ステータス：すべて</option>
               <option value="published">公開中</option>
@@ -378,7 +536,7 @@ export function PostList() {
                 ALL NODES
               </button>
               {quickTags.map((quickTag) => {
-                const isSelected = tag.toLocaleLowerCase() === quickTag.toLocaleLowerCase();
+                const isSelected = isSameNormalizedTag(tag, quickTag);
                 return (
                   <button
                     key={quickTag}
@@ -393,7 +551,7 @@ export function PostList() {
               })}
             </div>
             {tags.length > MAX_QUICK_TAG_PILLS && (
-              <TagFilter tags={tags} selectedTag={tag} onChange={setTag} />
+              <TagFilter tags={tags} selectedTag={resolvedSelectedTag} onChange={setTag} />
             )}
           </div>
         )}
