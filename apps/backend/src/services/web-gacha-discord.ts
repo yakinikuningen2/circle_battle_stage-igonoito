@@ -158,19 +158,42 @@ function retryDelay(response: Response): number | undefined {
   } else if (response.status >= 500) return 150;
 }
 
+type NoticeStage = "verify_target" | "send";
+type NoticeFailure =
+  "http_failure" | "rate_limited" | "target_mismatch" | "request_failed" | "redirect_rejected";
+
+function logNoticeFailure(stage: NoticeStage, reason: NoticeFailure, attempts: number) {
+  // Only fixed classifications and a counter. Never log IDs, payloads,
+  // URLs, credentials, or raw upstream errors/response bodies here.
+  console.warn({
+    event: "web_gacha_discord_notice_failed",
+    outcome: "failed",
+    stage,
+    reason,
+    attempts,
+  });
+  return "failed" as const;
+}
+
+const httpFailure = (status: number): NoticeFailure =>
+  status === 429 ? "rate_limited" : "http_failure";
+
 // Only after the first successful commit. Keep retries bounded to this request;
 // enforce_nonce with one stable nonce disambiguates a transient send failure.
 export async function announceStart(cfg: WebGachaConfig, draw: Draw, challenger: Challenger) {
+  let stage: NoticeStage = "verify_target";
+  let attempts = 0;
   try {
     const headers = { Authorization: "Bot " + cfg.DISCORD_BOT_TOKEN };
     const path = "/channels/" + cfg.DISCORD_ALLOWED_CHANNEL_ID;
     const channel = await requestDiscord(path, { headers }, NOTICE_ATTEMPT_TIMEOUT_MS);
-    if (!channel.ok) return "failed";
+    if (!channel.ok) return logNoticeFailure(stage, httpFailure(channel.status), attempts);
     const target = z
       .object({ id: discordIdSchema, guild_id: discordIdSchema })
       .parse(await channel.json());
     if (target.id !== cfg.DISCORD_ALLOWED_CHANNEL_ID || target.guild_id !== cfg.DISCORD_GUILD_ID)
-      return "failed";
+      return logNoticeFailure(stage, "target_mismatch", attempts);
+    stage = "send";
     // Block mentions and render untrusted names as inline code, not Markdown.
     const name = challenger.displayName.replace(/[`\r\n]/g, " ");
     const init: RequestInit = {
@@ -190,22 +213,30 @@ export async function announceStart(cfg: WebGachaConfig, draw: Draw, challenger:
         enforce_nonce: true,
       }),
     };
+    let reason: NoticeFailure = "request_failed";
     for (let attempt = 0; attempt < 2; attempt++) {
       let delay: number | undefined;
+      attempts++;
       try {
         const response = await requestDiscord(path + "/messages", init, NOTICE_ATTEMPT_TIMEOUT_MS);
         if (response.ok) return "sent";
+        reason = httpFailure(response.status);
         delay = retryDelay(response);
         void response.body?.cancel().catch(() => {});
       } catch (e) {
-        if (e instanceof AppError) return "failed"; // Includes explicit 3xx rejection.
+        if (e instanceof AppError) return logNoticeFailure(stage, "redirect_rejected", attempts);
+        reason = "request_failed";
         delay = 150; // The server may have accepted the first attempt; preserve the nonce.
       }
-      if (attempt !== 0 || delay === undefined) return "failed";
+      if (delay === undefined || attempts === 2) break;
       await pause(delay);
     }
-    return "failed";
-  } catch {
-    return "failed";
+    return logNoticeFailure(stage, reason, attempts);
+  } catch (e) {
+    return logNoticeFailure(
+      stage,
+      e instanceof AppError ? "redirect_rejected" : "request_failed",
+      attempts,
+    );
   }
 }

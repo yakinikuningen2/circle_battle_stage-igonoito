@@ -224,6 +224,7 @@ export function createWebGachaRoutes(
   routes.post("/confirm", async (c) => {
     const session = await requireSession(c);
     const input = validateInput(confirmation, await parseJsonBody(c));
+    const challenger = await getChallenger(c.var.cfg, session.user);
     const claims = await c.var.tokens.read("ticket", input.ticket, ticketSchema);
     if (!claims || claims.user !== session.user || claims.session !== session.id)
       throw new AppError({
@@ -231,7 +232,6 @@ export function createWebGachaRoutes(
         code: "CONFLICT",
         message: "お題の有効期限が切れました。もう一度引いてください。",
       });
-    const challenger = await getChallenger(c.var.cfg, session.user);
     const result = await db(c)((client) =>
       startWebChallenge(client, session.user, claims.draft, challenger, claims.displayName),
     );

@@ -102,7 +102,8 @@ function fixture() {
       return Response.json({ id: channel, guild_id: controls.targetGuild });
     if (path === "/channels/" + channel + "/messages") {
       notices.push(JSON.parse(String(init.body)));
-      if (controls.timeout) throw new Error("timeout");
+      if (controls.timeout)
+        throw new Error("private upstream error with " + env.DISCORD_BOT_TOKEN + " for " + person);
       if (controls.noticeRedirect) return Response.redirect("https://example.test/");
       const status = controls.noticeRetries.shift() ?? controls.noticeStatus;
       return Response.json({ id: other }, { status, headers: { "Retry-After": "0.05" } });
@@ -315,6 +316,9 @@ describe("LOG Web: 決定だけを公開", () => {
   it("requires the exact LOG origin, JSON, valid session, and a server-issued ticket bound to this login", async () => {
     const t = fixture();
     expect((await t.post("draw", "")).status).toBe(401);
+    expect((await t.confirm("", "candidate")).status).toBe(401);
+    expect(t.api).not.toHaveBeenCalled();
+    expect(t.sql).toHaveLength(0);
     const cookie = await t.login();
     expect((await t.post("draw", cookie, {}, "https://other.example.test")).status).toBe(403);
     expect((await t.post("draw", cookie, { level: "chaos" })).status).toBe(400);
@@ -331,6 +335,24 @@ describe("LOG Web: 決定だけを公開", () => {
     expect(t.sql.every((q) => q.startsWith("select"))).toBe(true);
     expect(t.notices).toHaveLength(0);
   });
+  it.each(["not-a-member", "missing-role", "pending"] as const)(
+    "denies direct draw and confirm for an authenticated but ineligible user: %s",
+    async (kind) => {
+      const t = fixture();
+      const cookie = await t.login();
+      const { ticket } = await t.draw(cookie);
+      const existingReads = t.sql.length;
+      if (kind === "not-a-member") t.controls.guildMemberStatus = 404;
+      if (kind === "missing-role") t.controls.member.roles = [];
+      if (kind === "pending") t.controls.member.pending = true;
+      expect((await t.post("draw", cookie)).status).toBe(403);
+      expect((await t.confirm(cookie, ticket)).status).toBe(403);
+      expect((await t.confirm(cookie, "candidate")).status).toBe(403);
+      expect(t.sql).toHaveLength(existingReads);
+      expect(t.notices).toHaveLength(0);
+      expect(t.broadcastPostEvent).not.toHaveBeenCalled();
+    },
+  );
   it("revalidates membership at decision, expires tickets and sessions without registering", async () => {
     const t = fixture();
     const cookie = await t.login();
@@ -397,6 +419,7 @@ describe("LOG Web: 決定だけを公開", () => {
   });
 
   it.each([429, 503])("retries a transient %s with the same enforced nonce", async (status) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const t = fixture();
     t.controls.noticeRetries = [status, 200];
     const cookie = await t.login();
@@ -405,16 +428,25 @@ describe("LOG Web: 決定だけを公開", () => {
     expect(t.notices).toHaveLength(2);
     expect(t.notices[0]).toEqual(t.notices[1]);
     expect(t.sql.filter((q) => q.startsWith('update "gacha_players"'))).toHaveLength(1);
+    expect(warn).not.toHaveBeenCalled();
   });
 
-  it.each(["channel-mismatch", "rejected", "uncertain", "redirect"])(
-    "does not resend on confirmation replay or discard committed challenges on %s",
-    async (kind) => {
+  it.each([
+    ["channel-mismatch", "verify_target", "target_mismatch", 0],
+    ["rejected", "send", "http_failure", 1],
+    ["uncertain", "send", "request_failed", 2],
+    ["redirect", "send", "redirect_rejected", 1],
+    ["rate-limited", "send", "rate_limited", 2],
+  ] as const)(
+    "logs one sanitized terminal failure and does not drop the challenge or notify on replay: %s",
+    async (kind, stage, reason, attempts) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       const t = fixture();
       if (kind === "channel-mismatch") t.controls.targetGuild = other;
       if (kind === "rejected") t.controls.noticeStatus = 403;
       if (kind === "uncertain") t.controls.timeout = true;
       if (kind === "redirect") t.controls.noticeRedirect = true;
+      if (kind === "rate-limited") t.controls.noticeStatus = 429;
       const cookie = await t.login();
       const { ticket, prompt } = await t.draw(cookie);
       const result = await t.confirm(cookie, ticket);
@@ -424,11 +456,20 @@ describe("LOG Web: 決定だけを公開", () => {
         notification: "already_started",
       });
       expect(await t.list()).toEqual([expect.objectContaining(prompt)]);
-      expect(t.notices).toHaveLength(
-        kind === "channel-mismatch" ? 0 : kind === "uncertain" ? 2 : 1,
-      );
-      if (kind === "uncertain") expect(t.notices[0]).toEqual(t.notices[1]);
+      expect(t.notices).toHaveLength(attempts);
+      if (attempts === 2) expect(t.notices[0]).toEqual(t.notices[1]);
       expect(t.broadcastPostEvent).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls).toEqual([
+        [
+          {
+            event: "web_gacha_discord_notice_failed",
+            outcome: "failed",
+            stage,
+            reason,
+            attempts,
+          },
+        ],
+      ]);
     },
   );
 });

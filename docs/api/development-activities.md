@@ -10,7 +10,9 @@
 
 ## Web ログイン
 
-同一オリジンの Cookie を使って Discord ログインを行う。役割の確認、お題の抽選・登録、Discord 通知はサーバー側で行う。設定とローカル検証方法は [Web ガチャの設定](../../apps/backend/WEB_GACHA.md) と [LOG フロントエンドの導線](../../apps/frontend/docs/log-gacha-flow.md) を参照。新規の DB スキーマ変更はない。
+同一オリジンの Cookie を使って Discord ログインを行う。Web からの抽選・開始には指定サーバーへの所属と設定済みの許可ロールを確認するが、指定チャンネルの閲覧・投稿権限は求めない。本人の既存挑戦は LOG からリタイアできる。役割の確認、お題の抽選・登録、Discord 通知はサーバー側で行う。新規の DB スキーマ変更はない。
+
+[Web ガチャの設定](../../apps/backend/WEB_GACHA.md)、[LOG フロントエンドの導線](../../apps/frontend/docs/log-gacha-flow.md)、[Staging 検証チェックリスト](./log-web-gacha-staging-checklist.md)を参照。
 
 ## 状態管理
 
