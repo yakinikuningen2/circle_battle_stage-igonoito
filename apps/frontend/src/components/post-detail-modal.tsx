@@ -7,6 +7,31 @@ import { AuthorByline } from "@/components/author-byline";
 import { FallbackArtwork } from "@/components/fallback-art";
 import { PostPrompt } from "@/components/post-prompt";
 
+const FOCUSABLE_SELECTOR =
+  'a[href], area[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+export function resolveModalFocusWrapTarget<T>(
+  focusables: readonly T[],
+  active: T | null,
+  shiftKey: boolean,
+): T | null {
+  if (focusables.length === 0) return null;
+  const first = focusables[0]!;
+  const last = focusables[focusables.length - 1]!;
+  const isInside = active !== null && focusables.includes(active);
+  if (shiftKey) {
+    return !isInside || active === first ? last : null;
+  }
+  return !isInside || active === last ? first : null;
+}
+
+function getVisibleFocusables(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (element) =>
+      element.getClientRects().length > 0 && getComputedStyle(element).visibility !== "hidden",
+  );
+}
+
 export function PostDetailModal({
   post,
   onClose,
@@ -51,14 +76,19 @@ export function PostDetailModal({
     }
 
     const options: KeyframeAnimationOptions = opening
-      ? { duration: 420, easing: "cubic-bezier(.2,.78,.2,1)" }
+      ? { duration: 420, easing: "cubic-bezier(.2,.78,.2,1)", fill: "both" }
       : { duration: 265, easing: "cubic-bezier(.4,0,.65,1)", fill: "forwards" };
 
     shade.animate([{ opacity: startOpacity }, { opacity: opening ? "1" : "0" }], options);
-    return panel.animate(
+    const panelAnimation = panel.animate(
       [{ transform: startTransform }, { transform: opening ? "none" : "translateX(100%)" }],
       options,
     );
+    if (opening) {
+      panel.style.transform = "";
+      shade.style.opacity = "";
+    }
+    return panelAnimation;
   }, []);
 
   const requestClose = useCallback(async () => {
@@ -80,6 +110,21 @@ export function PostDetailModal({
     const shade = shadeRef.current;
     closingRef.current = false;
     if (dialog && !dialog.open) {
+      const motionOk =
+        typeof window !== "undefined" &&
+        (typeof window.matchMedia !== "function" ||
+          window.matchMedia("(prefers-reduced-motion: no-preference)").matches);
+      if (
+        motionOk &&
+        panel &&
+        shade &&
+        typeof panel.animate === "function" &&
+        typeof shade.animate === "function"
+      ) {
+        // showModal() 直後の未変形フレーム（左端チラつき）を防ぐため開く前に右外へ退避する
+        panel.style.transform = "translateX(100%)";
+        shade.style.opacity = "0";
+      }
       dialog.showModal();
       if (panel) {
         panel.scrollTop = 0;
@@ -90,6 +135,8 @@ export function PostDetailModal({
       for (const node of [panel, shade]) {
         node?.getAnimations?.().forEach((animation) => animation.cancel());
       }
+      if (panel) panel.style.transform = "";
+      if (shade) shade.style.opacity = "";
     };
   }, [animateDrawer]);
 
@@ -101,6 +148,21 @@ export function PostDetailModal({
       onCancel={(event) => {
         event.preventDefault();
         void requestClose();
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== "Tab" || !panelRef.current) return;
+        const focusables = getVisibleFocusables(panelRef.current);
+        if (focusables.length === 0) {
+          event.preventDefault();
+          return;
+        }
+        const active =
+          document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        const nextTarget = resolveModalFocusWrapTarget(focusables, active, event.shiftKey);
+        if (nextTarget) {
+          event.preventDefault();
+          nextTarget.focus();
+        }
       }}
       onClose={onClose}
     >
@@ -227,7 +289,25 @@ export function PostDetailModal({
 
         {showDetailLink && (
           <div className="flex justify-end pt-1">
-            <Link href={`/posts/${post.id}`} className="action-link">
+            <Link
+              href={`/posts/${post.id}`}
+              className="action-link"
+              onClick={(event) => {
+                if (
+                  event.button !== 0 ||
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey
+                ) {
+                  return;
+                }
+                // vinext の SPA 履歴制御で一覧エントリが飛ばされるのを防ぐためブラウザ標準遷移を使う
+                event.preventDefault();
+                dialogRef.current?.close();
+                window.location.assign(`/posts/${post.id}`);
+              }}
+            >
               詳細ページを見る →
             </Link>
           </div>

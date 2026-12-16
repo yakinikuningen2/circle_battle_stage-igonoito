@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { PostResponse } from "@logeek/shared";
-import { PostDetailModal } from "./post-detail-modal";
+import { PostDetailModal, resolveModalFocusWrapTarget } from "./post-detail-modal";
 
 const post: PostResponse = {
   id: "00000000-0000-4000-8000-000000000001",
@@ -53,5 +53,14 @@ describe("PostDetailModal", () => {
     expect(html).toContain(`href="/posts/${post.id}"`);
     expect(html).toContain("Kento");
     expect(html).toContain('href="https://github.com/kento-dev"');
+  });
+
+  it("wraps Tab focus from the last element to the first and Shift+Tab from the first to the last", () => {
+    const items = ["close", "link", "detail"] as const;
+    expect(resolveModalFocusWrapTarget(items, "detail", false)).toBe("close");
+    expect(resolveModalFocusWrapTarget(items, "link", false)).toBeNull();
+    expect(resolveModalFocusWrapTarget(items, "close", true)).toBe("detail");
+    expect(resolveModalFocusWrapTarget(items, "link", true)).toBeNull();
+    expect(resolveModalFocusWrapTarget([], null, false)).toBeNull();
   });
 });

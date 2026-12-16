@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchPosts } from "@/lib/api-client";
-import PostPage from "./page";
+import PostPage, { generateMetadata } from "./page";
 
 vi.mock("@/lib/api-client", () => ({ fetchPosts: vi.fn() }));
 vi.mock("next/navigation", () => ({
@@ -47,5 +47,44 @@ describe("作品詳細ページ", () => {
     await expect(PostPage({ params: Promise.resolve({ id: post.id }) })).rejects.toThrow(
       "API unavailable",
     );
+  });
+
+  it("作品ごとの title と OGP メタデータを生成する", async () => {
+    vi.mocked(fetchPosts).mockResolvedValue([
+      {
+        ...post,
+        title: "hibana",
+        comment: "なぞなぞに答えて花火を打ち上げよう！",
+        tags: ["Python", "Vercel"],
+        ogpImageUrl: "https://momijyu-hibana.vercel.app/static/ogp.png",
+      },
+    ]);
+    const metadata = await generateMetadata({ params: Promise.resolve({ id: post.id }) });
+    expect(metadata.title).toBe("hibana");
+    expect(metadata.description).toBe("なぞなぞに答えて花火を打ち上げよう！");
+    expect(metadata.openGraph).toMatchObject({
+      title: "hibana",
+      description: "なぞなぞに答えて花火を打ち上げよう！",
+      images: [{ url: "https://momijyu-hibana.vercel.app/static/ogp.png" }],
+    });
+    expect(metadata.twitter).toMatchObject({
+      card: "summary_large_image",
+      title: "hibana",
+      images: ["https://momijyu-hibana.vercel.app/static/ogp.png"],
+    });
+  });
+
+  it("OGP 画像がない場合や不正 ID・API エラー時は安全にフォールバックする", async () => {
+    vi.mocked(fetchPosts).mockResolvedValue([{ ...post, ogpImageUrl: null }]);
+    const noImageMeta = await generateMetadata({ params: Promise.resolve({ id: post.id }) });
+    expect(noImageMeta.twitter).toMatchObject({ card: "summary" });
+
+    vi.mocked(fetchPosts).mockClear();
+    const invalidMeta = await generateMetadata({ params: Promise.resolve({ id: "invalid" }) });
+    expect(invalidMeta.title).toBe("作品が見つかりません");
+    expect(fetchPosts).not.toHaveBeenCalled();
+
+    vi.mocked(fetchPosts).mockRejectedValue(new Error("API unavailable"));
+    expect(await generateMetadata({ params: Promise.resolve({ id: post.id }) })).toEqual({});
   });
 });

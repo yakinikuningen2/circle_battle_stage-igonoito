@@ -795,6 +795,16 @@ input[type="search"]::-webkit-search-cancel-button {
   justify-content: flex-end;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .detail-modal:not([open]) .detail-panel {
+    transform: translateX(100%);
+  }
+
+  .detail-modal:not([open]) .detail-shade {
+    opacity: 0;
+  }
+}
+
 .detail-modal::backdrop {
   background: transparent;
 }

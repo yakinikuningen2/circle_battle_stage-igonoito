@@ -1,7 +1,13 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { PostResponse } from "@logeek/shared";
-import { filterPosts, getPostTags, PostGrid } from "./post-list";
+import {
+  buildGalleryFilterSearch,
+  filterPosts,
+  getPostTags,
+  parseGalleryFilterSearch,
+  PostGrid,
+} from "./post-list";
 import { PostCard } from "./post-card";
 import { PostDetail } from "./post-detail";
 import { PostDetailModal } from "./post-detail-modal";
@@ -80,6 +86,66 @@ describe("filterPosts", () => {
     expect(html).toContain("from-right");
     expect(html).not.toContain("作品を登録");
     expect(html).not.toContain("掲載内容を編集");
+  });
+
+  it("handles full-width characters, leading # tags, multi-term queries, and author GitHub handles", () => {
+    const posts = makePosts(3);
+    posts[0] = {
+      ...posts[0]!,
+      title: "Overlay",
+      tags: ["Next.js", "TypeScript"],
+      author: {
+        displayName: "もみじまんじゅ",
+        githubUrl: "https://github.com/momijyu",
+        xUrl: null,
+      },
+    };
+    posts[1] = {
+      ...posts[1]!,
+      title: "hibana",
+      tags: ["Python", "Vercel"],
+      author: {
+        displayName: "もみじまんじゅ",
+        githubUrl: "https://github.com/momijyu",
+        xUrl: null,
+      },
+    };
+    posts[2] = {
+      ...posts[2]!,
+      title: "別の作品",
+      tags: ["Go"],
+      author: { displayName: "別作者", githubUrl: null, xUrl: null },
+    };
+
+    expect(filterPosts(posts, "Ｏｖｅｒｌａｙ", "all")).toEqual([posts[0]]);
+    expect(filterPosts(posts, "#Python", "all")).toEqual([posts[1]]);
+    expect(filterPosts(posts, "hibana Python", "all")).toEqual([posts[1]]);
+    expect(filterPosts(posts, "momijyu", "all")).toEqual([posts[0], posts[1]]);
+    expect(filterPosts(posts, "github", "all")).toEqual([]);
+  });
+
+  it("serializes and parses gallery filter search params consistently", () => {
+    const encoded = buildGalleryFilterSearch({
+      query: "hibana Python",
+      status: "published",
+      tag: "Python",
+      gachaOnly: true,
+    });
+    expect(parseGalleryFilterSearch(encoded)).toEqual({
+      query: "hibana Python",
+      status: "published",
+      tag: "Python",
+      gachaOnly: true,
+    });
+    expect(parseGalleryFilterSearch("?status=invalid")).toEqual({
+      query: "",
+      status: "all",
+      tag: "",
+      gachaOnly: false,
+    });
+    expect(buildGalleryFilterSearch({ query: "", status: "all", tag: "", gachaOnly: false })).toBe(
+      "",
+    );
   });
 });
 
