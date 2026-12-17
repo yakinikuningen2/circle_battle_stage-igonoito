@@ -1,4 +1,9 @@
-import { apiErrorResponseSchema, postIdSchema, postResponseSchema } from "@logeek/shared";
+import {
+  apiErrorResponseSchema,
+  postIdSchema,
+  postResponseSchema,
+  postUrlInputSchema,
+} from "@logeek/shared";
 import {
   backendOrigin,
   limitBody,
@@ -9,7 +14,8 @@ import {
 
 const responseHeaders = { "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" };
 const editSchema = postResponseSchema
-  .pick({ title: true, comment: true, url: true })
+  .pick({ title: true, comment: true })
+  .extend({ url: postUrlInputSchema })
   .partial()
   .strict();
 const isJson = (headers: Headers) =>
