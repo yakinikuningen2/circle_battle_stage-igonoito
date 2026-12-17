@@ -1,12 +1,14 @@
-import Link from "next/link";
-export default function GraphPage() {
-  return (
-    <main id="main-content" className="shell page">
-      <h1>技術マップ</h1>
-      <p className="muted">技術マップは準備中です。</p>
-      <Link className="back-link" href="/">
-        作品一覧へ戻る
-      </Link>
-    </main>
-  );
+import type { Metadata } from "next";
+import { TechGraph } from "@/components/tech-graph";
+import { fetchGraphSnapshot } from "@/lib/graph-api";
+
+export const metadata: Metadata = {
+  title: "技術マップ",
+  description: "LoGeekの作品と使われている技術をつなぐ星図",
+};
+export const dynamic = "force-dynamic";
+
+export default async function GraphPage() {
+  const posts = await fetchGraphSnapshot(AbortSignal.timeout(6000)).catch(() => null);
+  return <TechGraph initialPosts={posts} />;
 }

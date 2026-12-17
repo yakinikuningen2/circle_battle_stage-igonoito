@@ -7,12 +7,12 @@ vi.mock("next/navigation", () => ({
 }));
 
 describe("SiteHeader", () => {
-  it("renders LOG brand and gallery link without the unfinished graph link", () => {
+  it("renders the LOG brand and both gallery and graph links", () => {
     const html = renderToStaticMarkup(<SiteHeader />);
     expect(html).toContain(">LOG<");
     expect(html).toContain('class="brand-mark" aria-hidden="true"');
     expect(html).toContain("作品一覧");
-    expect(html).not.toContain("/graph");
-    expect(html).not.toContain("技術マップ");
+    expect(html).toContain('href="/graph"');
+    expect(html).toContain("技術マップ");
   });
 });
