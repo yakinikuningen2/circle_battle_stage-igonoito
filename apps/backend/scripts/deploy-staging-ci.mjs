@@ -6,7 +6,8 @@ import { pathToFileURL } from "node:url";
 const worker = "logeek-backend-staging";
 const repository = "yakinikuningen2/circle_battle_stage-igonoito";
 const stagingHyperdrive = "99db99d2787b41c0a2676d416b4497e6";
-const health = "https://logeek-backend-staging.ikumi-w0613.workers.dev/health";
+const origin = "https://logeek-backend-staging.ikumi-w0613.workers.dev";
+const releaseTag = /^gh-([a-f0-9]{40})-\d+-\d+$/;
 const sha = /^[a-f0-9]{40}$/;
 const sha256 = /^[a-f0-9]{64}$/;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -123,7 +124,27 @@ export async function inspectStage({ cloudflare }) {
   );
   const contract = versionContract(latest);
   const settings = workerContract(info);
-  return { ...active, contract, settings, approval: digest({ contract, settings }) };
+  return {
+    ...active,
+    tag: latest.annotations?.["workers/tag"],
+    contract,
+    settings,
+    approval: digest({ contract, settings }),
+  };
+}
+
+export function resolveReleaseBase(active, bootstrap) {
+  const taggedSha = releaseTag.exec(active.tag ?? "")?.[1];
+  if (taggedSha) return taggedSha;
+  const [version, commit, extra] = (bootstrap ?? "").split(":");
+  requireThat(
+    uuid.test(version) &&
+      version === active.version &&
+      sha.test(commit ?? "") &&
+      extra === undefined,
+    "Untagged Staging version has no reviewed bootstrap UUID and SHA. Check the runbook.",
+  );
+  return commit;
 }
 
 export async function deployStage({
@@ -131,6 +152,9 @@ export async function deployStage({
   head,
   tag,
   approved,
+  bootstrap,
+  backendChangedSince,
+  verifyReviewedTree,
   readMain,
   upload,
   smoke,
@@ -146,13 +170,24 @@ export async function deployStage({
     previous.approval === approved,
     "Staging runtime settings changed; review before deploying.",
   );
+  const base = resolveReleaseBase(previous, bootstrap);
+  if (!(await backendChangedSince(base, head))) {
+    await report("No Staging Backend build inputs changed since deployed commit " + base + ".");
+    return;
+  }
+  await verifyReviewedTree(head);
   await smoke();
+  requireThat((await readMain()) === head, "CI passed for a superseded main commit; skipped.");
   await report("Previous Staging version: " + previous.version);
   await upload(tag);
   const candidate = await cloudflare("latest");
   requireThat(
     candidate?.id !== previous.version && candidate?.annotations?.["workers/tag"] === tag,
     "Expected our uniquely tagged Staging version; refused to activate another upload.",
+  );
+  requireThat(
+    !candidate.migrations || Object.keys(candidate.migrations).length === 0,
+    "The new Staging version declares Durable Object migrations; version was NOT activated.",
   );
   requireThat(
     versionContract(candidate) === previous.contract,
@@ -174,7 +209,7 @@ export async function deployStage({
   const deployed = activeVersion(await cloudflare("deployments"));
   requireThat(deployed.version === candidate.id, "Could not verify the activated Staging version.");
   await smoke();
-  await report("Staging Backend smoke passed for " + head + ".");
+  await report("Staging /health and /api/posts smoke passed for " + head + ".");
 }
 
 function git(...args) {
@@ -196,7 +231,27 @@ function runtimeTree(head) {
   );
 }
 
-function scope(env) {
+function requireAncestor(before, head, errorMessage, runGit = git) {
+  try {
+    runGit("merge-base", "--is-ancestor", before, head);
+  } catch {
+    throw new DeployError(errorMessage);
+  }
+}
+
+export function backendChangedSince(before, head, runGit = git) {
+  requireAncestor(
+    before,
+    head,
+    "Deployed Backend commit is not an ancestor of main. Review Staging.",
+    runGit,
+  );
+  return hasBackendChanges(
+    runGit("diff", "--name-only", "--no-renames", "-z", before, head, "--").split("\0"),
+  );
+}
+
+function preflight(env) {
   const head = env.GITHUB_SHA ?? "";
   const before = env.PUSH_BEFORE ?? "";
   requireThat(
@@ -207,23 +262,9 @@ function scope(env) {
     sha.test(before) && !/^0+$/.test(before),
     "Missing previous main commit; review the first deploy manually.",
   );
-  try {
-    git("merge-base", "--is-ancestor", before, head);
-  } catch {
-    throw new DeployError("The main push was not a fast-forward; skipped.");
-  }
-  const paths = git("diff", "--name-only", "--no-renames", "-z", before, head, "--").split("\0");
-  const eligible = env.STAGING_BACKEND_AUTODEPLOY === "true" && hasBackendChanges(paths);
-  if (eligible) {
-    requireThat(
-      runtimeTree(head) === env.STAGING_BACKEND_REVIEWED_TREE,
-      "Staging Wrangler or DB migration files are not reviewed; approve the new fingerprint after manual checks.",
-    );
-  }
-  appendFileSync(env.GITHUB_OUTPUT, "deploy=" + (eligible ? "true" : "false") + "\n");
-  console.log(
-    eligible ? "Backend build inputs changed." : "No Staging Backend build inputs changed.",
-  );
+  requireAncestor(before, head, "The main push was not a fast-forward; skipped.");
+  const enabled = env.STAGING_BACKEND_AUTODEPLOY === "true";
+  appendFileSync(env.GITHUB_OUTPUT, "enabled=" + (enabled ? "true" : "false") + "\n");
 }
 
 async function getJson(url, token, { body } = {}) {
@@ -235,10 +276,38 @@ async function getJson(url, token, { body } = {}) {
     },
     body: body ? JSON.stringify(body) : undefined,
     redirect: "error",
+    cache: "no-store",
     signal: AbortSignal.timeout(15_000),
   });
   requireThat(res.ok, "Remote verification failed (HTTP " + res.status + ").");
   return res.json();
+}
+
+export async function checkStagingSmoke(
+  read = getJson,
+  wait = () => new Promise((resolve) => setTimeout(resolve, 2500)),
+) {
+  for (let n = 0; n < 4; n++) {
+    try {
+      const health = await read(origin + "/health");
+      const list = await read(origin + "/api/posts");
+      if (
+        health?.ok === true &&
+        Array.isArray(list?.posts) &&
+        list.posts.every(
+          (post) =>
+            uuid.test(post?.id ?? "") &&
+            typeof post.title === "string" &&
+            (post.status === "wip" || post.status === "published"),
+        )
+      )
+        return;
+    } catch {
+      // Only retry the public, credential-free GETs.
+    }
+    if (n < 3) await wait();
+  }
+  throw new DeployError("Staging /health or /api/posts failed; see the run summary for recovery.");
 }
 
 function cloudflareClient(env) {
@@ -278,8 +347,8 @@ async function main(mode, env) {
     console.log(runtimeTree(git("rev-parse", "HEAD")));
     return;
   }
-  if (mode === "scope") {
-    scope(env);
+  if (mode === "preflight") {
+    preflight(env);
     return;
   }
   const cloudflare = cloudflareClient(env);
@@ -307,6 +376,13 @@ async function main(mode, env) {
     cloudflare,
     head: env.GITHUB_SHA,
     approved: env.STAGING_BACKEND_APPROVED_CF_SETTINGS,
+    bootstrap: env.STAGING_BACKEND_BOOTSTRAP,
+    backendChangedSince,
+    verifyReviewedTree: (head) =>
+      requireThat(
+        runtimeTree(head) === env.STAGING_BACKEND_REVIEWED_TREE,
+        "Staging Wrangler or DB migration files are not reviewed; approve the new fingerprint after manual checks.",
+      ),
     tag: "gh-" + env.GITHUB_SHA + "-" + env.GITHUB_RUN_ID + "-" + env.GITHUB_RUN_ATTEMPT,
     readMain: async () =>
       (
@@ -342,17 +418,7 @@ async function main(mode, env) {
       );
       requireThat(upload.status === 0, "Staging version upload failed. No version was activated.");
     },
-    smoke: async () => {
-      for (let n = 0; n < 4; n++) {
-        try {
-          if ((await getJson(health)).ok === true) return;
-        } catch {
-          /* retry read only */
-        }
-        await new Promise((resolve) => setTimeout(resolve, 2500));
-      }
-      throw new DeployError("Staging /health failed; see the run summary for manual rollback.");
-    },
+    smoke: checkStagingSmoke,
     report: async (line) => {
       console.log(line);
       if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, line + "\n\n");

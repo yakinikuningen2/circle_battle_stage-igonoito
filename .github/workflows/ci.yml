@@ -76,6 +76,7 @@ jobs:
     concurrency:
       group: logeek-backend-staging-deploy
       cancel-in-progress: false
+      queue: max
     steps:
       - name: Checkout the commit verified by CI
         uses: actions/checkout@v4
@@ -89,28 +90,29 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Check changed paths and reviewed deployment contract
-        id: scope
+      - name: Preflight the verified main push without deployment credentials
+        id: preflight
         env:
           PUSH_BEFORE: ${{ github.event.before }}
           STAGING_BACKEND_AUTODEPLOY: ${{ vars.STAGING_BACKEND_AUTODEPLOY }}
-          STAGING_BACKEND_REVIEWED_TREE: ${{ vars.STAGING_BACKEND_REVIEWED_TREE }}
-        run: node apps/backend/scripts/deploy-staging-ci.mjs scope
+        run: node apps/backend/scripts/deploy-staging-ci.mjs preflight
 
       - name: Setup pnpm
-        if: steps.scope.outputs.deploy == 'true'
+        if: steps.preflight.outputs.enabled == 'true'
         uses: pnpm/action-setup@v4
 
       - name: Install dependencies
-        if: steps.scope.outputs.deploy == 'true'
+        if: steps.preflight.outputs.enabled == 'true'
         run: pnpm install --frozen-lockfile
 
-      - name: Upload, verify and activate the Staging version
-        if: steps.scope.outputs.deploy == 'true'
+      - name: Reconcile verified main with the active Staging Backend
+        if: steps.preflight.outputs.enabled == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_STAGING_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_STAGING_API_TOKEN }}
+          STAGING_BACKEND_BOOTSTRAP: ${{ vars.STAGING_BACKEND_BOOTSTRAP }}
+          STAGING_BACKEND_REVIEWED_TREE: ${{ vars.STAGING_BACKEND_REVIEWED_TREE }}
           STAGING_BACKEND_APPROVED_CF_SETTINGS: ${{ vars.STAGING_BACKEND_APPROVED_CF_SETTINGS }}
           WRANGLER_SEND_METRICS: "false"
           CI: "true"
