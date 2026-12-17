@@ -16,12 +16,10 @@ import {
 } from "./gacha";
 import {
   buildAuthorPostSelectPayload,
-  buildDeleteConfirmationPayload,
   buildEditPostModalData,
   buildPostActionPanelPayload,
   EDIT_COMMAND_NAME,
   extractEditModalFields,
-  formatDeletedPostMessage,
   formatUpdatedPostMessage,
   parseEditComponentCustomId,
   parseEditModalCustomId,
@@ -42,7 +40,6 @@ import { hasInteractionPermission } from "../guards/permission-guard";
 import {
   BackendApiError,
   createBackendClient,
-  UNKNOWN_DELETE_MESSAGE,
   UNKNOWN_FETCH_POSTS_MESSAGE,
   UNKNOWN_PROFILE_FETCH_MESSAGE,
   UNKNOWN_PROFILE_SAVE_MESSAGE,
@@ -92,7 +89,8 @@ const DEFAULT_BACKEND_TIMEOUT_MS = 10_000;
 const DEFAULT_MODAL_PREFILL_TIMEOUT_MS = 1_800;
 export const MAX_INTERACTION_BYTES = 256 * 1024;
 export const INVALID_POST_ID_MESSAGE = "指定された作品IDが不正です。";
-export const EDIT_DELETE_CANCELLED_MESSAGE = "削除をキャンセルしました。";
+const REMOVED_EDIT_ACTION_MESSAGE =
+  "この操作は利用できません。編集するには `/edit` を開き直してください。";
 
 const readInteractionBody = async (request: Request): Promise<Uint8Array | null> => {
   const reader = request.body?.getReader();
@@ -341,7 +339,6 @@ const safeLogEditFlowError = (
     | "list_author_posts"
     | "get_owned_post"
     | "update_post"
-    | "delete_post"
     | "get_author_profile"
     | "upsert_author_profile"
     | "edit_original_reply",
@@ -426,20 +423,15 @@ const processShowOwnedPostPanelAsync = async (params: {
   backendClient: WorkerBackendClient;
   discordRest: DiscordInteractionRestClient;
   startedAtMs: number;
-  mode: "actions" | "delete_confirm";
 }): Promise<void> => {
-  const { interaction, postId, userId, backendClient, discordRest, startedAtMs, mode } = params;
+  const { interaction, postId, userId, backendClient, discordRest, startedAtMs } = params;
   try {
     const post = await backendClient.getOwnedPost(postId, { authorDiscordId: userId });
-    const payload =
-      mode === "delete_confirm"
-        ? buildDeleteConfirmationPayload(post)
-        : buildPostActionPanelPayload(post);
     await safeEditOriginalPayload(
       discordRest,
       interaction.application_id,
       interaction.token,
-      payload,
+      buildPostActionPanelPayload(post),
       startedAtMs,
     );
   } catch (error: unknown) {
@@ -483,38 +475,6 @@ const processToggleStatusAsync = async (params: {
     safeLogEditFlowError("update_post", error, startedAtMs);
     const userMessage =
       error instanceof BackendApiError ? error.userMessage : UNKNOWN_UPDATE_MESSAGE;
-    await safeEditOriginalPayload(
-      discordRest,
-      interaction.application_id,
-      interaction.token,
-      { content: userMessage, components: [] },
-      startedAtMs,
-    );
-  }
-};
-
-const processDeletePostAsync = async (params: {
-  interaction: MessageComponentInteractionPayload;
-  postId: string;
-  userId: string;
-  backendClient: WorkerBackendClient;
-  discordRest: DiscordInteractionRestClient;
-  startedAtMs: number;
-}): Promise<void> => {
-  const { interaction, postId, userId, backendClient, discordRest, startedAtMs } = params;
-  try {
-    await backendClient.deletePost(postId, { authorDiscordId: userId });
-    await safeEditOriginalPayload(
-      discordRest,
-      interaction.application_id,
-      interaction.token,
-      { content: formatDeletedPostMessage(), components: [] },
-      startedAtMs,
-    );
-  } catch (error: unknown) {
-    safeLogEditFlowError("delete_post", error, startedAtMs);
-    const userMessage =
-      error instanceof BackendApiError ? error.userMessage : UNKNOWN_DELETE_MESSAGE;
     await safeEditOriginalPayload(
       discordRest,
       interaction.application_id,
@@ -998,22 +958,17 @@ export const createBotApp = (
         }
       }
 
+      // Old Discord messages can still contain /edit buttons from before deletion was removed.
+      if (interaction.data.custom_id.startsWith("edit-post-delete-")) {
+        return c.json(buildEphemeralMessageResponse(REMOVED_EDIT_ACTION_MESSAGE), 200);
+      }
+
       const action = parseEditComponentCustomId(interaction.data.custom_id);
       if (!action) {
         if (interaction.data.custom_id.startsWith("edit-post-")) {
           return c.json(buildEphemeralMessageResponse(INVALID_POST_ID_MESSAGE), 200);
         }
         return c.json(buildEphemeralMessageResponse("未対応のインタラクションです。"), 200);
-      }
-
-      if (action.kind === "cancel_delete") {
-        return c.json(
-          buildUpdateMessageResponse({
-            content: EDIT_DELETE_CANCELLED_MESSAGE,
-            components: [],
-          }),
-          200,
-        );
       }
 
       const userId = interaction.member?.user?.id ?? interaction.user?.id ?? "";
@@ -1025,11 +980,7 @@ export const createBotApp = (
       if (!backendBinding) {
         console.error("BACKEND Service Binding is not configured");
         const fallbackMessage =
-          action.kind === "confirm_delete"
-            ? UNKNOWN_DELETE_MESSAGE
-            : action.kind === "toggle_status"
-              ? UNKNOWN_UPDATE_MESSAGE
-              : UNKNOWN_FETCH_POSTS_MESSAGE;
+          action.kind === "toggle_status" ? UNKNOWN_UPDATE_MESSAGE : UNKNOWN_FETCH_POSTS_MESSAGE;
         return c.json(buildEphemeralMessageResponse(fallbackMessage), 200);
       }
 
@@ -1074,7 +1025,6 @@ export const createBotApp = (
             backendClient,
             discordRest,
             startedAtMs: requestStartedAtMs,
-            mode: "actions",
           }),
         );
         return c.json({ type: INTERACTION_RESPONSE_TYPE.DEFERRED_UPDATE_MESSAGE }, 200);
@@ -1120,37 +1070,6 @@ export const createBotApp = (
             interaction,
             postId: action.postId,
             nextStatus: action.nextStatus,
-            userId,
-            backendClient,
-            discordRest,
-            startedAtMs: requestStartedAtMs,
-          }),
-        );
-        return c.json({ type: INTERACTION_RESPONSE_TYPE.DEFERRED_UPDATE_MESSAGE }, 200);
-      }
-
-      if (action.kind === "ask_delete") {
-        safeWaitUntil(
-          c,
-          processShowOwnedPostPanelAsync({
-            interaction,
-            postId: action.postId,
-            userId,
-            backendClient,
-            discordRest,
-            startedAtMs: requestStartedAtMs,
-            mode: "delete_confirm",
-          }),
-        );
-        return c.json({ type: INTERACTION_RESPONSE_TYPE.DEFERRED_UPDATE_MESSAGE }, 200);
-      }
-
-      if (action.kind === "confirm_delete") {
-        safeWaitUntil(
-          c,
-          processDeletePostAsync({
-            interaction,
-            postId: action.postId,
             userId,
             backendClient,
             discordRest,

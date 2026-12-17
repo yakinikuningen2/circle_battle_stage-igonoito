@@ -20,7 +20,7 @@ export const REGISTER_COMMAND = {
 
 export const EDIT_COMMAND = {
   name: "edit",
-  description: "登録済みの自分の作品を編集・削除します",
+  description: "登録済みの自分の作品を編集します",
   type: 1,
 };
 

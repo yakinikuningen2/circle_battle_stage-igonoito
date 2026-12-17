@@ -2,9 +2,6 @@ import type { OwnedPostResponse } from "@logeek/shared";
 import { describe, expect, it } from "vitest";
 import {
   buildAuthorPostSelectPayload,
-  buildDeleteConfirmationPayload,
-  buildEditDeleteAskCustomId,
-  buildEditDeleteConfirmCustomId,
   buildEditModalCustomId,
   buildEditOpenModalCustomId,
   buildEditPostModalData,
@@ -12,7 +9,6 @@ import {
   buildPostActionPanelPayload,
   computeEditModalBaseline,
   EDIT_BACK_TO_LIST_CUSTOM_ID,
-  EDIT_DELETE_CANCEL_CUSTOM_ID,
   EDIT_SELECT_POST_CUSTOM_ID,
   parseEditComponentCustomId,
   parseEditModalCustomId,
@@ -42,9 +38,6 @@ describe("edit command helpers", () => {
     expect(parseEditComponentCustomId(EDIT_BACK_TO_LIST_CUSTOM_ID)).toEqual({
       kind: "back_to_list",
     });
-    expect(parseEditComponentCustomId(EDIT_DELETE_CANCEL_CUSTOM_ID)).toEqual({
-      kind: "cancel_delete",
-    });
     expect(parseEditComponentCustomId(buildEditOpenModalCustomId(POST_ID.toUpperCase()))).toEqual({
       kind: "open_modal",
       postId: POST_ID,
@@ -54,20 +47,14 @@ describe("edit command helpers", () => {
       postId: POST_ID,
       nextStatus: "published",
     });
-    expect(parseEditComponentCustomId(buildEditDeleteAskCustomId(POST_ID))).toEqual({
-      kind: "ask_delete",
-      postId: POST_ID,
-    });
-    expect(parseEditComponentCustomId(buildEditDeleteConfirmCustomId(POST_ID))).toEqual({
-      kind: "confirm_delete",
-      postId: POST_ID,
-    });
 
     // 改ざん・不正形式はすべて null
     expect(parseEditComponentCustomId("edit-post-open-modal:not-a-uuid")).toBeNull();
     expect(parseEditComponentCustomId("edit-post-open-modal:../admin")).toBeNull();
     expect(parseEditComponentCustomId(`edit-post-status:archived:${POST_ID}`)).toBeNull();
-    expect(parseEditComponentCustomId("edit-post-delete-confirm:12345")).toBeNull();
+    expect(parseEditComponentCustomId(`edit-post-delete-ask:${POST_ID}`)).toBeNull();
+    expect(parseEditComponentCustomId(`edit-post-delete-confirm:${POST_ID}`)).toBeNull();
+    expect(parseEditComponentCustomId("edit-post-delete-cancel")).toBeNull();
 
     const baseline = computeEditModalBaseline(samplePost);
     const fullCustomId = buildEditModalCustomId("full", POST_ID, baseline);
@@ -109,7 +96,7 @@ describe("edit command helpers", () => {
     expect(select.options[0]!.description.length).toBeLessThanOrEqual(100);
   });
 
-  it("アクションパネルと削除確認パネルを構築する", () => {
+  it("アクションパネルに編集・ステータス切替・一覧へ戻るだけを表示する", () => {
     const wipPanel = buildPostActionPanelPayload(samplePost);
     expect(wipPanel.content).toContain("LoGeek WIP アプリ");
     const wipButtons = (
@@ -118,23 +105,16 @@ describe("edit command helpers", () => {
     expect(wipButtons.map((b) => b.label)).toEqual([
       "内容を編集",
       "公開済みに切替",
-      "削除する",
       "作品一覧へ戻る",
     ]);
 
     const publishedPanel = buildPostActionPanelPayload({ ...samplePost, status: "published" });
     const pubButtons = (publishedPanel.components[0] as { components: Array<{ label: string }> })
       .components;
-    expect(pubButtons[1]?.label).toBe("開発中に切替");
-
-    const confirm = buildDeleteConfirmationPayload(samplePost);
-    expect(confirm.content).toContain("本当に削除しますか");
-    const confirmButtons = (
-      confirm.components[0] as { components: Array<{ label: string; custom_id: string }> }
-    ).components;
-    expect(confirmButtons.map((b) => b.custom_id)).toEqual([
-      buildEditDeleteConfirmCustomId(POST_ID),
-      EDIT_DELETE_CANCEL_CUSTOM_ID,
+    expect(pubButtons.map((b) => b.label)).toEqual([
+      "内容を編集",
+      "開発中に切替",
+      "作品一覧へ戻る",
     ]);
   });
 

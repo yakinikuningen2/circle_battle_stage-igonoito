@@ -16,7 +16,7 @@ Discord Bot → Hono API → PostgreSQL → Next.js 一覧画面
 
 | 領域 | MVP で実装する機能 | MVP 後に追加する機能 |
 | :--- | :--- | :--- |
-| Discord Bot | 限定チャンネルの権限チェック、`/register` と入力モーダル、登録 API の呼び出しと結果返信 | `/edit`、URL 差し替え、削除、ステータス切り替え |
+| Discord Bot | 限定チャンネルの権限チェック、`/register` と入力モーダル、登録 API の呼び出しと結果返信 | `/edit`、URL 差し替え、ステータス切り替え |
 | バックエンド・DB | 共通 Zod スキーマ、DB テーブル、内部認証付き `POST /api/posts`、`GET /api/posts`、CORS、Railway への初期デプロイ | SSE 配信、GitHub・OGP 解析、`GET /api/graph`、更新・削除 API |
 | フロントエンド | 作品カード一覧、タイトル・コメント・ステータス・手動タグ・外部リンク、シンプルなレイアウト | `/graph`、アニメーション、リロードなしの更新、タグ検索、詳細モーダル |
 
@@ -232,7 +232,7 @@ pnpm --filter @logeek/backend exec wrangler secret put GITHUB_TOKEN --env stagin
 ## 開発ロードマップ
 
 1. **MVP**：Discord の `/register` から DB 保存、Web 一覧表示までを接続する。
-2. **リアルタイム・編集**：SSE による自動更新と `/edit` による編集・削除を追加する。
+2. **リアルタイム・編集**：SSE による自動更新と `/edit` による編集を追加する。
 3. **技術解析・グラフ**：GitHub・OGP 解析、最新 50 件とランダム 50 件の抽出、`/graph` を実装する。
 4. **改善・仕上げ**：テストプレイで見つけた課題を Issue 化し、UI、エラー処理、デモ用データなどを整える。
 
