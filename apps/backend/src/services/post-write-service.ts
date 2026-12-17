@@ -77,6 +77,7 @@ export interface ApplyExtractedMetadataOptions {
   preferredTagOrder?: readonly string[];
   expectedUrl?: string;
   expectedTagVersion?: number;
+  expectedAuthorGitHub?: { discordUserId: string; username: string };
   allowClearAutoTags?: boolean;
   allowClearOgp?: boolean;
 }
@@ -796,6 +797,25 @@ export const applyExtractedMetadataToPost = async (
       return null;
     }
 
+    let publicAuthor: PublicPostAuthor | undefined;
+    if (options.expectedAuthorGitHub) {
+      const { discordUserId, username } = options.expectedAuthorGitHub;
+      if (targetPost.authorDiscordId !== discordUserId) return null;
+      // 結果を書き込む時点でも同じ GitHub が設定されている必要がある。
+      // トランザクション内の行ロックで確認と反映の合間のプロフィール変更を防ぐ。
+      const [author] = await tx
+        .select({
+          displayName: authors.displayName,
+          githubUsername: authors.githubUsername,
+          xUsername: authors.xUsername,
+        })
+        .from(authors)
+        .where(eq(authors.discordUserId, discordUserId))
+        .for("share");
+      if (author?.githubUsername?.toLowerCase() !== username.toLowerCase()) return null;
+      publicAuthor = buildPublicPostAuthorFromRow(author);
+    }
+
     const existingTagRows = await tx
       .select({ name: tags.name, source: postTags.source })
       .from(postTags)
@@ -860,7 +880,7 @@ export const applyExtractedMetadataToPost = async (
       .returning();
 
     const latestPost = updatedPost ?? { ...targetPost, ...postUpdates };
-    return postResponseSchema.parse(toPostResponse(latestPost, responseTags));
+    return postResponseSchema.parse(toPostResponse(latestPost, responseTags, publicAuthor));
   });
 };
 

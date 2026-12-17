@@ -1,14 +1,18 @@
 import crypto from "node:crypto";
 import type { UpsertAuthorProfileInput } from "@logeek/shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../app";
 import { createAuthorService, type AuthorRow } from "../services/author-service";
+import type { AuthorGithubTagRefreshRequest } from "../services/author-github-tag-refresh";
 
 const INTERNAL_SECRET = "test-internal-secret-71";
 const USER_A = "111111111111111111";
 const USER_B = "222222222222222222";
 
-const createInMemoryAuthorTestApp = (initialPostsByUser: Record<string, number> = {}) => {
+const createInMemoryAuthorTestApp = (
+  initialPostsByUser: Record<string, number> = {},
+  refreshGithubTags?: (request: AuthorGithubTagRefreshRequest) => Promise<void>,
+) => {
   const store = new Map<string, AuthorRow>();
   const postCounts = new Map<string, number>(Object.entries(initialPostsByUser));
 
@@ -45,6 +49,7 @@ const createInMemoryAuthorTestApp = (initialPostsByUser: Record<string, number> 
       authorsInternal: {
         authorService,
         internalApiSecret: INTERNAL_SECRET,
+        refreshGithubTags,
       },
     }),
     store,
@@ -162,6 +167,77 @@ describe("認証付き内部 API (/api/internal/authors/me)", () => {
     expect(clearedX.githubUrl).toBe("https://github.com/octo-cat");
     expect(clearedX.xUsername).toBeNull();
     expect(clearedX.xUrl).toBeNull();
+  });
+
+  it("GitHub の追加・変更で本人の既存作品補完を応答後に行い、同じ名前や解除では行わない", async () => {
+    let finishLookup!: () => void;
+    const lookup = new Promise<void>((resolve) => {
+      finishLookup = resolve;
+    });
+    const refresh = vi.fn((_request: AuthorGithubTagRefreshRequest) => lookup);
+    const { app } = createInMemoryAuthorTestApp({ [USER_A]: 2 }, refresh);
+    const waitUntil = vi.fn();
+
+    const putProfile = (githubUsername: string | null, discordUserId = USER_A) =>
+      app.request(
+        "/api/internal/authors/me",
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json", "X-Internal-Secret": INTERNAL_SECRET },
+          body: JSON.stringify({ discordUserId, displayName: "作者", githubUsername }),
+        },
+        {},
+        { waitUntil, passThroughOnException() {}, props: {} },
+      );
+
+    try {
+      expect((await putProfile(null)).status).toBe(200);
+      const registered = await putProfile("alice");
+      expect(registered.status).toBe(200);
+      await expect(registered.json()).resolves.toMatchObject({
+        githubUsername: "alice",
+        postCount: 2,
+      });
+      expect(refresh).toHaveBeenCalledExactlyOnceWith({ discordUserId: USER_A, username: "alice" });
+      expect(waitUntil).toHaveBeenCalledOnce();
+
+      expect((await putProfile("ALICE")).status).toBe(200);
+      expect((await putProfile("another", USER_B)).status).toBe(200);
+      expect(refresh).toHaveBeenCalledOnce();
+
+      expect((await putProfile("alice-updated")).status).toBe(200);
+      expect(refresh).toHaveBeenNthCalledWith(2, {
+        discordUserId: USER_A,
+        username: "alice-updated",
+      });
+      expect((await putProfile(null)).status).toBe(200);
+      expect(refresh).toHaveBeenCalledTimes(2);
+    } finally {
+      finishLookup();
+      await Promise.all(waitUntil.mock.calls.map(([task]) => task));
+    }
+  });
+
+  it("補完の内部エラーは保存済みプロフィールと応答を失敗させない", async () => {
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const refresh = vi.fn().mockRejectedValue(new Error("test failure"));
+      const { app } = createInMemoryAuthorTestApp({ [USER_A]: 1 }, refresh);
+      const response = await app.request("/api/internal/authors/me", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", "X-Internal-Secret": INTERNAL_SECRET },
+        body: JSON.stringify({
+          discordUserId: USER_A,
+          displayName: "作者",
+          githubUsername: "alice",
+        }),
+      });
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({ githubUsername: "alice" });
+      await vi.waitFor(() => expect(log).toHaveBeenCalledOnce());
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("同じ表示名の別 Discord ユーザーは別公開 ID として扱われ作品も混ざらない", async () => {
