@@ -110,6 +110,7 @@ export const publicPostAuthorSchema = z.object({
 });
 
 export const postResponseSchema = z.object({
+  completedExistingPost: z.literal(true).optional(),
   prompt: promptSchema.optional(),
   id: z.string().uuid(),
   title: z.string(),

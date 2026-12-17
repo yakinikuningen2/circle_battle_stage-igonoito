@@ -1,6 +1,10 @@
 import type { ExecutionContext as HonoExecutionContext } from "hono";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { UNKNOWN_REGISTRATION_MESSAGE } from "../services/backend-client";
+import {
+  CHALLENGE_POST_NOT_PUBLISHED_MESSAGE,
+  DUPLICATE_POST_URL_MESSAGE,
+  UNKNOWN_REGISTRATION_MESSAGE,
+} from "../services/backend-client";
 import { createDiscordInteractionRestClient } from "./discord-rest";
 import {
   DISCORD_COMPONENT_TYPE,
@@ -642,6 +646,56 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
     expect(sendPublicFollowUp.mock.calls[0]?.[2]).toContain("猫 × 日記 × 音が鳴る");
   });
 
+  it.each([false, true])(
+    "既存作品の挑戦完了は再送=%sでも新規作品として通知しない",
+    async (replay) => {
+      const editOriginalResponse = vi.fn();
+      const sendPublicFollowUp = vi.fn();
+      const getOriginalContent = vi.fn().mockResolvedValue("");
+      const app = createBotApp({
+        nowMs: () => FIXED_NOW_MS,
+        discordRestClient: { editOriginalResponse, sendPublicFollowUp, getOriginalContent },
+      });
+      const submit = buildModalSubmitPayload();
+      const challengeId = crypto.randomUUID();
+      const { res, flush } = await postSigned(
+        app,
+        JSON.stringify({
+          ...submit,
+          data: { ...submit.data, custom_id: "register-post-modal:" + challengeId },
+        }),
+        makeEnv(async (_url, init) => {
+          const input = JSON.parse(String(init?.body));
+          expect(input.challengeId).toBe(challengeId);
+          return Response.json(
+            {
+              ...input,
+              id: crypto.randomUUID(),
+              title: "登録済みの作品",
+              ogpImageUrl: null,
+              createdAt: new Date(FIXED_NOW_MS).toISOString(),
+              updatedAt: new Date(FIXED_NOW_MS).toISOString(),
+              prompt: { theme: "猫", format: "日記", rule: "音が鳴る", level: "easy" },
+              completedExistingPost: true,
+            },
+            { status: 201, headers: replay ? { "Idempotency-Replayed": "true" } : {} },
+          );
+        }),
+      );
+      expect(await res.json()).toMatchObject({
+        type: INTERACTION_RESPONSE_TYPE.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+        data: { flags: EPHEMERAL_FLAG },
+      });
+      await flush();
+      expect(editOriginalResponse).toHaveBeenCalledExactlyOnceWith(
+        TEST_CLIENT_ID,
+        TEST_INTERACTION_TOKEN,
+        "🎉 既存の作品でお題への挑戦を完了しました！ `/gacha` で次のお題を引けます。",
+      );
+      expect(sendPublicFollowUp).not.toHaveBeenCalled();
+    },
+  );
+
   describe("3. /register モーダル仕様と入力バリデーション", () => {
     it("権限通過した /register に対し PR #42 準拠の Label(18) + StringSelect(3) モーダルを即時返却する", async () => {
       const app = createBotApp({ nowMs: () => FIXED_NOW_MS });
@@ -813,6 +867,50 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
   });
 
   describe("5. 異常系・重複処理・通知失敗と DB 失敗の区別・機密非露出", () => {
+    it.each([
+      ["DUPLICATE_POST_URL", DUPLICATE_POST_URL_MESSAGE],
+      ["CHALLENGE_POST_NOT_PUBLISHED", CHALLENGE_POST_NOT_PUBLISHED_MESSAGE],
+      ["CONFLICT", UNKNOWN_REGISTRATION_MESSAGE],
+    ])(
+      "409 %s は本人への案内だけを返し、公開通知やBackend本文の転送をしない",
+      async (code, content) => {
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        const getOriginalContent = vi.fn().mockResolvedValue("");
+        const editOriginalResponse = vi.fn().mockResolvedValue(undefined);
+        const sendPublicFollowUp = vi.fn().mockResolvedValue(undefined);
+        const app = createBotApp({
+          nowMs: () => FIXED_NOW_MS,
+          discordRestClient: { getOriginalContent, editOriginalResponse, sendPublicFollowUp },
+        });
+        const backendFetch = vi
+          .fn<ServiceBindingFetcher["fetch"]>()
+          .mockResolvedValue(
+            Response.json(
+              { error: { code, message: "must not expose Backend error details" } },
+              { status: 409 },
+            ),
+          );
+        const { res, flush } = await postSigned(
+          app,
+          JSON.stringify(buildModalSubmitPayload()),
+          makeEnv(backendFetch),
+        );
+
+        expect(await res.json()).toEqual({
+          type: INTERACTION_RESPONSE_TYPE.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+          data: { flags: EPHEMERAL_FLAG },
+        });
+        await flush();
+        expect(backendFetch).toHaveBeenCalledTimes(1);
+        expect(editOriginalResponse).toHaveBeenCalledExactlyOnceWith(
+          TEST_CLIENT_ID,
+          TEST_INTERACTION_TOKEN,
+          content,
+        );
+        expect(sendPublicFollowUp).not.toHaveBeenCalled();
+      },
+    );
+
     it("Backend タイムアウト・500/CPU 強制終了時は非公開で結果不明メッセージのみ返し公開 FollowUp しない", async () => {
       const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 

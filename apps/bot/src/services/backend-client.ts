@@ -22,6 +22,10 @@ import {
 const DEFAULT_TIMEOUT_MS = 10_000;
 export const UNKNOWN_REGISTRATION_MESSAGE =
   "登録結果を確認できませんでした。すでに登録されている可能性があります。再送前に作品一覧を確認してください。";
+export const DUPLICATE_POST_URL_MESSAGE =
+  "同じURLの作品をすでに登録しています。既存の作品を編集するには `/edit` を使ってください。";
+export const CHALLENGE_POST_NOT_PUBLISHED_MESSAGE =
+  "この作品は開発中です。`/edit` で公開してから、`/register challenge:True` をもう一度実行してください。";
 export const UNKNOWN_UPDATE_MESSAGE =
   "更新結果を確認できませんでした。すでに反映されている可能性があります。再操作前に作品一覧を確認してください。";
 export const UNKNOWN_DELETE_MESSAGE =
@@ -271,6 +275,32 @@ export const createBackendClient = (options: CreateBackendClientOptions): Backen
         errorBody = null;
       } finally {
         clearTimer();
+      }
+
+      if (
+        response.status === 409 &&
+        errorBody?.code === "DUPLICATE_POST_URL" &&
+        (params.method === "POST" || params.method === "PATCH")
+      ) {
+        throw new BackendApiError({
+          message: "Backend API rejected a duplicate work URL",
+          userMessage: DUPLICATE_POST_URL_MESSAGE,
+          statusCode: response.status,
+          code: errorBody.code,
+        });
+      }
+
+      if (
+        response.status === 409 &&
+        errorBody?.code === "CHALLENGE_POST_NOT_PUBLISHED" &&
+        params.method === "POST"
+      ) {
+        throw new BackendApiError({
+          message: "Backend API rejected an unpublished challenge work",
+          userMessage: CHALLENGE_POST_NOT_PUBLISHED_MESSAGE,
+          statusCode: response.status,
+          code: errorBody.code,
+        });
       }
 
       if (response.status === 400) {

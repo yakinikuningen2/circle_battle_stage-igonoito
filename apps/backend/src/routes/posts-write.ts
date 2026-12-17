@@ -200,8 +200,12 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
         authorLookupFailed,
         canRefreshAuthor,
       } = await runWithDb((db) => commitPostCreationPhase1(input, db, { idempotencyKey }));
-      if (committed.replayed) {
+      if (committed.replayed || committed.post.completedExistingPost) {
         result = committed;
+        eventPost =
+          publicAuthor !== undefined && committed.post.author === undefined
+            ? { ...committed.post, author: publicAuthor }
+            : committed.post;
       } else {
         if (input.challengeId && committed.post.prompt) {
           // Idempotency-Key 付きの Phase 1 では responsePayload 固定のため committed.post に author が
@@ -236,6 +240,11 @@ export const createPostsWriteRoutes = (deps: PostsWriteRouteDeps = {}): Hono<Bac
       c.header(IDEMPOTENCY_REPLAYED_HEADER, "true");
       if (input.challengeId && result.post.prompt)
         dispatchPostEventBestEffort(c, deps, { type: "challenges.changed" });
+    } else if (result.post.completedExistingPost) {
+      // A completion-only request changes an existing work; do not broadcast a fake creation.
+      const { completedExistingPost: _, ...updatedPost } = eventPost ?? result.post;
+      dispatchPostEventBestEffort(c, deps, { type: "post.updated", post: updatedPost });
+      dispatchPostEventBestEffort(c, deps, { type: "challenges.changed" });
     } else if (announced) {
       if (eventPost && JSON.stringify(eventPost) !== JSON.stringify(announced))
         dispatchPostEventBestEffort(c, deps, { type: "post.updated", post: eventPost });

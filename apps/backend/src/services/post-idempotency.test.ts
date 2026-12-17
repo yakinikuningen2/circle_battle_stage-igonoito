@@ -124,6 +124,10 @@ const createTransactionalFakeDb = (options: FakeIdempotencyDbOptions = {}) => {
   ) => ({
     execute: async (query: Parameters<PgDialect["sqlToQuery"]>[0]) => {
       const compiled = pgDialect.sqlToQuery(query);
+      if (compiled.sql.startsWith("select pg_advisory_xact_lock(")) {
+        return { rows: [], rowCount: 1 };
+      }
+
       if (compiled.sql.startsWith('insert into "tags"')) {
         tagsInsertCount += 1;
         if (options.failOnTagsInsert) {
@@ -403,6 +407,17 @@ const createTransactionalFakeDb = (options: FakeIdempotencyDbOptions = {}) => {
                 return found ? [structuredClone(found)] : [];
               };
               return {
+                limit: async (limit: number) => {
+                  const [authorId, url, exceptPostId] = extractStringParams(condition);
+                  return Array.from(draftPosts.values())
+                    .filter(
+                      (row) =>
+                        row.authorDiscordId === authorId &&
+                        row.url === url &&
+                        row.id !== exceptPostId,
+                    )
+                    .slice(0, limit);
+                },
                 for: () => resolveRows(),
               };
             },
@@ -667,6 +682,51 @@ describe("POST /api/posts 冪等性制御（Idempotency-Key）", () => {
       expect(fake.idempotencyUpdateCount).toBe(idempotencyUpdatesAfterFirst);
     });
 
+    it("別の操作でも同じ本人の同一URLは409、別の作者・異なるURLは登録できる", async () => {
+      const fake = createTransactionalFakeDb();
+      const app = createRouteApp(fake.db);
+      const url = "https://example.com/game?a=1&b=2#demo";
+      const request = (body: typeof sampleRequestBody, key?: string) =>
+        app.request("/api/posts", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Internal-Secret": TEST_SECRET,
+            ...(key ? { [IDEMPOTENCY_KEY_HEADER]: key } : {}),
+          },
+          body: JSON.stringify(body),
+        });
+
+      const originalBody = { ...sampleRequestBody, url };
+      const original = await request(originalBody, "duplicate-url-original-key");
+      expect(original.status).toBe(201);
+      const originalPost = postResponseSchema.parse(await original.json());
+
+      const duplicate = await request(
+        { ...originalBody, title: "別のタイトル" },
+        "duplicate-url-other-key",
+      );
+      expect(duplicate.status).toBe(409);
+      expect(apiErrorResponseSchema.parse(await duplicate.json()).error.code).toBe(
+        "DUPLICATE_POST_URL",
+      );
+      expect(fake.idempotencyStore.has("duplicate-url-other-key")).toBe(false);
+      expect((await request(originalBody)).status).toBe(409);
+
+      const replay = await request(originalBody, "duplicate-url-original-key");
+      expect(replay.status).toBe(201);
+      expect(replay.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBe("true");
+      expect(postResponseSchema.parse(await replay.json())).toEqual(originalPost);
+      expect((await request({ ...originalBody, authorDiscordId: OTHER_AUTHOR_ID })).status).toBe(
+        201,
+      );
+      expect(
+        (await request({ ...originalBody, url: "https://example.com/game?b=2&a=1#demo" })).status,
+      ).toBe(201);
+      expect(fake.postStore.size).toBe(3);
+      expect(fake.postStore.get(originalPost.id)?.title).toBe(originalPost.title);
+    });
+
     it("Idempotency-Key 未指定時は既存 Node.js Bot 経路の後方互換を維持し、冪等性テーブルを使用しない", async () => {
       const fake = createTransactionalFakeDb();
       const app = createRouteApp(fake.db);
@@ -685,7 +745,7 @@ describe("POST /api/posts 冪等性制御（Idempotency-Key）", () => {
           "Content-Type": "application/json",
           "X-Internal-Secret": TEST_SECRET,
         },
-        body: JSON.stringify(sampleRequestBody),
+        body: JSON.stringify({ ...sampleRequestBody, url: "https://example.com/other" }),
       });
 
       expect(res1.status).toBe(201);
@@ -701,7 +761,7 @@ describe("POST /api/posts 冪等性制御（Idempotency-Key）", () => {
       expect(fake.idempotencyStore.size).toBe(0);
     });
 
-    it("冪等性トランザクションでは READ COMMITTED を明示指定し、キーなし登録・削除の既存トランザクション設定は変更しない", async () => {
+    it("URLの重複チェックを含む新規登録はキーの有無にかかわらず READ COMMITTED を明示する", async () => {
       const fake = createTransactionalFakeDb();
       const input = createPostInputSchema.parse(sampleRequestBody);
 
@@ -717,17 +777,20 @@ describe("POST /api/posts 冪等性制御（Idempotency-Key）", () => {
       expect(first.replayed).toBe(false);
       expect(replay.replayed).toBe(true);
 
-      // 2. キーなし登録（createPostWithIdempotency / createPost）・deletePost: 既存どおり config 未指定
-      const noKeyViaWrapper = await createPostWithIdempotency(input, fake.db);
-      const noKeyDirect = await createPost(input, fake.db);
+      // 2. URLが異なるキーなしの新規登録2件は READ COMMITTED、削除の設定は変更しない。
+      const noKeyViaWrapper = await createPostWithIdempotency(
+        { ...input, url: "https://example.com/other" },
+        fake.db,
+      );
+      const noKeyDirect = await createPost({ ...input, url: "https://example.com/third" }, fake.db);
       await deletePost(noKeyDirect.id, { authorDiscordId: AUTHOR_ID }, fake.db);
 
       expect(noKeyViaWrapper.replayed).toBe(false);
       expect(fake.transactionConfigs).toEqual([
         { isolationLevel: "read committed" },
         { isolationLevel: "read committed" },
-        undefined,
-        undefined,
+        { isolationLevel: "read committed" },
+        { isolationLevel: "read committed" },
         undefined,
       ]);
     });
