@@ -12,6 +12,12 @@ export const WEB_CHALLENGE_STARTED_EVENT = "logeek:web-challenge-started";
 
 type State =
   { status: "loading" } | { status: "error" } | { status: "success"; posts: PostResponse[] };
+type PostEventsOptions = {
+  readSnapshot?: (signal?: AbortSignal) => Promise<PostResponse[]>;
+  initialPosts?: PostResponse[];
+  sampleSize?: number;
+  onPostChange?: (id: string) => void;
+};
 const TOMBSTONE_TTL = 5 * 60_000;
 const MAX_TOMBSTONES = 1000;
 // Periodic snapshots also repair missed post-commit events on an otherwise healthy socket.
@@ -52,11 +58,19 @@ export class PostEvents {
     private readonly publish: (state: State) => void,
     private readonly refreshChallenges?: (completed?: { id: string; post: PostResponse }) => void,
     private readonly removeCompletion?: (postId: string) => void,
-  ) {}
+    private readonly options: PostEventsOptions = {},
+  ) {
+    if (options.initialPosts) {
+      this.posts = [...options.initialPosts];
+      this.loaded = true;
+      this.lastSync = Date.now();
+    }
+  }
 
   start() {
     this.stopped = false;
-    void this.sync(); // REST remains usable while WebSocket is unavailable.
+    if (this.loaded) this.scheduleSync(SYNC_INTERVAL);
+    else void this.sync(); // REST remains usable while WebSocket is unavailable.
     this.connect();
     document.addEventListener("visibilitychange", this.onVisibility);
   }
@@ -110,9 +124,13 @@ export class PostEvents {
     if (event.type === "post.created" && event.completedChallengeId)
       this.refreshChallenges?.({ id: event.completedChallengeId, post: event.post });
     const previous = posts.find((post) => post.id === event.post.id);
+    // An update outside the current random graph sample is not a new graph node.
+    if (!previous && event.type === "post.updated" && this.options.sampleSize !== undefined)
+      return posts;
     if (previous && Date.parse(previous.updatedAt) >= Date.parse(event.post.updatedAt)) {
       if (
         Date.parse(previous.updatedAt) === Date.parse(event.post.updatedAt) &&
+        this.options.sampleSize === undefined &&
         !areAuthorsEqual(previous.author, event.post.author)
       ) {
         // updatedAt が同一でも作者プロフィールが変化している場合は、古い通知で上書きせず API から再取得する
@@ -120,11 +138,14 @@ export class PostEvents {
       }
       return posts;
     }
+    this.options.onPostChange?.(event.post.id);
     return [...posts.filter((post) => post.id !== event.post.id), event.post];
   }
 
   private emit() {
     this.posts.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    if (this.options.sampleSize !== undefined)
+      this.posts = this.posts.slice(0, this.options.sampleSize);
     this.publish({ status: "success", posts: [...this.posts] });
   }
 
@@ -151,16 +172,19 @@ export class PostEvents {
     this.pending = events;
     const timeout = setTimeout(() => controller.abort(), 10_000);
     try {
-      const snapshot = await fetchPosts(controller.signal);
+      const snapshot = await (this.options.readSnapshot ?? fetchPosts)(controller.signal);
       if (controller !== this.controller || this.stopped) return;
       // A successful full snapshot also reveals deletions missed by the socket.
       // Only previously known IDs are eligible: buffered creations may be newer.
-      const snapshotIds = new Set(snapshot.map((post) => post.id));
-      const now = Date.now();
-      for (const { id } of this.posts) {
-        if (!snapshotIds.has(id)) {
-          this.deleted.set(id, now);
-          this.removeCompletion?.(id);
+      // Missing from a sampled graph response does not mean a project was deleted.
+      if (this.options.sampleSize === undefined) {
+        const snapshotIds = new Set(snapshot.map((post) => post.id));
+        const now = Date.now();
+        for (const { id } of this.posts) {
+          if (!snapshotIds.has(id)) {
+            this.deleted.set(id, now);
+            this.removeCompletion?.(id);
+          }
         }
       }
       this.prune();

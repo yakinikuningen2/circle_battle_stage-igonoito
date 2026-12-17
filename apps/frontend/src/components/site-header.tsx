@@ -43,6 +43,14 @@ export function SiteHeader() {
                   }}
                 />
               )}
+              <Link
+                className="header-nav-item"
+                href="/graph"
+                prefetch={false}
+                aria-current={pathname === "/graph" ? "page" : undefined}
+              >
+                技術マップ
+              </Link>
             </nav>
           )}
         />

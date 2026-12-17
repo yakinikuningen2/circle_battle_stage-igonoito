@@ -66,6 +66,35 @@ afterEach(() => {
 });
 
 describe("PostEvents", () => {
+  it("does not mistake missing sampled posts for deletions, but never restores an actual deletion", async () => {
+    const publish = vi.fn(),
+      onPostChange = vi.fn();
+    const readSnapshot = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([base])
+      .mockResolvedValueOnce([base]);
+    const client = new PostEvents(publish, undefined, undefined, {
+      initialPosts: [base],
+      sampleSize: 100,
+      readSnapshot,
+      onPostChange,
+    });
+    client.start();
+    const socket = FakeSocket.instances[0]!;
+    socket.message({ ...envelope, type: "connected" });
+    await flush();
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [] });
+    await client.sync();
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [base] });
+    socket.message({ ...envelope, type: "post.updated", post: updated });
+    expect(onPostChange).toHaveBeenCalledExactlyOnceWith(id);
+    socket.message({ ...envelope, type: "post.deleted", postId: id });
+    await client.sync();
+    expect(publish).toHaveBeenLastCalledWith({ status: "success", posts: [] });
+    client.stop();
+  });
+
   it("immediately merges confirmed drawer saves without replacing newer snapshots or deleted posts", async () => {
     const publish = vi.fn();
     vi.mocked(fetchPosts)
