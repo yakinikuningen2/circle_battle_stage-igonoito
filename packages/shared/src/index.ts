@@ -57,6 +57,7 @@ export {
   postIdSchema,
   postResponseSchema,
   postStatusSchema,
+  postUrlInputSchema,
   postsListResponseSchema,
   publicPostAuthorSchema,
   tagNameSchema,

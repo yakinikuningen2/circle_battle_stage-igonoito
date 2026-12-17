@@ -60,6 +60,23 @@ describe("postDiffEventSchema", () => {
     }
   });
 
+  it.each(["post.created", "post.updated"] as const)(
+    "%s の作品URLに保存済みの認証情報を含めない",
+    (type) => {
+      const post = createSamplePost();
+      const url = new URL(post.url);
+      url.username = "fixture-user";
+      url.password = "fixture-password";
+      const event = postDiffEventSchema.parse({
+        type,
+        eventId: SAMPLE_EVENT_ID,
+        occurredAt: SAMPLE_TIMESTAMP,
+        post: { ...post, url: url.href },
+      });
+      expect(event).toMatchObject({ post });
+    },
+  );
+
   it("post.deleted と connected を含むサーバーメッセージを受理する", () => {
     const deleted = postDiffEventSchema.parse({
       type: "post.deleted",

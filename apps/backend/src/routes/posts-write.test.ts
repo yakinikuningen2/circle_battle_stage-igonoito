@@ -487,6 +487,42 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
   };
 };
 
+describe("作品URL の認証情報を内部 API に保存しない", () => {
+  it.each([
+    ["POST", "/api/posts"],
+    ["PATCH", "/api/posts/" + SAMPLE_POST_ID],
+  ])("%s は認証情報付き URL を保存前に拒否する", async (method, path) => {
+    const createPost = vi.fn();
+    const updatePost = vi.fn();
+    const notifyPostEvent = vi.fn();
+    const app = createTestApp({
+      internalApiSecret: TEST_SECRET,
+      createPost,
+      updatePost,
+      notifyPostEvent,
+    });
+    const url = new URL("https://example.test/work");
+    url.username = "fixture-user";
+    url.password = "fixture-password";
+    const res = await app.request(path, {
+      method,
+      headers: { "Content-Type": "application/json", "X-Internal-Secret": TEST_SECRET },
+      body: JSON.stringify({ title: "作品", url: url.href, authorDiscordId: "fixture-author" }),
+    });
+
+    expect(res.status).toBe(400);
+    const raw = await res.text();
+    expect(apiErrorResponseSchema.parse(JSON.parse(raw)).error.details?.url).toEqual([
+      "認証情報を含まない公開用URLを入力してください",
+    ]);
+    expect(raw).not.toContain("fixture-user");
+    expect(raw).not.toContain("fixture-password");
+    expect(createPost).not.toHaveBeenCalled();
+    expect(updatePost).not.toHaveBeenCalled();
+    expect(notifyPostEvent).not.toHaveBeenCalled();
+  });
+});
+
 describe("POST /api/posts", () => {
   const originalSecret = process.env.INTERNAL_API_SECRET;
 

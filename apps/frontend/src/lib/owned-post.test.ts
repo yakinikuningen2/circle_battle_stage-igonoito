@@ -91,6 +91,24 @@ it("rejects invalid requests locally, even with a spoofed identity or a multi-by
   expect(fetcher).not.toHaveBeenCalled();
 });
 
+it("rejects post edit URLs containing credentials without forwarding or echoing them", async () => {
+  const fetcher = vi.fn<typeof fetch>();
+  const url = new URL("https://example.test/work");
+  url.username = "fixture-user";
+  url.password = "fixture-password";
+
+  const response = await forwardOwnedPost(
+    patch({}, JSON.stringify({ url: url.href })),
+    id,
+    api,
+    fetcher,
+  );
+
+  expect(response.status).toBe(400);
+  expect(await response.json()).toEqual({ code: "not-saved" });
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
 it("only expires the matching session on server-confirmed role loss, not Origin denial", async () => {
   const headers = new Headers();
   headers.append(

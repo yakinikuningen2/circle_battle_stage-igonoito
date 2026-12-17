@@ -219,6 +219,36 @@ describe("createPostInputSchema", () => {
   });
 });
 
+describe("作品URLの認証情報", () => {
+  it.each([
+    ["fixture-user", ""],
+    ["", "fixture-password"],
+    ["fixture-user", "fixture-password"],
+  ])("新規登録・編集は URL の認証情報を拒否する (%s, %s)", (username, password) => {
+    const url = new URL("https://example.test/work");
+    url.username = username;
+    url.password = password;
+    const body = { title: "作品", url: url.href, authorDiscordId: "fixture-author" };
+    for (const schema of [createPostInputSchema, updatePostInputSchema]) {
+      const result = schema.safeParse(body);
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.error.issues).toMatchObject([
+          { path: ["url"], message: "認証情報を含まない公開用URLを入力してください" },
+        ]);
+      }
+    }
+  });
+
+  it("認証情報のない URL の表記やクエリ・フラグメントは維持する", () => {
+    const url = "HTTPS://EXAMPLE.TEST/Path?author=foo%40example.test&b=%2f#Part";
+    expect(createPostInputSchema.parse({ title: "作品", url, authorDiscordId: "owner" }).url).toBe(
+      url,
+    );
+    expect(updatePostInputSchema.parse({ url, authorDiscordId: "owner" }).url).toBe(url);
+  });
+});
+
 describe("postResponseSchema / postsListResponseSchema", () => {
   const validPost = {
     id: "550e8400-e29b-41d4-a716-446655440000",
@@ -240,6 +270,26 @@ describe("postResponseSchema / postsListResponseSchema", () => {
 
     expect(parsed).toEqual(validPost);
     expect("authorDiscordId" in parsed).toBe(false);
+  });
+
+  it("既存作品と OGP の認証情報だけを除いて公開し、認証情報がない URL はそのまま返す", () => {
+    const url = new URL("https://example.test/Work?q=preserved#part");
+    url.username = "fixture-user";
+    url.password = "fixture-password";
+    const image = new URL("https://example.test/image.png?size=128");
+    image.username = "fixture-image-user";
+    const ordinary = "HTTPS://EXAMPLE.TEST/Path?keep=%2f#Part";
+    const payload = postsListResponseSchema.parse({
+      posts: [
+        { ...validPost, url: url.href, ogpImageUrl: image.href },
+        { ...validPost, url: ordinary, ogpImageUrl: ordinary },
+      ],
+    });
+    expect(payload.posts[0]).toMatchObject({
+      url: "https://example.test/Work?q=preserved#part",
+      ogpImageUrl: "https://example.test/image.png?size=128",
+    });
+    expect(payload.posts[1]).toMatchObject({ url: ordinary, ogpImageUrl: ordinary });
   });
 
   it("一覧レスポンスをパースできる", () => {

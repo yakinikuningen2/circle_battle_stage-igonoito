@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { httpUrlSchema, type PostResponse } from "@logeek/shared";
+import { postUrlInputSchema, type PostResponse } from "@logeek/shared";
 import {
   editablePostFields,
   loadOwnedPostForEditing,
@@ -94,8 +94,13 @@ export function OwnedPostEditor({ postId, drawer }: { postId: string; drawer?: D
     event.preventDefault();
     if (!draft || !original || writeInFlight.current || blocked) return;
     const url = draft.url.trim();
-    if (!draft.title.trim() || !httpUrlSchema.safeParse(url).success) {
-      setError("タイトルと、http または https から始まる作品URLを入力してください。");
+    if (!draft.title.trim()) {
+      setError("タイトルを入力してください。");
+      return;
+    }
+    const checkedUrl = postUrlInputSchema.safeParse(url);
+    if (!checkedUrl.success) {
+      setError(checkedUrl.error.issues[0]?.message ?? "公開用の作品URLを入力してください。");
       return;
     }
     if (draft.title.trim().length > 100 || draft.comment.trim().length > 500) {
