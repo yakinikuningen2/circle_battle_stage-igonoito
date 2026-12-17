@@ -142,3 +142,24 @@ export const createAuthorService = (
     return toAuthorProfileResponse(row, postCount);
   },
 });
+
+/** プロフィール保存を直列化し、実際に新しい GitHub ユーザー名を保存したリクエストだけが補完を開始する。 */
+export const saveAuthorProfileForTagLookup = async (
+  input: UpsertAuthorProfileInput,
+  db: Database,
+): Promise<{ profile: AuthorProfileResponse; githubChanged: boolean }> =>
+  db.transaction(async (tx) => {
+    const lockKey = JSON.stringify(["logeek:author-profile", input.discordUserId]);
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}::text, 0))`);
+    const repository = createDrizzleAuthorRepository(() => tx);
+    const previous = input.githubUsername
+      ? await repository.findByDiscordUserId(input.discordUserId)
+      : null;
+    const profile = await createAuthorService(repository).upsertProfile(input);
+    return {
+      profile,
+      githubChanged:
+        profile.githubUsername !== null &&
+        profile.githubUsername.toLowerCase() !== previous?.githubUsername?.toLowerCase(),
+    };
+  });

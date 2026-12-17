@@ -4,7 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Database } from "../db/client";
 import { authors, postIdempotencyKeys, postTags, posts, tags } from "../db/schema";
 import { computeCreatePostRequestHash } from "../utils/idempotency";
+import { refreshAuthorGithubTags } from "./author-github-tag-refresh";
 import {
+  createAuthorRepositoryTagLookup,
   extractMetadataFromUrl,
   extractMetadataSafely,
   extractTechTagsFromPackageJsonText,
@@ -55,6 +57,79 @@ describe("mergePostTags", () => {
     expect(merged).toHaveLength(10);
     expect(merged.slice(0, 3)).toEqual(["TypeScript", "Hono", "React"]);
     expect(merged.filter((tag) => tag.toLowerCase() === "typescript")).toHaveLength(1);
+  });
+});
+
+describe("プロフィール更新時の GitHub リポジトリ抽出", () => {
+  const homepage = "https://zashikiwarashi.vercel.app/";
+  const repo = {
+    owner: { login: "alice" },
+    name: "zashikiwarashi",
+    homepage,
+    language: "TypeScript",
+  };
+
+  const createFetch = (repos: unknown[], manifestStatus = 200) =>
+    vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      expect(url.hostname).toBe("api.github.com");
+      if (url.pathname === "/users/alice/repos") return Response.json(repos);
+      if (url.pathname === "/repos/alice/zashikiwarashi/languages") {
+        return Response.json({ TypeScript: 34_000, CSS: 7_000 });
+      }
+      if (url.pathname === "/repos/alice/zashikiwarashi/contents/package.json") {
+        if (manifestStatus !== 200) return new Response(null, { status: manifestStatus });
+        return Response.json({
+          encoding: "base64",
+          content: Buffer.from(
+            JSON.stringify({
+              dependencies: { three: "^0.180.0" },
+              devDependencies: { vite: "^7.2.2", typescript: "~5.9.3" },
+            }),
+          ).toString("base64"),
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+  it("公開サイトは取得せず GitHub の一覧を一度だけ取得して、完全一致の技術を補える", async () => {
+    const fetchFn = createFetch([repo]);
+    const lookup = await createAuthorRepositoryTagLookup("alice", {
+      fetchFn,
+      deadlineMs: Date.now() + 5_000,
+    });
+    await expect(lookup("https://zashikiwarashi.vercel.app")).resolves.toEqual(
+      expect.arrayContaining(["TypeScript", "Three.js", "Vite"]),
+    );
+    await expect(lookup("https://zashikiwarashi.vercel.app/unrelated")).resolves.toEqual([]);
+    expect(
+      fetchFn.mock.calls.filter(([input]) => String(input).includes("/users/alice/repos")),
+    ).toHaveLength(1);
+  });
+
+  it("同名だけ・重複 homepage・fork・他人のリポジトリは書き込み候補にしない", async () => {
+    for (const repos of [
+      [{ ...repo, homepage: null }],
+      [repo, { ...repo, name: "ambiguous" }],
+      [{ ...repo, fork: true }],
+      [{ ...repo, owner: { login: "another" } }],
+    ]) {
+      const fetchFn = createFetch(repos);
+      const lookup = await createAuthorRepositoryTagLookup("alice", {
+        fetchFn,
+        deadlineMs: Date.now() + 5_000,
+      });
+      await expect(lookup(homepage)).resolves.toEqual([]);
+      expect(fetchFn).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("部分障害では不完全な結果でタグを更新しない", async () => {
+    const lookup = await createAuthorRepositoryTagLookup("alice", {
+      fetchFn: createFetch([repo], 503),
+      deadlineMs: Date.now() + 5_000,
+    });
+    await expect(lookup(homepage)).resolves.toEqual([]);
   });
 });
 
@@ -536,6 +611,7 @@ const createMinimalWriteFakeDb = (initial?: {
     });
   }
 
+  let authorGithubUsername = initial?.authorGithubUsername;
   let tagSeq = 0;
   const tagMap = new Map<string, string>();
   let postTagRows: FakePostTagEntry[] = [];
@@ -795,10 +871,27 @@ const createMinimalWriteFakeDb = (initial?: {
               }
               if (table === authors) {
                 return {
-                  where: async () =>
-                    initial?.authorGithubUsername !== undefined
-                      ? [{ githubUsername: initial.authorGithubUsername }]
-                      : [],
+                  where: (condition: unknown) =>
+                    Object.assign(
+                      Promise.resolve(
+                        authorGithubUsername !== undefined
+                          ? [{ githubUsername: authorGithubUsername }]
+                          : [],
+                      ),
+                      {
+                        for: async (lock: string) => {
+                          expect(lock).toBe("share");
+                          expect(extractStringParams(condition)).toEqual([SAMPLE_OWNER_ID]);
+                          return [
+                            {
+                              githubUsername: authorGithubUsername,
+                              displayName: "作者",
+                              xUsername: null,
+                            },
+                          ];
+                        },
+                      },
+                    ),
                 };
               }
               return { where: async () => [] };
@@ -825,6 +918,9 @@ const createMinimalWriteFakeDb = (initial?: {
   return {
     db,
     postStore,
+    setAuthorGithubUsername: (next: string | null) => {
+      authorGithubUsername = next;
+    },
     getAttachedTagsWithSource,
     getCommitCount: () => commitCount,
     markExtractorCalled: () => {
@@ -835,6 +931,99 @@ const createMinimalWriteFakeDb = (initial?: {
     wasExtractorCalledInsideTx: () => extractedCalledInsideTx,
   };
 };
+
+describe("プロフィール更新後の既存タグ補完", () => {
+  const homepage = "https://zashikiwarashi.vercel.app/";
+  const image = "https://zashikiwarashi.vercel.app/ogp.png";
+  const request = { discordUserId: SAMPLE_OWNER_ID, username: "alice" };
+
+  const setup = () => {
+    const fake = createMinimalWriteFakeDb({
+      url: homepage,
+      ogpImageUrl: image,
+      tags: [
+        { name: "ゲーム", source: "manual" },
+        { name: "Vercel", source: "auto" },
+        { name: "Vite", source: "auto" },
+      ],
+      authorGithubUsername: request.username,
+    });
+    const post = fake.postStore.get(SAMPLE_POST_ID)!;
+    const another = {
+      ...post,
+      id: "550e8400-e29b-41d4-a716-446655440002",
+      authorDiscordId: "111111111111111111",
+    };
+    fake.postStore.set(another.id, another);
+    const db = {
+      ...fake.db,
+      select: () => ({
+        from: (table: unknown) => ({
+          where: (condition: unknown) => ({
+            orderBy: async () => {
+              expect(table).toBe(posts);
+              const [selectedAuthor] = extractStringParams(condition);
+              expect(selectedAuthor).toBe(SAMPLE_OWNER_ID);
+              return [...fake.postStore.values()]
+                .filter((candidate) => candidate.authorDiscordId === selectedAuthor)
+                .map(({ id, url, tagVersion }) => ({ id, url, tagVersion }));
+            },
+          }),
+        }),
+      }),
+    } as unknown as Database;
+    return { fake, db, post, another };
+  };
+
+  it("本人だけにタグを追加し、手動・既存自動タグ、公開状態、OGP、紹介文は維持する", async () => {
+    const { fake, db, another, post } = setup();
+    const lookup = vi.fn(async () => ["TypeScript", "Three.js", "Vite"]);
+    const onPostUpdated = vi.fn();
+    await refreshAuthorGithubTags(request, (fn) => fn(db), {
+      createTagLookup: vi.fn(async () => lookup),
+      onPostUpdated,
+    });
+    expect(lookup).toHaveBeenCalledExactlyOnceWith(homepage);
+    expect(fake.getAttachedTagsWithSource()).toEqual([
+      { name: "ゲーム", source: "manual" },
+      { name: "Vercel", source: "auto" },
+      { name: "Vite", source: "auto" },
+      { name: "TypeScript", source: "auto" },
+      { name: "Three.js", source: "auto" },
+    ]);
+    expect(fake.postStore.get(another.id)).toEqual(another);
+    expect(onPostUpdated).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        title: post.title,
+        comment: post.comment,
+        status: "wip",
+        ogpImageUrl: image,
+        author: { displayName: "作者", githubUrl: "https://github.com/alice", xUrl: null },
+      }),
+    );
+  });
+
+  it.each(["GitHub変更", "GitHub解除", "URL変更", "手動タグ変更"] as const)(
+    "%s が解析中に行われたら、先行の結果を反映しない",
+    async (change) => {
+      const { fake, db, post } = setup();
+      const initialTags = fake.getAttachedTagsWithSource();
+      const onPostUpdated = vi.fn();
+      await refreshAuthorGithubTags(request, (fn) => fn(db), {
+        createTagLookup: async () => async () => {
+          if (change === "GitHub変更") fake.setAuthorGithubUsername("another");
+          if (change === "GitHub解除") fake.setAuthorGithubUsername(null);
+          if (change === "URL変更") post.url = "https://new.example.com/";
+          if (change === "手動タグ変更") post.tagVersion++;
+          return ["TypeScript", "Three.js"];
+        },
+        onPostUpdated,
+      });
+      expect(fake.getAttachedTagsWithSource()).toEqual(initialTags);
+      expect(onPostUpdated).not.toHaveBeenCalled();
+    },
+  );
+});
 
 describe("post-write-service とメタデータ抽出連携", () => {
   it("createPostWithIdempotency で本体確定後にトランザクション外で抽出し、リプレイ時は外部取得を行わない", async () => {

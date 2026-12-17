@@ -1789,33 +1789,29 @@ const fetchRepositoryManifestTechTags = async (
   };
 };
 
-const fetchAuthorRepositoryTechTags = async (
-  targetUrl: string,
-  rawAuthorGithubUsername: string,
-  webHostingTags: readonly string[],
+const loadAuthorGitHubRepositories = async (
+  rawUsername: string,
   options: ExtractionRuntimeOptions,
-  maxTags: number,
-): Promise<{ matched: boolean; tags: string[]; partialFailure: boolean }> => {
-  const parsedUsername = githubUsernameSchema.safeParse(rawAuthorGithubUsername);
-  if (!parsedUsername.success) {
-    return { matched: false, tags: [], partialFailure: false };
+): Promise<AuthorGitHubRepository[]> => {
+  const parsedUsername = githubUsernameSchema.safeParse(rawUsername);
+  if (!parsedUsername.success || RESERVED_GITHUB_OWNERS.has(parsedUsername.data.toLowerCase())) {
+    return [];
   }
   const username = parsedUsername.data;
-  if (RESERVED_GITHUB_OWNERS.has(username.toLowerCase())) {
-    return { matched: false, tags: [], partialFailure: false };
-  }
-
   const rawRepos = await fetchGitHubApiJson(
     `/users/${encodeURIComponent(username)}/repos?type=owner&sort=updated&per_page=${GITHUB_USER_REPOS_PER_PAGE}`,
     options,
     GITHUB_USER_REPOS_MAX_BYTES,
   );
-  const repos = parseAuthorRepositoriesPayload(rawRepos, username);
-  const matchedRepo = findMatchingAuthorRepository(targetUrl, repos);
-  if (!matchedRepo) {
-    return { matched: false, tags: [], partialFailure: false };
-  }
+  return parseAuthorRepositoriesPayload(rawRepos, username);
+};
 
+const readMatchedAuthorRepositoryTechTags = async (
+  matchedRepo: AuthorGitHubRepository,
+  webHostingTags: readonly string[],
+  options: ExtractionRuntimeOptions,
+  maxTags: number,
+): Promise<{ tags: string[]; partialFailure: boolean }> => {
   const repoRef: ParsedGitHubRepo = { owner: matchedRepo.owner, repo: matchedRepo.name };
   const [languagesResult, manifestResult] = await Promise.all([
     fetchGitHubRepositoryLanguages(repoRef, options, undefined, true)
@@ -1875,13 +1871,64 @@ const fetchAuthorRepositoryTechTags = async (
     maxTags,
   );
   return {
-    matched: true,
     tags: prioritized,
     partialFailure:
       languagesResult.failed ||
       manifestResult.failed ||
       Boolean(extraPythonResult?.failed) ||
       Boolean(extraTemplatesResult?.failed),
+  };
+};
+
+const fetchAuthorRepositoryTechTags = async (
+  targetUrl: string,
+  username: string,
+  webHostingTags: readonly string[],
+  options: ExtractionRuntimeOptions,
+  maxTags: number,
+): Promise<{ matched: boolean; tags: string[]; partialFailure: boolean }> => {
+  const repos = await loadAuthorGitHubRepositories(username, options);
+  const repo = findMatchingAuthorRepository(targetUrl, repos);
+  if (!repo) return { matched: false, tags: [], partialFailure: false };
+  return {
+    matched: true,
+    ...(await readMatchedAuthorRepositoryTechTags(repo, webHostingTags, options, maxTags)),
+  };
+};
+
+/**
+ * プロフィール変更時は GitHub だけを参照する。リポジトリ一覧の取得を共有し、
+ * 登録済み作品への一括反映では名前の類似を使わず、homepage が一意に一致した非 fork のみ扱う。
+ */
+export const createAuthorRepositoryTagLookup = async (
+  username: string,
+  options: Pick<ExtractMetadataOptions, "fetchFn" | "githubToken"> & { deadlineMs: number },
+): Promise<(url: string) => Promise<string[]>> => {
+  const repos = await loadAuthorGitHubRepositories(username, options);
+  const byHomepage = new Map<string, AuthorGitHubRepository[]>();
+  const owner = username.toLowerCase();
+  for (const repo of repos) {
+    if (repo.fork || repo.owner.toLowerCase() !== owner || !repo.homepage) continue;
+    const homepage = normalizeComparableUrl(repo.homepage);
+    if (!homepage) continue;
+    const candidates = byHomepage.get(homepage.full) ?? [];
+    candidates.push(repo);
+    byHomepage.set(homepage.full, candidates);
+  }
+
+  return async (url) => {
+    const target = normalizeComparableUrl(url);
+    const candidates = target ? byHomepage.get(target.full) : undefined;
+    const repo = candidates?.length === 1 ? candidates[0] : undefined;
+    if (!repo) return [];
+
+    const result = await readMatchedAuthorRepositoryTechTags(
+      repo,
+      [],
+      options,
+      MAX_AUTO_EXTRACTED_TAGS,
+    );
+    return result.partialFailure ? [] : result.tags;
   };
 };
 
