@@ -2,22 +2,15 @@ import type { OwnedPostResponse, PostResponse } from "@logeek/shared";
 import type { ExecutionContext as HonoExecutionContext } from "hono";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
-  buildEditDeleteAskCustomId,
-  buildEditDeleteConfirmCustomId,
   buildEditModalCustomId,
   buildEditOpenModalCustomId,
   buildEditStatusCustomId,
   computeEditModalBaseline,
+  EDIT_BACK_TO_LIST_CUSTOM_ID,
   EDIT_COMMAND_NAME,
-  EDIT_DELETE_CANCEL_CUSTOM_ID,
   EDIT_SELECT_POST_CUSTOM_ID,
 } from "../commands/edit";
-import {
-  POST_FORBIDDEN_MESSAGE,
-  POST_NOT_FOUND_MESSAGE,
-  UNKNOWN_DELETE_MESSAGE,
-  UNKNOWN_UPDATE_MESSAGE,
-} from "../services/backend-client";
+import { POST_FORBIDDEN_MESSAGE, UNKNOWN_UPDATE_MESSAGE } from "../services/backend-client";
 import { createDiscordInteractionRestClient } from "./discord-rest";
 import {
   APPLICATION_COMMAND_TYPE,
@@ -28,7 +21,6 @@ import {
 } from "./discord-types";
 import {
   createBotApp,
-  EDIT_DELETE_CANCELLED_MESSAGE,
   INVALID_POST_ID_MESSAGE,
   PERMISSION_DENIED_MESSAGE,
   type BotWorkerBindings,
@@ -218,7 +210,7 @@ describe("/edit HTTP Interaction フロー (#15)", () => {
       channel_id: null,
       user: { id: TEST_USER_ID },
       data: {
-        custom_id: buildEditDeleteConfirmCustomId(POST_ID),
+        custom_id: buildEditOpenModalCustomId(POST_ID),
         component_type: DISCORD_COMPONENT_TYPE.BUTTON,
       },
     });
@@ -554,9 +546,8 @@ describe("/edit HTTP Interaction フロー (#15)", () => {
     });
   });
 
-  it("ワンクリック WIP → 公開済み切替・削除確認・キャンセル・削除確定・通信失敗時の結果不明案内が動作する", async () => {
+  it("ワンクリック WIP → 公開済みへの切替と通信失敗時の結果不明案内が動作する", async () => {
     const publishedPost: PostResponse = { ...samplePost, status: "published" };
-    const publishedOwnedPost: OwnedPostResponse = { ...sampleOwnedPost, status: "published" };
     const backendFetch = vi
       .fn<ServiceBindingFetcher["fetch"]>()
       // 1. ステータス切替 PATCH
@@ -566,26 +557,7 @@ describe("/edit HTTP Interaction フロー (#15)", () => {
           headers: { "Content-Type": "application/json" },
         }),
       )
-      // 2. 削除ボタン → 所有確認して確認 UI を表示
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify(publishedOwnedPost), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
-      )
-      // 3. 削除確定 → DELETE 204
-      .mockResolvedValueOnce(new Response(null, { status: 204 }))
-      // 4. 削除確定で 503 → 結果不明メッセージ
-      .mockResolvedValueOnce(new Response("service unavailable", { status: 503 }))
-      // 5. ステータス切替でネットワーク障害 → 結果不明メッセージ
-      .mockRejectedValueOnce(new TypeError("connection reset"))
-      // 6. 削除確定で 404 → 見つかりません
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ error: { code: "NOT_FOUND", message: "not found" } }), {
-          status: 404,
-          headers: { "Content-Type": "application/json" },
-        }),
-      );
+      .mockRejectedValueOnce(new TypeError("connection reset"));
 
     const discordFetch = vi
       .fn<typeof fetch>()
@@ -613,94 +585,19 @@ describe("/edit HTTP Interaction フロー (#15)", () => {
       type: INTERACTION_RESPONSE_TYPE.DEFERRED_UPDATE_MESSAGE,
     });
     expect(backendFetch.mock.calls[0]?.[1]?.method).toBe("PATCH");
-    expect(JSON.parse(String(discordFetch.mock.calls[0]?.[1]?.body)).content).toContain(
-      "公開ステータスを更新しました。",
-    );
+    const updatedPayload = JSON.parse(String(discordFetch.mock.calls[0]?.[1]?.body));
+    expect(updatedPayload.content).toContain("公開ステータスを更新しました。");
+    expect(
+      updatedPayload.components[0]?.components.map(
+        ({ custom_id }: { custom_id: string }) => custom_id,
+      ),
+    ).toEqual([
+      buildEditOpenModalCustomId(POST_ID),
+      buildEditStatusCustomId("wip", POST_ID),
+      EDIT_BACK_TO_LIST_CUSTOM_ID,
+    ]);
 
-    // 2. 削除ボタン → 確認画面表示（まだ DELETE は呼ばない）
-    const askDeleteRes = await sendSignedInteraction(app, makeEnv(backendFetch), {
-      id: "edit-del-ask-1",
-      application_id: TEST_CLIENT_ID,
-      token: TEST_INTERACTION_TOKEN,
-      type: INTERACTION_TYPE.MESSAGE_COMPONENT,
-      guild_id: TEST_GUILD_ID,
-      channel_id: TEST_CHANNEL_ID,
-      member: { user: { id: TEST_USER_ID }, roles: [TEST_ROLE_ID] },
-      data: {
-        custom_id: buildEditDeleteAskCustomId(POST_ID),
-        component_type: DISCORD_COMPONENT_TYPE.BUTTON,
-      },
-    });
-    expect(await askDeleteRes.json()).toEqual({
-      type: INTERACTION_RESPONSE_TYPE.DEFERRED_UPDATE_MESSAGE,
-    });
-    expect(JSON.parse(String(discordFetch.mock.calls[1]?.[1]?.body)).content).toContain(
-      "本当に削除しますか",
-    );
-
-    // キャンセルボタン → 即時 UPDATE_MESSAGE（DELETE は呼ばない）
-    const cancelRes = await sendSignedInteraction(app, makeEnv(backendFetch), {
-      id: "edit-del-cancel-1",
-      application_id: TEST_CLIENT_ID,
-      token: TEST_INTERACTION_TOKEN,
-      type: INTERACTION_TYPE.MESSAGE_COMPONENT,
-      guild_id: TEST_GUILD_ID,
-      channel_id: TEST_CHANNEL_ID,
-      member: { user: { id: TEST_USER_ID }, roles: [TEST_ROLE_ID] },
-      data: {
-        custom_id: EDIT_DELETE_CANCEL_CUSTOM_ID,
-        component_type: DISCORD_COMPONENT_TYPE.BUTTON,
-      },
-    });
-    expect(await cancelRes.json()).toMatchObject({
-      type: INTERACTION_RESPONSE_TYPE.UPDATE_MESSAGE,
-      data: { content: EDIT_DELETE_CANCELLED_MESSAGE, components: [] },
-    });
-
-    // 3. 削除確定 → DELETE /api/posts/:id 呼び出し
-    const confirmDeleteRes = await sendSignedInteraction(app, makeEnv(backendFetch), {
-      id: "edit-del-confirm-1",
-      application_id: TEST_CLIENT_ID,
-      token: TEST_INTERACTION_TOKEN,
-      type: INTERACTION_TYPE.MESSAGE_COMPONENT,
-      guild_id: TEST_GUILD_ID,
-      channel_id: TEST_CHANNEL_ID,
-      member: { user: { id: TEST_USER_ID }, roles: [TEST_ROLE_ID] },
-      data: {
-        custom_id: buildEditDeleteConfirmCustomId(POST_ID),
-        component_type: DISCORD_COMPONENT_TYPE.BUTTON,
-      },
-    });
-    expect(await confirmDeleteRes.json()).toEqual({
-      type: INTERACTION_RESPONSE_TYPE.DEFERRED_UPDATE_MESSAGE,
-    });
-    expect(backendFetch.mock.calls[2]?.[1]?.method).toBe("DELETE");
-    expect(JSON.parse(String(backendFetch.mock.calls[2]?.[1]?.body))).toEqual({
-      authorDiscordId: TEST_USER_ID,
-    });
-    expect(JSON.parse(String(discordFetch.mock.calls[2]?.[1]?.body)).content).toBe(
-      "作品を削除しました。",
-    );
-
-    // 4. 削除確定で 503 → 結果不明案内
-    await sendSignedInteraction(app, makeEnv(backendFetch), {
-      id: "edit-del-confirm-503",
-      application_id: TEST_CLIENT_ID,
-      token: TEST_INTERACTION_TOKEN,
-      type: INTERACTION_TYPE.MESSAGE_COMPONENT,
-      guild_id: TEST_GUILD_ID,
-      channel_id: TEST_CHANNEL_ID,
-      member: { user: { id: TEST_USER_ID }, roles: [TEST_ROLE_ID] },
-      data: {
-        custom_id: buildEditDeleteConfirmCustomId(POST_ID),
-        component_type: DISCORD_COMPONENT_TYPE.BUTTON,
-      },
-    });
-    expect(JSON.parse(String(discordFetch.mock.calls[3]?.[1]?.body)).content).toBe(
-      UNKNOWN_DELETE_MESSAGE,
-    );
-
-    // 5. 更新でネットワーク障害 → 結果不明案内
+    // 更新でネットワーク障害 → 結果不明案内
     await sendSignedInteraction(app, makeEnv(backendFetch), {
       id: "edit-toggle-neterr",
       application_id: TEST_CLIENT_ID,
@@ -714,26 +611,43 @@ describe("/edit HTTP Interaction フロー (#15)", () => {
         component_type: DISCORD_COMPONENT_TYPE.BUTTON,
       },
     });
-    expect(JSON.parse(String(discordFetch.mock.calls[4]?.[1]?.body)).content).toBe(
+    expect(JSON.parse(String(discordFetch.mock.calls[1]?.[1]?.body)).content).toBe(
       UNKNOWN_UPDATE_MESSAGE,
     );
+  });
 
-    // 6. 削除確定で 404 → 見つかりません
-    await sendSignedInteraction(app, makeEnv(backendFetch), {
-      id: "edit-del-confirm-404",
+  it.each([
+    `edit-post-delete-ask:${POST_ID}`,
+    `edit-post-delete-confirm:${POST_ID}`,
+    "edit-post-delete-cancel",
+  ])("古い削除操作 %s を受けてもバックエンドを呼ばない", async (customId) => {
+    const backendFetch = vi.fn<ServiceBindingFetcher["fetch"]>();
+    const discordFetch = vi.fn<typeof fetch>();
+    const app = createBotApp({
+      discordRestClient: createDiscordInteractionRestClient({ fetchFn: discordFetch }),
+      nowMs: () => FIXED_NOW_MS,
+    });
+
+    const response = await sendSignedInteraction(app, makeEnv(backendFetch), {
+      id: "edit-removed-action",
       application_id: TEST_CLIENT_ID,
       token: TEST_INTERACTION_TOKEN,
       type: INTERACTION_TYPE.MESSAGE_COMPONENT,
       guild_id: TEST_GUILD_ID,
       channel_id: TEST_CHANNEL_ID,
       member: { user: { id: TEST_USER_ID }, roles: [TEST_ROLE_ID] },
+      data: { custom_id: customId, component_type: DISCORD_COMPONENT_TYPE.BUTTON },
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      type: INTERACTION_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE,
       data: {
-        custom_id: buildEditDeleteConfirmCustomId(POST_ID),
-        component_type: DISCORD_COMPONENT_TYPE.BUTTON,
+        content: "この操作は利用できません。編集するには `/edit` を開き直してください。",
+        flags: EPHEMERAL_FLAG,
       },
     });
-    expect(JSON.parse(String(discordFetch.mock.calls[5]?.[1]?.body)).content).toBe(
-      POST_NOT_FOUND_MESSAGE,
-    );
+    expect(backendFetch).not.toHaveBeenCalled();
+    expect(discordFetch).not.toHaveBeenCalled();
   });
 });

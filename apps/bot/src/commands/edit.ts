@@ -22,12 +22,9 @@ import {
 export const EDIT_COMMAND_NAME = "edit";
 export const EDIT_SELECT_POST_CUSTOM_ID = "edit-post-select";
 export const EDIT_BACK_TO_LIST_CUSTOM_ID = "edit-post-back";
-export const EDIT_DELETE_CANCEL_CUSTOM_ID = "edit-post-delete-cancel";
 
 const EDIT_OPEN_MODAL_PREFIX = "edit-post-open-modal:";
 const EDIT_STATUS_PREFIX = "edit-post-status:";
-const EDIT_DELETE_ASK_PREFIX = "edit-post-delete-ask:";
-const EDIT_DELETE_CONFIRM_PREFIX = "edit-post-delete-confirm:";
 const EDIT_MODAL_FULL_PREFIX = "edit-post-modal:f:";
 const EDIT_MODAL_PARTIAL_PREFIX = "edit-post-modal:partial:";
 const BASELINE_HEX_PATTERN = /^[0-9a-f]{40}$/;
@@ -39,7 +36,7 @@ const DISCORD_SELECT_DESCRIPTION_MAX_LENGTH = 100;
 
 export const editCommandJson = {
   name: EDIT_COMMAND_NAME,
-  description: "登録済みの自分の作品を編集・削除します",
+  description: "登録済みの自分の作品を編集します",
   type: 1,
 } as const;
 
@@ -48,11 +45,8 @@ export type EditModalMode = "full" | "partial";
 export type ParsedEditComponentAction =
   | { kind: "select_post" }
   | { kind: "back_to_list" }
-  | { kind: "cancel_delete" }
   | { kind: "open_modal"; postId: string }
-  | { kind: "toggle_status"; postId: string; nextStatus: PostStatus }
-  | { kind: "ask_delete"; postId: string }
-  | { kind: "confirm_delete"; postId: string };
+  | { kind: "toggle_status"; postId: string; nextStatus: PostStatus };
 
 export interface EditModalBaseline {
   title: string;
@@ -117,12 +111,6 @@ export const buildEditOpenModalCustomId = (postId: string): string =>
 export const buildEditStatusCustomId = (nextStatus: PostStatus, postId: string): string =>
   `${EDIT_STATUS_PREFIX}${nextStatus}:${postId}`;
 
-export const buildEditDeleteAskCustomId = (postId: string): string =>
-  `${EDIT_DELETE_ASK_PREFIX}${postId}`;
-
-export const buildEditDeleteConfirmCustomId = (postId: string): string =>
-  `${EDIT_DELETE_CONFIRM_PREFIX}${postId}`;
-
 export const buildEditModalCustomId = (
   mode: EditModalMode,
   postId: string,
@@ -141,9 +129,6 @@ export const parseEditComponentCustomId = (customId: string): ParsedEditComponen
   if (customId === EDIT_BACK_TO_LIST_CUSTOM_ID) {
     return { kind: "back_to_list" };
   }
-  if (customId === EDIT_DELETE_CANCEL_CUSTOM_ID) {
-    return { kind: "cancel_delete" };
-  }
   if (customId.startsWith(EDIT_OPEN_MODAL_PREFIX)) {
     const postId = parseValidatedPostId(customId.slice(EDIT_OPEN_MODAL_PREFIX.length));
     return postId ? { kind: "open_modal", postId } : null;
@@ -156,14 +141,6 @@ export const parseEditComponentCustomId = (customId: string): ParsedEditComponen
     if (rawStatus !== "wip" && rawStatus !== "published") return null;
     const postId = parseValidatedPostId(rest.slice(colonIndex + 1));
     return postId ? { kind: "toggle_status", postId, nextStatus: rawStatus } : null;
-  }
-  if (customId.startsWith(EDIT_DELETE_ASK_PREFIX)) {
-    const postId = parseValidatedPostId(customId.slice(EDIT_DELETE_ASK_PREFIX.length));
-    return postId ? { kind: "ask_delete", postId } : null;
-  }
-  if (customId.startsWith(EDIT_DELETE_CONFIRM_PREFIX)) {
-    const postId = parseValidatedPostId(customId.slice(EDIT_DELETE_CONFIRM_PREFIX.length));
-    return postId ? { kind: "confirm_delete", postId } : null;
   }
   return null;
 };
@@ -194,7 +171,7 @@ export const buildAuthorPostSelectPayload = (
   if (posts.length === 0) {
     return {
       content:
-        "編集・削除できる自分の作品はまだ登録されていません。先に `/register` で作品を登録してください。",
+        "編集できる自分の作品はまだ登録されていません。先に `/register` で作品を登録してください。",
       components: [] as Record<string, unknown>[],
     };
   }
@@ -209,7 +186,7 @@ export const buildAuthorPostSelectPayload = (
     description: truncateDiscordMessage(post.url, DISCORD_SELECT_DESCRIPTION_MAX_LENGTH),
   }));
 
-  const lines = ["編集または削除したい自分の作品を選択してください。"];
+  const lines = ["編集したい自分の作品を選択してください。"];
   if (hasMore || posts.length > DISCORD_SELECT_MAX_OPTIONS) {
     lines.push(`※ 直近 ${DISCORD_SELECT_MAX_OPTIONS} 件の作品を表示しています。`);
   }
@@ -270,12 +247,6 @@ export const buildPostActionPanelPayload = (post: PostResponse, heading?: string
           },
           {
             type: DISCORD_COMPONENT_TYPE.BUTTON,
-            style: BUTTON_STYLE.DANGER,
-            label: "削除する",
-            custom_id: buildEditDeleteAskCustomId(post.id),
-          },
-          {
-            type: DISCORD_COMPONENT_TYPE.BUTTON,
             style: BUTTON_STYLE.SECONDARY,
             label: "作品一覧へ戻る",
             custom_id: EDIT_BACK_TO_LIST_CUSTOM_ID,
@@ -285,34 +256,6 @@ export const buildPostActionPanelPayload = (post: PostResponse, heading?: string
     ],
   };
 };
-
-export const buildDeleteConfirmationPayload = (post: PostResponse) => ({
-  content: truncateDiscordMessage(
-    [
-      "以下の作品を本当に削除しますか？この操作は取り消せません。",
-      formatPostDetailSummary(post),
-    ].join("\n"),
-  ),
-  components: [
-    {
-      type: DISCORD_COMPONENT_TYPE.ACTION_ROW,
-      components: [
-        {
-          type: DISCORD_COMPONENT_TYPE.BUTTON,
-          style: BUTTON_STYLE.DANGER,
-          label: "削除を確定する",
-          custom_id: buildEditDeleteConfirmCustomId(post.id),
-        },
-        {
-          type: DISCORD_COMPONENT_TYPE.BUTTON,
-          style: BUTTON_STYLE.SECONDARY,
-          label: "キャンセル",
-          custom_id: EDIT_DELETE_CANCEL_CUSTOM_ID,
-        },
-      ],
-    },
-  ],
-});
 
 /**
  * 作品編集モーダルを構築する。
@@ -494,5 +437,3 @@ export const parseEditModalInput = (
 
 export const formatUpdatedPostMessage = (post: PostResponse): string =>
   truncateDiscordMessage(["作品を更新しました。", formatPostDetailSummary(post)].join("\n"));
-
-export const formatDeletedPostMessage = (): string => "作品を削除しました。";
