@@ -121,6 +121,7 @@ const registrationStatusForError = (error: unknown): RegistrationStatus => {
   if (error.statusCode === 201) return "registered";
   if (error.statusCode === 400 || error.statusCode === 401 || error.statusCode === 403)
     return "not_registered";
+  if (error.statusCode === 409 && error.code === "DUPLICATE_POST_URL") return "not_registered";
   return "unknown";
 };
 

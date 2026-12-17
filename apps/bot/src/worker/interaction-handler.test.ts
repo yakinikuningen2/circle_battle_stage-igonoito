@@ -1,6 +1,9 @@
 import type { ExecutionContext as HonoExecutionContext } from "hono";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { UNKNOWN_REGISTRATION_MESSAGE } from "../services/backend-client";
+import {
+  DUPLICATE_POST_URL_MESSAGE,
+  UNKNOWN_REGISTRATION_MESSAGE,
+} from "../services/backend-client";
 import { createDiscordInteractionRestClient } from "./discord-rest";
 import {
   DISCORD_COMPONENT_TYPE,
@@ -813,6 +816,49 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
   });
 
   describe("5. 異常系・重複処理・通知失敗と DB 失敗の区別・機密非露出", () => {
+    it.each([
+      ["DUPLICATE_POST_URL", DUPLICATE_POST_URL_MESSAGE],
+      ["CONFLICT", UNKNOWN_REGISTRATION_MESSAGE],
+    ])(
+      "409 %s は本人への案内だけを返し、公開通知やBackend本文の転送をしない",
+      async (code, content) => {
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        const getOriginalContent = vi.fn().mockResolvedValue("");
+        const editOriginalResponse = vi.fn().mockResolvedValue(undefined);
+        const sendPublicFollowUp = vi.fn().mockResolvedValue(undefined);
+        const app = createBotApp({
+          nowMs: () => FIXED_NOW_MS,
+          discordRestClient: { getOriginalContent, editOriginalResponse, sendPublicFollowUp },
+        });
+        const backendFetch = vi
+          .fn<ServiceBindingFetcher["fetch"]>()
+          .mockResolvedValue(
+            Response.json(
+              { error: { code, message: "must not expose Backend error details" } },
+              { status: 409 },
+            ),
+          );
+        const { res, flush } = await postSigned(
+          app,
+          JSON.stringify(buildModalSubmitPayload()),
+          makeEnv(backendFetch),
+        );
+
+        expect(await res.json()).toEqual({
+          type: INTERACTION_RESPONSE_TYPE.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+          data: { flags: EPHEMERAL_FLAG },
+        });
+        await flush();
+        expect(backendFetch).toHaveBeenCalledTimes(1);
+        expect(editOriginalResponse).toHaveBeenCalledExactlyOnceWith(
+          TEST_CLIENT_ID,
+          TEST_INTERACTION_TOKEN,
+          content,
+        );
+        expect(sendPublicFollowUp).not.toHaveBeenCalled();
+      },
+    );
+
     it("Backend タイムアウト・500/CPU 強制終了時は非公開で結果不明メッセージのみ返し公開 FollowUp しない", async () => {
       const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 

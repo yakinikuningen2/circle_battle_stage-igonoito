@@ -8,7 +8,7 @@ import {
   type PublicPostAuthor,
   type UpdatePostInput,
 } from "@logeek/shared";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, ne, sql } from "drizzle-orm";
 import { getDb, type Database, type DbRunner } from "../db/client";
 import {
   authors,
@@ -103,6 +103,37 @@ export type UpdatePostFn = (id: string, input: UpdatePostInput) => Promise<PostR
 export type DeletePostFn = (id: string, input: DeletePostInput) => Promise<void>;
 
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+const ensurePostUrlAvailable = async (
+  tx: Transaction,
+  authorDiscordId: string,
+  url: string,
+  exceptPostId?: string,
+): Promise<void> => {
+  // Both create and URL-changing updates take this lock. Use a separate SELECT under READ
+  // COMMITTED so a writer that waited for the lock sees the preceding commit.
+  const lockKey = JSON.stringify(["logeek:post-author-url", authorDiscordId, url]);
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}::text, 0))`);
+
+  const [existing] = await tx
+    .select({ id: posts.id })
+    .from(posts)
+    .where(
+      and(
+        eq(posts.authorDiscordId, authorDiscordId),
+        eq(posts.url, url),
+        exceptPostId === undefined ? undefined : ne(posts.id, exceptPostId),
+      ),
+    )
+    .limit(1);
+  if (existing) {
+    throw new AppError({
+      statusCode: 409,
+      code: "DUPLICATE_POST_URL",
+      message: "同じURLの作品をすでに登録しています。既存の作品を編集してください。",
+    });
+  }
+};
 
 const attachTagsToPost = async (
   tx: Transaction,
@@ -285,6 +316,8 @@ const insertPostAndManualTagsInTx = async (
   // 手動タグの重複判定（大文字小文字非区別）と上限件数を自動タグ統合時と統一する
   const uniqueManualTags = mergePostTags(input.tags, [], MAX_POST_TAGS);
 
+  await ensurePostUrlAvailable(tx, input.authorDiscordId, input.url);
+
   const prompt = input.challengeId
     ? await lockChallenge(tx, input.authorDiscordId, input.challengeId)
     : undefined;
@@ -335,8 +368,9 @@ export const commitPostCreationPhase1 = async (
 ): Promise<CommittedPostCreationPhase1> => {
   const canQueryOutsideTx = hasDirectDbSelect(db);
   if (options.idempotencyKey === undefined) {
-    const committed = await db.transaction((tx) =>
-      insertPostAndManualTagsInTx(tx, input, { lookupAuthorInTx: !canQueryOutsideTx }),
+    const committed = await db.transaction(
+      (tx) => insertPostAndManualTagsInTx(tx, input, { lookupAuthorInTx: !canQueryOutsideTx }),
+      { isolationLevel: "read committed" },
     );
     const authorMeta: ResolvedAuthorMetadata = canQueryOutsideTx
       ? await findAuthorMetadata(db, input.authorDiscordId)
@@ -500,7 +534,7 @@ export const commitPostUpdatePhase1 = async (
 ): Promise<CommittedPostUpdatePhase1> => {
   const id = rawId.toLowerCase();
   const canQueryOutsideTx = hasDirectDbSelect(db);
-  const phase1Result = await db.transaction(async (tx) => {
+  const updateInTransaction = async (tx: Transaction) => {
     // 同一作品への同時 PATCH / DELETE を直列化し、所有者確認後の競合を防ぐ
     // ロック取得時は所有者確認・URL 変更判定・tagVersion・単調増加 updatedAt に必要な 4 列のみ取得する
     const [existingPost] = await tx
@@ -530,7 +564,11 @@ export const commitPostUpdatePhase1 = async (
       });
     }
 
-    const urlChanged = input.url !== undefined && input.url !== existingPost.url;
+    const targetUrl = input.url;
+    const urlChanged = targetUrl !== undefined && targetUrl !== existingPost.url;
+    if (urlChanged) {
+      await ensurePostUrlAvailable(tx, input.authorDiscordId, targetUrl, id);
+    }
     const tagsEdited = input.tags !== undefined;
     const currentTagVersion = existingPost.tagVersion ?? 1;
     // URL を指定した再取得開始時にも version を進め、並行処理中の古い OGP / タグ結果での上書きを防ぐ
@@ -613,6 +651,9 @@ export const commitPostUpdatePhase1 = async (
       authorLookupFailed: authorMeta.failed,
       canRefreshAuthor: canQueryOutsideTx,
     };
+  };
+  const phase1Result = await db.transaction(updateInTransaction, {
+    isolationLevel: "read committed",
   });
 
   if (canQueryOutsideTx) {

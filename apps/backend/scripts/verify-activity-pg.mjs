@@ -194,6 +194,57 @@ await assert.rejects(
   (err) => err?.statusCode === 409,
 );
 
+// Exact URLs are protected across separate PostgreSQL sessions and new interaction IDs.
+const raceInput = (title, url) => ({
+  title,
+  url,
+  comment: "",
+  status: "published",
+  tags: [],
+  authorDiscordId: DISCORD_ID,
+});
+const assertDuplicateRace = async (url, firstWrite, secondWrite) => {
+  const results = await Promise.allSettled([firstWrite, secondWrite]);
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  const rejected = results.find((result) => result.status === "rejected");
+  assert.equal(rejected?.reason?.statusCode, 409);
+  assert.equal(rejected?.reason?.code, "DUPLICATE_POST_URL");
+  const matching = await withDb((_db, client) =>
+    client.query("SELECT id FROM posts WHERE author_discord_id = $1 AND url = $2", [
+      DISCORD_ID,
+      url,
+    ]),
+  );
+  assert.equal(matching.rowCount, 1);
+};
+
+const duplicateUrl = "https://example.com/duplicate";
+await assertDuplicateRace(
+  duplicateUrl,
+  withDb((db) =>
+    commitPostCreationPhase1(raceInput("Keyed create", duplicateUrl), db, {
+      idempotencyKey: "pg-verify-url-race-key",
+    }),
+  ),
+  withDb((db) => commitPostCreationPhase1(raceInput("Keyless create", duplicateUrl), db)),
+);
+
+const editTarget = await withDb((db) =>
+  commitPostCreationPhase1(raceInput("Edit target", "https://example.com/original"), db),
+);
+const createOrEditUrl = "https://example.com/create-or-edit";
+await assertDuplicateRace(
+  createOrEditUrl,
+  withDb((db) =>
+    commitPostUpdatePhase1(
+      editTarget.result.post.id,
+      { url: createOrEditUrl, authorDiscordId: DISCORD_ID },
+      db,
+    ),
+  ),
+  withDb((db) => commitPostCreationPhase1(raceInput("Concurrent create", createOrEditUrl), db)),
+);
+
 // Update & Delete regression
 const updated = await withDb((db) =>
   commitPostUpdatePhase1(

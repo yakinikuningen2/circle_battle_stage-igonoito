@@ -4,6 +4,7 @@ import {
   BackendApiError,
   buildPostsEndpointUrl,
   createBackendClient,
+  DUPLICATE_POST_URL_MESSAGE,
   POST_FORBIDDEN_MESSAGE,
   POST_NOT_FOUND_MESSAGE,
   UNKNOWN_DELETE_MESSAGE,
@@ -48,6 +49,31 @@ describe("buildPostsEndpointUrl", () => {
 });
 
 describe("createBackendClient", () => {
+  it("同じ作品URLの409は Node/Gateway と Worker で共通の固定案内を返す", async () => {
+    const { createPost, updatePost } = createBackendClient({
+      baseUrl: "https://example.com/",
+      internalApiSecret: SECRET,
+      fetchFn: async () =>
+        Response.json(
+          { error: { code: "DUPLICATE_POST_URL", message: "Backend details not for Discord" } },
+          { status: 409 },
+        ),
+    });
+    for (const request of [
+      createPost(sampleInput),
+      updatePost(sampleResponse.id, {
+        url: sampleInput.url,
+        authorDiscordId: sampleInput.authorDiscordId,
+      }),
+    ]) {
+      await expect(request).rejects.toMatchObject({
+        statusCode: 409,
+        code: "DUPLICATE_POST_URL",
+        userMessage: DUPLICATE_POST_URL_MESSAGE,
+      });
+    }
+  });
+
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();

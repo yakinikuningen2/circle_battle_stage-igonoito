@@ -571,6 +571,10 @@ const createMinimalWriteFakeDb = (initial?: {
         const tx = {
           execute: async (query: Parameters<PgDialect["sqlToQuery"]>[0]) => {
             const compiled = pgDialect.sqlToQuery(query);
+            if (compiled.sql.startsWith("select pg_advisory_xact_lock(")) {
+              return { rows: [], rowCount: 1 };
+            }
+
             if (compiled.sql.startsWith('insert into "tags"')) {
               const tagNames = compiled.params[0] as string[];
               let insertedCount = 0;
@@ -770,6 +774,17 @@ const createMinimalWriteFakeDb = (initial?: {
               if (table === posts) {
                 return {
                   where: (condition: unknown) => ({
+                    limit: async (limit: number) => {
+                      const [authorId, url, exceptPostId] = extractStringParams(condition);
+                      return Array.from(postStore.values())
+                        .filter(
+                          (row) =>
+                            row.authorDiscordId === authorId &&
+                            row.url === url &&
+                            row.id !== exceptPostId,
+                        )
+                        .slice(0, limit);
+                    },
                     for: async () => {
                       const [targetPostId] = extractStringParams(condition);
                       const row = targetPostId ? postStore.get(targetPostId) : undefined;

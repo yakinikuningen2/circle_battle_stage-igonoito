@@ -132,11 +132,15 @@ describe("公開中の挑戦", () => {
 });
 
 // Exercise the real Drizzle statements, transaction boundary and public API with an in-memory pg stub.
-function fixture() {
+function fixture({ duplicateUrl = false } = {}) {
   const queries: string[] = [];
   const rows: unknown[][][] = [];
   const query = vi.fn(async (config: { text: string }) => {
     queries.push(config.text);
+    if (config.text.startsWith("select pg_advisory_xact_lock(")) return { rows: [] };
+    if (config.text.startsWith('select "id" from "posts" where')) {
+      return { rows: duplicateUrl ? [[postId]] : [] };
+    }
     return { rows: /returning|^select/i.test(config.text) ? (rows.shift() ?? []) : [] };
   });
   const db = drizzle({ query } as unknown as Pool);
@@ -266,6 +270,25 @@ describe("Discord の挑戦の永続化", () => {
     expect(queries.some((q) => q.startsWith('insert into "posts"'))).toBe(false);
     expect(queries.some((q) => q.includes("gacha_players"))).toBe(false);
   });
+  it("同じURLを登録済みなら挑戦のロックや完了処理より先に拒否する", async () => {
+    const { db, queries } = fixture({ duplicateUrl: true });
+    const input = createPostInputSchema.parse({
+      authorDiscordId: person,
+      challengeId: started.active!.id,
+      status: "published",
+      title: "猫",
+      url: "https://example.com/cat",
+    });
+    await expect(commitPostCreation(input, db)).rejects.toMatchObject({
+      code: "DUPLICATE_POST_URL",
+      statusCode: 409,
+    });
+    expect(
+      queries.some((q) => q.includes("gacha_players") || q.startsWith('insert into "posts"')),
+    ).toBe(false);
+    expect(queries.at(-1)).toBe("rollback");
+  });
+
   it("紐付け成功時は作品と挑戦完了を同じトランザクションに保存", async () => {
     const { db, queries, rows } = fixture();
     const input = createPostInputSchema.parse({

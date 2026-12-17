@@ -124,6 +124,10 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
       const compiled = pgDialect.sqlToQuery(query);
       executedStatements.push({ sql: compiled.sql, params: compiled.params });
 
+      if (compiled.sql.startsWith("select pg_advisory_xact_lock(")) {
+        return { rows: [], rowCount: 1 };
+      }
+
       if (compiled.sql.startsWith('insert into "tags"')) {
         const tagNames = compiled.params[0] as string[];
         insertedTagBatches.push(tagNames.map((name) => ({ name })));
@@ -393,6 +397,17 @@ const createFakeDb = (options: FakeDbOptions = {}) => {
                 return found ? [found] : [];
               };
               return {
+                limit: async (limit: number) => {
+                  const [authorId, url, exceptPostId] = extractStringParams(condition);
+                  return Array.from(postStore.values())
+                    .filter(
+                      (row) =>
+                        row.authorDiscordId === authorId &&
+                        row.url === url &&
+                        row.id !== exceptPostId,
+                    )
+                    .slice(0, limit);
+                },
                 for: (mode: string) => {
                   if (mode === "update") {
                     forUpdateCalled = true;
@@ -883,6 +898,46 @@ describe("PATCH /api/posts/:id", () => {
     });
     expect(body.updatedAt).not.toBe("2026-04-01T12:00:00.000Z");
     expect(fake.forUpdateCalled).toBe(true);
+  });
+
+  it("URL変更時は同じ作者の既存作品だけと競合し、同一URLのままの編集はできる", async () => {
+    process.env.INTERNAL_API_SECRET = TEST_SECRET;
+    const fake = createSeededFakeDb();
+    const firstPost = fake.postStore.get(SAMPLE_POST_ID)!;
+    const otherPostId = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
+    const duplicateUrl = "https://example.com/existing";
+    fake.postStore.set(otherPostId, { ...firstPost, id: otherPostId, url: duplicateUrl });
+    const app = createTestApp({ updatePost: (id, input) => updatePost(id, input, fake.db) });
+    const update = (url: string) =>
+      app.request("/api/posts/" + SAMPLE_POST_ID, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", "X-Internal-Secret": TEST_SECRET },
+        body: JSON.stringify({ url, title: "編集内容", authorDiscordId: OWNER_ID }),
+      });
+
+    const conflict = await update(duplicateUrl);
+    expect(conflict.status).toBe(409);
+    expect(apiErrorResponseSchema.parse(await conflict.json()).error.code).toBe(
+      "DUPLICATE_POST_URL",
+    );
+    expect(fake.postStore.get(SAMPLE_POST_ID)).toEqual(firstPost);
+    expect(fake.executedStatements).toContainEqual({
+      sql: "select pg_advisory_xact_lock(hashtextextended($1::text, 0))",
+      params: [JSON.stringify(["logeek:post-author-url", OWNER_ID, duplicateUrl])],
+    });
+
+    // 以前からある同じ作者・同じURLの行も、URLを変えずに編集する分には拒否しない。
+    fake.postStore.set(otherPostId, { ...firstPost, id: otherPostId });
+    expect((await update(firstPost.url)).status).toBe(200);
+
+    fake.postStore.set(otherPostId, {
+      ...firstPost,
+      id: otherPostId,
+      url: duplicateUrl,
+      authorDiscordId: OTHER_USER_ID,
+    });
+    expect((await update(duplicateUrl)).status).toBe(200);
+    expect(fake.postStore.get(SAMPLE_POST_ID)?.url).toBe(duplicateUrl);
   });
 
   it("同一ミリ秒内の連続 PATCH でも updatedAt が一意かつ単調増加する", async () => {
