@@ -1,4 +1,5 @@
 export * from "./activity-schema";
+export * from "./gacha-catalog";
 export * from "./web-gacha-schema";
 export {
   AUTHOR_DISPLAY_NAME_MAX_LENGTH,

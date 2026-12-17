@@ -1,4 +1,11 @@
-import { webGachaPool, type GachaState } from "@logeek/shared";
+import {
+  GACHA_RULE_GROUPS,
+  webGachaPool,
+  webGachaPromptSchema,
+  webGachaDraftResponseSchema,
+  webGachaDraftSchema,
+  type GachaState,
+} from "@logeek/shared";
 import { drizzle } from "drizzle-orm/node-postgres";
 import type { Pool } from "pg";
 import { afterEach, expect, it, vi } from "vitest";
@@ -15,6 +22,7 @@ const origin = "https://log.example.test";
 const member = { displayName: "小鳥", avatar: null };
 const empty: GachaState = { history: [], active: null, completedPostId: null };
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -112,14 +120,47 @@ function fixture() {
   };
 }
 
-it("contains exactly the agreed Web prompt pool and does not offer difficulty", () => {
+it("uses exactly the new catalog, not categories as difficulty pools or weights", () => {
   expect(webGachaPool.theme.join("、")).toBe(
-    "食べ物、睡眠、猫、お金、時間、暇、天気、運、音、数字、言葉、スマホ、課題、遅刻、二度寝、言い訳、忘れ物、やる気、休日、買い物",
+    "食べ物、睡眠、猫、お金、時間、暇、天気、運、音、数字、言葉、課題、遅刻、二度寝、言い訳、忘れ物、やる気、休日、買い物、ギャンブル、なぞなぞ",
   );
-  expect(webGachaPool.format.join("、")).toBe(
-    "Webアプリ、ゲーム、Bot、CLI、時計、おみくじ、楽器、日記",
+  expect(webGachaPool.format).toEqual(["Webアプリ", "ゲーム", "Bot"]);
+  expect(GACHA_RULE_GROUPS.map(({ label }) => label)).toEqual(["演出・デザイン", "機能・体験"]);
+  expect(webGachaPool.rule.join("、")).toBe(
+    "絵文字を使う、色は3色まで、音が鳴る、誰かと共有できる、使うたびに記録が残る、ランダムに変化する、時間によって変わる、入力した内容が結果に反映される、外部の情報を取り込む、使う人によって結果が変わる、何かを集められる、他の人の結果と比べられる、使うほど変化する",
   );
-  expect(webGachaPool.rule.join("、")).toBe("絵文字を使う、色は3色まで、音が鳴る");
+  const random = vi.spyOn(Math, "random");
+  for (const [i, rule] of webGachaPool.rule.entries()) {
+    random.mockReturnValue((i + 0.5) / webGachaPool.rule.length);
+    expect(prepareWebGacha(empty).draw.rule).toBe(rule);
+  }
+});
+it("accepts a prior Web response or signed draft through rollout, not as a fresh item", () => {
+  const old = { theme: "スマホ", format: "楽器", rule: "音が鳴る" };
+  const draft = prepareWebGacha(empty);
+  expect(webGachaPromptSchema.safeParse(old).success).toBe(false);
+  expect(
+    webGachaDraftResponseSchema.parse({ prompt: old, ticket: "x".repeat(50), displayName: "小鳥" })
+      .prompt,
+  ).toEqual(old);
+  const previous = webGachaDraftSchema.parse({ ...draft, draw: { ...draft.draw, ...old } });
+  expect(decideWebGacha(empty, previous, member, new Date()).active).toMatchObject(old);
+  expect(
+    webGachaDraftSchema.safeParse({ ...draft, draw: { ...draft.draw, rule: "未定義の条件" } })
+      .success,
+  ).toBe(false);
+});
+it("draws and confirms new topic choices over the authenticated Web route", async () => {
+  const f = fixture();
+  const cookie = await f.login();
+  vi.spyOn(Math, "random").mockReturnValue(0.999);
+  const drawn = await f.post("draw", cookie, {});
+  expect(drawn.status).toBe(200);
+  const { prompt, ticket } = await drawn.json();
+  expect(prompt).toEqual({ theme: "なぞなぞ", format: "Bot", rule: "使うほど変化する" });
+  const confirmed = await f.post("confirm", cookie, { ticket });
+  expect(confirmed.status).toBe(200);
+  expect(await confirmed.json()).toMatchObject(prompt);
 });
 it("reads only until decision; repeated and concurrent clicks publish only one challenge", async () => {
   const f = fixture(),

@@ -1,7 +1,10 @@
 import {
+  GACHA_THEMES,
+  GACHA_FORMATS,
+  GACHA_RULE_GROUPS,
+  isCurrentGachaItem,
   categories,
   categoryKeys,
-  levels,
   timerMinutes,
   gachaActionSchema,
   gachaStateSchema,
@@ -17,7 +20,7 @@ import type { ServiceBindingFetcher } from "./interaction-handler";
 export const GACHA_COMMAND_NAME = "gacha";
 export const CHALLENGE_COMMAND_NAME = "challenge";
 export const GACHA_PREFIX = "gacha:";
-type View = "main" | "history" | "confirm";
+type View = "main" | "history" | "confirm" | "catalog";
 type Control = { view: View; mask: number; target?: string; action?: GachaAction };
 
 const fixedKeys = (mask: number) => categoryKeys.filter((_, i) => mask & (1 << i));
@@ -26,20 +29,21 @@ const describePrompt = (p: Prompt) => [p.theme, p.format, p.rule].join(" × ");
 // The panel carries only the draw/challenge ID and three lock bits. Identity comes from Discord.
 export function parseGachaControl(customId: string, discordId: string): Control | null {
   const match =
-    /^gacha:([1-9][0-9]{16,19}):(main|history|confirm|retire|easy|chaos|start):(new|[a-f0-9-]{36}):([0-6]):(0|60|90|120)$/.exec(
+    /^gacha:([1-9][0-9]{16,19}):(main|history|confirm|catalog|retire|draw|easy|chaos|start):(new|[a-f0-9-]{36}):([0-6]):(0|60|90|120)$/.exec(
       customId,
     );
   if (!match || match[1] !== discordId) return null;
   const [, , op, target, bits, duration] = match;
   const mask = Number(bits);
   if ((op !== "start" && duration !== "0") || (target === "new" && mask)) return null;
-  if (op === "main" || op === "history" || op === "confirm") return { view: op, mask, target };
+  if (op === "main" || op === "history" || op === "confirm" || op === "catalog")
+    return { view: op, mask, target };
   const candidate =
-    op === "easy" || op === "chaos"
+    op === "draw" || op === "easy" || op === "chaos"
       ? {
           type: "draw",
           previous: target === "new" ? null : target,
-          level: op,
+          level: op === "chaos" ? "chaos" : "easy",
           locked: fixedKeys(mask),
         }
       : op === "start"
@@ -48,6 +52,41 @@ export function parseGachaControl(customId: string, discordId: string): Control 
   const parsed = gachaActionSchema.safeParse(candidate);
   if (!parsed.success) return null;
   return { view: "main", mask: parsed.data.type === "draw" ? mask : 0, action: parsed.data };
+}
+
+function gachaCatalogPanel(discordId: string, control: Control): DiscordWebhookEditPayload {
+  return {
+    content: [
+      "🎲 **お題一覧**",
+      "**テーマ**",
+      GACHA_THEMES.join("、"),
+      "**制作形式**",
+      GACHA_FORMATS.join("、"),
+      "**追加条件**",
+      ...GACHA_RULE_GROUPS.flatMap(({ label, items }) => ["・**" + label + "**", items.join("、")]),
+    ].join("\n"),
+    embeds: [],
+    components: [
+      {
+        type: component.ACTION_ROW,
+        components: [
+          {
+            type: component.BUTTON,
+            style: style.SECONDARY,
+            label: "ガチャに戻る",
+            custom_id:
+              "gacha:" +
+              discordId +
+              ":main:" +
+              (control.target ?? "new") +
+              ":" +
+              control.mask +
+              ":0",
+          },
+        ],
+      },
+    ],
+  };
 }
 
 export function gachaPanel(
@@ -60,8 +99,16 @@ export function gachaPanel(
   const completed = Boolean(completedPostId || draw?.consumed);
   const target = active?.id ?? draw?.id ?? "new";
   const stale = control.target !== undefined && target !== control.target;
-  const mask = stale || active || completed ? 0 : control.mask;
+  const mask =
+    !draw || stale || active || completed
+      ? 0
+      : categoryKeys.reduce(
+          (available, key, i) =>
+            isCurrentGachaItem(key, draw[key]) ? available | (control.mask & (1 << i)) : available,
+          0,
+        );
   const view = stale ? "main" : control.view;
+  if (view === "catalog") return gachaCatalogPanel(discordId, { view, target, mask });
   const button = (
     label: string,
     op: string,
@@ -84,7 +131,7 @@ export function gachaPanel(
   const lines: string[] = [];
   if (stale) lines.push("状態が変わったため、最新のお題を表示しました。");
   if (active) {
-    lines.push("🔒 **挑戦中** · " + levels[active.level]);
+    lines.push("🔒 **挑戦中**");
     if (active.endsAt)
       lines.push(
         `タイマー終了 <t:${Math.floor(Date.parse(active.endsAt) / 1000)}:R>（時間が過ぎても続けられます）`,
@@ -105,8 +152,8 @@ export function gachaPanel(
     if (completed) lines.push("🎉 挑戦クリア！ 新しいお題を引けます。");
     if (ready) {
       lines.push(
-        "未確定 · " + levels[draw.level],
-        "挑戦すると表示名・アバター・お題・開始日時がギャラリーに掲載されます。\n固定したいカテゴリを最大2つ選び、難易度を選んで引き直せます。",
+        "未確定",
+        "挑戦すると表示名・アバター・お題・開始日時がギャラリーに掲載されます。\n固定したいカテゴリを最大2つ選んで引き直せます。",
       );
       components.push(
         row(
@@ -119,37 +166,14 @@ export function gachaPanel(
               fixed ? style.PRIMARY : style.SECONDARY,
               mask ^ bit,
               0,
-              !fixed && fixedKeys(mask).length === 2,
+              !isCurrentGachaItem(key, draw[key]) || (!fixed && fixedKeys(mask).length === 2),
             );
           }),
         ),
       );
     } else
-      lines.push(
-        "挑戦中のお題はありません。難易度を選んでお題を引こう。挑戦するまでは何度でも引き直せます。",
-      );
-    const verb = ready ? "で引き直す" : "で引く";
-    const ruleLocked = Boolean(ready && fixedKeys(mask).includes("rule"));
-    components.push(
-      row(
-        button(
-          "ゆるめ" + verb,
-          "easy",
-          style.PRIMARY,
-          mask,
-          0,
-          ruleLocked && draw.level !== "easy",
-        ),
-        button(
-          "カオス" + verb,
-          "chaos",
-          style.PRIMARY,
-          mask,
-          0,
-          ruleLocked && draw.level !== "chaos",
-        ),
-      ),
-    );
+      lines.push("挑戦中のお題はありません。お題を引こう。挑戦するまでは何度でも引き直せます。");
+    components.push(row(button(ready ? "引き直す" : "お題を引く", "draw", style.PRIMARY)));
     if (ready) {
       lines.push("「挑戦する」はタイマーなし。時間を計るときは分数を選んでください。");
       components.push(
@@ -160,14 +184,16 @@ export function gachaPanel(
       );
     }
   }
-  if (history.length && view !== "confirm") {
-    if (view === "history") {
-      lines.push(
-        "**直近の抽選履歴**",
-        ...history.map((p, i) => `${i + 1}. ${describePrompt(p)}（${levels[p.level]}）`),
-      );
-      components.push(row(button("履歴を閉じる", "main")));
-    } else components.push(row(button("抽選履歴", "history")));
+  if (view !== "confirm") {
+    const catalog = button("お題一覧", "catalog");
+    if (history.length && view === "history") {
+      lines.push("**直近の抽選履歴**", ...history.map((p, i) => i + 1 + ". " + describePrompt(p)));
+      components.push(row(button("履歴を閉じる", "main"), catalog));
+    } else if (history.length) {
+      components.push(row(button("抽選履歴", "history"), catalog));
+    } else {
+      components.push(row(catalog));
+    }
   }
   const prompt = active ?? (completed ? undefined : draw);
   const embeds = prompt
@@ -244,6 +270,7 @@ export async function processGacha(
       components: [],
       embeds: [],
     };
+  if (control.view === "catalog") return gachaCatalogPanel(discordId, control);
   try {
     let res = await request(
       binding,

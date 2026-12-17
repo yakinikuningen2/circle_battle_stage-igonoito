@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const categoryKeys = ["theme", "format", "rule"] as const;
-export const categories = { theme: "テーマ", format: "制作形式", rule: "特殊条件" };
+export const categories = { theme: "テーマ", format: "制作形式", rule: "追加条件" };
 export const levels = { easy: "ゆるめ", chaos: "カオス" };
 const levelSchema = z.enum(["easy", "chaos"]);
 export const promptSchema = z.object({

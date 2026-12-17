@@ -1,4 +1,4 @@
-import { createPostInputSchema, type GachaState } from "@logeek/shared";
+import { GACHA_CATALOG, createPostInputSchema, type GachaState } from "@logeek/shared";
 import { drizzle } from "drizzle-orm/node-postgres";
 import type { Pool } from "pg";
 import { describe, expect, it, vi, afterEach } from "vitest";
@@ -19,7 +19,10 @@ const person = "123456789012345678";
 const other = "223456789012345678";
 const postId = crypto.randomUUID();
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 describe("お題ガチャ", () => {
   it("登録作品の削除後も完了した履歴では再確定できない", () => {
@@ -47,24 +50,56 @@ describe("お題ガチャ", () => {
     expect(state.history[0]).toMatchObject({
       theme: first.history[0]!.theme,
       format: first.history[0]!.format,
-      level: "chaos",
+      level: "easy",
     });
     expect(state.history[0]!.rule).not.toBe(first.history[0]!.rule);
     expect(() => transition(state, { type: "start", id, minutes: null }, now)).toThrow();
   });
-  it("特殊条件を固定した状態で難易度を変えて引き直しても保存される難易度と特殊条件が一致する", () => {
-    const easyDraw = transition(
-      empty,
-      { type: "draw", level: "easy", previous: null, locked: [] },
+  it("旧難易度ボタンも同じカタログから引き、固定中の現行条件はそのまま残す", () => {
+    const random = vi.spyOn(Math, "random");
+    for (const [i, rule] of GACHA_CATALOG.rule.entries()) {
+      random.mockReturnValue((i + 0.5) / GACHA_CATALOG.rule.length);
+      for (const level of ["easy", "chaos"] as const) {
+        expect(transition(empty, { type: "roll", level }, now).history[0]).toMatchObject({
+          level: "easy",
+          rule,
+        });
+      }
+    }
+    const repeated = transition(
+      first,
+      { type: "draw", level: "chaos", previous: id, locked: ["rule"] },
       now,
     );
+    expect(repeated.history[0]?.rule).toBe(first.history[0]?.rule);
+  });
+  it("過去のお題は履歴に保ち、新しい抽選では廃止済み項目を固定しない", () => {
+    const old = {
+      ...first.history[0]!,
+      theme: "宇宙",
+      format: "楽器",
+      rule: "役に立たない",
+      level: "chaos" as const,
+    };
+    const history = { ...empty, history: [old] };
     const redrawn = transition(
-      easyDraw,
-      { type: "draw", level: "chaos", previous: easyDraw.history[0]!.id, locked: ["rule"] },
+      history,
+      { type: "draw", level: "chaos", previous: old.id, locked: ["format", "rule"] },
       now,
     );
-    expect(redrawn.history[0]!.rule).toBe(easyDraw.history[0]!.rule);
-    expect(redrawn.history[0]!.level).toBe("easy");
+    const newest = redrawn.history[0]!;
+    expect(GACHA_CATALOG.theme).toContain(newest.theme);
+    expect(GACHA_CATALOG.format).toContain(newest.format);
+    expect(GACHA_CATALOG.rule).toContain(newest.rule);
+    expect(redrawn.history[1]).toEqual(old);
+    expect(
+      transition(history, { type: "start", id: old.id, minutes: null }, now).active,
+    ).toMatchObject({
+      theme: old.theme,
+      format: old.format,
+      rule: old.rule,
+      level: "chaos",
+    });
   });
   it("時間切れでも二重挑戦と抽選を拒否し、本人はリタイアできる", () => {
     const later = new Date("2026-12-02T00:00:00Z");
