@@ -132,14 +132,14 @@ describe("公開中の挑戦", () => {
 });
 
 // Exercise the real Drizzle statements, transaction boundary and public API with an in-memory pg stub.
-function fixture({ duplicateUrl = false } = {}) {
+function fixture({ sameUrlCount = 0 } = {}) {
   const queries: string[] = [];
   const rows: unknown[][][] = [];
   const query = vi.fn(async (config: { text: string }) => {
     queries.push(config.text);
     if (config.text.startsWith("select pg_advisory_xact_lock(")) return { rows: [] };
     if (config.text.startsWith('select "id" from "posts" where')) {
-      return { rows: duplicateUrl ? [[postId]] : [] };
+      return { rows: Array.from({ length: sameUrlCount }, () => [postId]) };
     }
     return { rows: /returning|^select/i.test(config.text) ? (rows.shift() ?? []) : [] };
   });
@@ -270,8 +270,8 @@ describe("Discord の挑戦の永続化", () => {
     expect(queries.some((q) => q.startsWith('insert into "posts"'))).toBe(false);
     expect(queries.some((q) => q.includes("gacha_players"))).toBe(false);
   });
-  it("同じURLを登録済みなら挑戦のロックや完了処理より先に拒否する", async () => {
-    const { db, queries } = fixture({ duplicateUrl: true });
+  it("同じURLの既存作品が複数あるときは挑戦に紐付けない", async () => {
+    const { db, queries } = fixture({ sameUrlCount: 2 });
     const input = createPostInputSchema.parse({
       authorDiscordId: person,
       challengeId: started.active!.id,

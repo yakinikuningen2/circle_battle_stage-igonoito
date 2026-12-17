@@ -104,18 +104,23 @@ export type DeletePostFn = (id: string, input: DeletePostInput) => Promise<void>
 
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
-const ensurePostUrlAvailable = async (
+const lockPostUrl = async (
+  tx: Transaction,
+  authorDiscordId: string,
+  url: string,
+): Promise<void> => {
+  const lockKey = JSON.stringify(["logeek:post-author-url", authorDiscordId, url]);
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}::text, 0))`);
+};
+
+const findPostsAtUrl = (
   tx: Transaction,
   authorDiscordId: string,
   url: string,
   exceptPostId?: string,
-): Promise<void> => {
-  // Both create and URL-changing updates take this lock. Use a separate SELECT under READ
-  // COMMITTED so a writer that waited for the lock sees the preceding commit.
-  const lockKey = JSON.stringify(["logeek:post-author-url", authorDiscordId, url]);
-  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}::text, 0))`);
-
-  const [existing] = await tx
+) =>
+  // Keep this SELECT separate from acquisition: after waiting, READ COMMITTED sees the winner.
+  tx
     .select({ id: posts.id })
     .from(posts)
     .where(
@@ -125,15 +130,21 @@ const ensurePostUrlAvailable = async (
         exceptPostId === undefined ? undefined : ne(posts.id, exceptPostId),
       ),
     )
-    .limit(1);
-  if (existing) {
-    throw new AppError({
-      statusCode: 409,
-      code: "DUPLICATE_POST_URL",
-      message: "同じURLの作品をすでに登録しています。既存の作品を編集してください。",
-    });
-  }
-};
+    .limit(2);
+
+const deletedIdempotentPost = (): AppError =>
+  new AppError({
+    statusCode: 409,
+    code: "CONFLICT",
+    message: "この冪等性キーに対応する作品はすでに削除されています",
+  });
+
+const duplicatePostUrl = (): AppError =>
+  new AppError({
+    statusCode: 409,
+    code: "DUPLICATE_POST_URL",
+    message: "同じURLの作品をすでに登録しています。既存の作品を編集してください。",
+  });
 
 const attachTagsToPost = async (
   tx: Transaction,
@@ -293,7 +304,7 @@ const findAuthorMetadata = async (
 const hasDirectDbSelect = (db: Database): boolean =>
   typeof (db as Partial<Database>).select === "function";
 
-const insertPostAndManualTagsInTx = async (
+const registerPostInTx = async (
   tx: Transaction,
   input: CreatePostInput,
   options: { lookupAuthorInTx?: boolean } = {},
@@ -313,42 +324,91 @@ const insertPostAndManualTagsInTx = async (
     });
   }
 
-  // 手動タグの重複判定（大文字小文字非区別）と上限件数を自動タグ統合時と統一する
-  const uniqueManualTags = mergePostTags(input.tags, [], MAX_POST_TAGS);
-
-  await ensurePostUrlAvailable(tx, input.authorDiscordId, input.url);
-
-  const prompt = input.challengeId
-    ? await lockChallenge(tx, input.authorDiscordId, input.challengeId)
-    : undefined;
-  const [createdPost] = await tx
-    .insert(posts)
-    .values({
-      title: input.title,
-      prompt,
-      url: input.url,
-      comment: input.comment,
-      status: input.status,
-      ogpImageUrl: null,
-      authorDiscordId: input.authorDiscordId,
-    })
-    .returning();
-
-  if (!createdPost) {
-    throw new Error("Failed to insert post");
+  // Always acquire an author+destination URL lock before waiting on an existing post row.
+  await lockPostUrl(tx, input.authorDiscordId, input.url);
+  const matching = await findPostsAtUrl(tx, input.authorDiscordId, input.url);
+  if (matching.length > 1 || (matching.length === 1 && !input.challengeId)) {
+    throw duplicatePostUrl();
   }
 
-  await attachTagsToPost(tx, createdPost.id, uniqueManualTags, "manual");
-  if (prompt) await completeChallenge(tx, input.authorDiscordId, createdPost.id);
+  let registeredPost: typeof posts.$inferSelect;
+  let responseTags: string[];
+  let completedExistingPost = false;
+  // A concurrent move/delete can make the original match disappear while we wait for the row.
+  // Recheck all match fields under the row lock; concurrent inserts/edits TO this URL are blocked.
+  const [existing] = matching[0]
+    ? await tx
+        .select()
+        .from(posts)
+        .where(
+          and(
+            eq(posts.id, matching[0].id),
+            eq(posts.authorDiscordId, input.authorDiscordId),
+            eq(posts.url, input.url),
+          ),
+        )
+        .for("update")
+    : [];
+  if (existing && input.challengeId) {
+    if (existing.prompt) throw duplicatePostUrl();
+    if (existing.status !== "published") {
+      throw new AppError({
+        statusCode: 409,
+        code: "CHALLENGE_POST_NOT_PUBLISHED",
+        message:
+          "この作品は開発中です。/edit で公開してから、/register の challenge を True にしてもう一度実行してください。",
+      });
+    }
+    const prompt = await lockChallenge(tx, input.authorDiscordId, input.challengeId);
+    const [attached] = await tx
+      .update(posts)
+      .set({ prompt, updatedAt: resolveMonotonicUpdatedAt(existing.updatedAt) })
+      .where(eq(posts.id, existing.id))
+      .returning();
+    if (!attached) throw new Error("Failed to attach challenge to existing post");
+    await completeChallenge(tx, input.authorDiscordId, attached.id);
+    const existingTags = await tx
+      .select({ name: tags.name })
+      .from(postTags)
+      .innerJoin(tags, eq(postTags.tagId, tags.id))
+      .where(eq(postTags.postId, attached.id))
+      .orderBy(asc(tags.name));
+    registeredPost = attached;
+    responseTags = existingTags.map(({ name }) => name);
+    completedExistingPost = true;
+  } else {
+    // Match manual-tag limits and case-insensitive deduplication with automatic tag merging.
+    responseTags = mergePostTags(input.tags, [], MAX_POST_TAGS);
+    const prompt = input.challengeId
+      ? await lockChallenge(tx, input.authorDiscordId, input.challengeId)
+      : undefined;
+    const [created] = await tx
+      .insert(posts)
+      .values({
+        title: input.title,
+        prompt,
+        url: input.url,
+        comment: input.comment,
+        status: input.status,
+        ogpImageUrl: null,
+        authorDiscordId: input.authorDiscordId,
+      })
+      .returning();
+    if (!created) throw new Error("Failed to insert post");
+    await attachTagsToPost(tx, created.id, responseTags, "manual");
+    if (prompt) await completeChallenge(tx, input.authorDiscordId, created.id);
+    registeredPost = created;
+  }
   const authorMeta: ResolvedAuthorMetadata = options.lookupAuthorInTx
     ? await findAuthorMetadata(tx, input.authorDiscordId)
     : { githubUsername: null };
 
   return {
-    post: postResponseSchema.parse(
-      toPostResponse(createdPost, uniqueManualTags, authorMeta.publicAuthor),
-    ),
-    tagVersion: createdPost.tagVersion ?? 1,
+    post: postResponseSchema.parse({
+      ...toPostResponse(registeredPost, responseTags, authorMeta.publicAuthor),
+      ...(completedExistingPost ? { completedExistingPost: true } : {}),
+    }),
+    tagVersion: registeredPost.tagVersion ?? 1,
     authorGithubUsername: shouldLookupAuthorGithubUsername(input.url)
       ? authorMeta.githubUsername
       : null,
@@ -369,7 +429,7 @@ export const commitPostCreationPhase1 = async (
   const canQueryOutsideTx = hasDirectDbSelect(db);
   if (options.idempotencyKey === undefined) {
     const committed = await db.transaction(
-      (tx) => insertPostAndManualTagsInTx(tx, input, { lookupAuthorInTx: !canQueryOutsideTx }),
+      (tx) => registerPostInTx(tx, input, { lookupAuthorInTx: !canQueryOutsideTx }),
       { isolationLevel: "read committed" },
     );
     const authorMeta: ResolvedAuthorMetadata = canQueryOutsideTx
@@ -447,15 +507,18 @@ export const commitPostCreationPhase1 = async (
           throw new Error("Stored idempotency response payload is invalid");
         }
 
-        if (existing.postId === null) {
-          throw new AppError({
-            statusCode: 409,
-            code: "CONFLICT",
-            message: "この冪等性キーに対応する作品はすでに削除されています",
-          });
-        }
-
-        if (parsedResponse.data.id !== existing.postId) {
+        const payload = parsedResponse.data;
+        if (payload.completedExistingPost && existing.postId === null) {
+          // The initial registration may already own the unique postId FK. A completion-only
+          // key keeps its typed snapshot instead; retain the deleted-post check on replay.
+          const [present] = await tx
+            .select({ id: posts.id })
+            .from(posts)
+            .where(and(eq(posts.id, payload.id), eq(posts.authorDiscordId, input.authorDiscordId)));
+          if (!present) throw deletedIdempotentPost();
+        } else if (existing.postId === null) {
+          throw deletedIdempotentPost();
+        } else if (payload.id !== existing.postId) {
           throw new Error("Stored idempotency response payload does not match post_id");
         }
 
@@ -471,14 +534,14 @@ export const commitPostCreationPhase1 = async (
       }
 
       const { post, tagVersion, authorGithubUsername, publicAuthor, authorLookupFailed } =
-        await insertPostAndManualTagsInTx(tx, input, { lookupAuthorInTx: !canQueryOutsideTx });
+        await registerPostInTx(tx, input, { lookupAuthorInTx: !canQueryOutsideTx });
 
       // CHECK 制約（post_idempotency_keys_post_id_payload_check）と整合させるため、
       // post_id と Zod 検証済み response_payload を同一 UPDATE で設定する
       const finalized = await tx
         .update(postIdempotencyKeys)
         .set({
-          postId: post.id,
+          postId: post.completedExistingPost ? null : post.id,
           responsePayload: post,
         })
         .where(eq(postIdempotencyKeys.key, key))
@@ -535,6 +598,10 @@ export const commitPostUpdatePhase1 = async (
   const id = rawId.toLowerCase();
   const canQueryOutsideTx = hasDirectDbSelect(db);
   const updateInTransaction = async (tx: Transaction) => {
+    // Keep acquisition order consistent with same-URL challenge completion, including edits
+    // that submit the current URL. Ownership is checked against the locked row below.
+    const targetUrl = input.url;
+    if (targetUrl !== undefined) await lockPostUrl(tx, input.authorDiscordId, targetUrl);
     // 同一作品への同時 PATCH / DELETE を直列化し、所有者確認後の競合を防ぐ
     // ロック取得時は所有者確認・URL 変更判定・tagVersion・単調増加 updatedAt に必要な 4 列のみ取得する
     const [existingPost] = await tx
@@ -564,10 +631,9 @@ export const commitPostUpdatePhase1 = async (
       });
     }
 
-    const targetUrl = input.url;
     const urlChanged = targetUrl !== undefined && targetUrl !== existingPost.url;
-    if (urlChanged) {
-      await ensurePostUrlAvailable(tx, input.authorDiscordId, targetUrl, id);
+    if (urlChanged && (await findPostsAtUrl(tx, input.authorDiscordId, targetUrl, id)).length) {
+      throw duplicatePostUrl();
     }
     const tagsEdited = input.tags !== undefined;
     const currentTagVersion = existingPost.tagVersion ?? 1;
@@ -938,6 +1004,7 @@ export const createPost = async (
     authorLookupFailed,
     canRefreshAuthor,
   } = await commitPostCreationPhase1(input, db);
+  if (result.post.completedExistingPost) return result.post;
   return enrichPostMetadataBestEffort(result.post, (fn) => fn(db), {
     extractMetadata: options.extractMetadata,
     expectedTagVersion: tagVersion,
@@ -975,7 +1042,7 @@ export const createPostWithIdempotency = async (
     authorLookupFailed,
     canRefreshAuthor,
   } = await commitPostCreationPhase1(input, db, options);
-  if (committed.replayed) {
+  if (committed.replayed || committed.post.completedExistingPost) {
     return committed;
   }
 

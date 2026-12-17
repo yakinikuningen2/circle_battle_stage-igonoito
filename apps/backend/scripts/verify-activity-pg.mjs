@@ -20,7 +20,7 @@ const { commitPostCreationPhase1, commitPostUpdatePhase1, deletePost } = await i
 );
 
 const withDb = async (fn) => {
-  const client = new Client({ connectionString: connStr });
+  const client = new Client({ connectionString: connStr, statement_timeout: 10_000 });
   await client.connect();
   const db = drizzle(client);
   try {
@@ -258,5 +258,169 @@ await withDb((db) => deletePost(created.result.post.id, { authorDiscordId: DISCO
 const stateAfterDelete = await withDb((db) => readGacha(db, DISCORD_ID));
 assert.equal(stateAfterDelete.completedPostId, null);
 assert.equal(stateAfterDelete.history[0].consumed, true);
+
+const { Hono } = await import("hono");
+const { createPostsWriteRoutes } = await import(
+  pathToFileURL(path.join(BACKEND_ROOT, "src/routes/posts-write.ts")).href
+);
+const { handleError } = await import(
+  pathToFileURL(path.join(BACKEND_ROOT, "src/middleware/error-handler.ts")).href
+);
+const emittedEvents = [];
+let metadataCalls = 0;
+const internalApiSecret = "local-test-secret-for-post-verification";
+const app = new Hono();
+app.onError(handleError);
+app.route(
+  "/api/posts",
+  createPostsWriteRoutes({
+    internalApiSecret,
+    resolveDbRunner: () => withDb,
+    notifyPostEvent: (event) => emittedEvents.push(event),
+    extractMetadata: async () => {
+      metadataCalls += 1;
+      return { tags: [], ogpImageUrl: null };
+    },
+  }),
+);
+const newChallenge = async (counter) => {
+  const previous = await withDb((db) => readGacha(db, DISCORD_ID));
+  const fresh = await withDb((db) =>
+    readGacha(db, DISCORD_ID, {
+      action: {
+        type: "draw",
+        level: "easy",
+        previous: previous.history[0]?.id ?? null,
+        locked: [],
+      },
+      interactionId: String(counter),
+    }),
+  );
+  const active = await withDb((db) =>
+    readGacha(db, DISCORD_ID, {
+      action: { type: "start", id: fresh.history[0].id, minutes: null },
+      interactionId: String(counter + 1),
+      challenger: { displayName: "Tester", avatar: null },
+    }),
+  );
+  assert.ok(active.active);
+  return active.active.id;
+};
+const register = (body, key) =>
+  app.request("/api/posts", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Internal-Secret": internalApiSecret,
+      "Idempotency-Key": key,
+    },
+    body: JSON.stringify(body),
+  });
+
+// An ordinary keyed registration owns the unique idempotency FK. The completion must coexist
+// with that original key, retain the old content/metadata, and keep both replays byte-stable.
+const existingUrl = "https://example.com/existing-challenge";
+const oldInput = {
+  ...raceInput("Original work", existingUrl),
+  comment: "Original comment",
+  tags: ["Original"],
+  status: "wip",
+};
+const oldKey = "pg-existing-work-original";
+const pending = await register(oldInput, oldKey);
+assert.equal(pending.status, 201);
+const originalPost = await pending.json();
+const previousMetadataCalls = metadataCalls;
+const existingChallengeId = await newChallenge(2000);
+const completionInput = {
+  ...raceInput("Do not overwrite", existingUrl),
+  comment: "Do not overwrite",
+  tags: ["Ignored"],
+  challengeId: existingChallengeId,
+};
+const completionKey = "pg-existing-work-complete";
+const blocked = await register(completionInput, completionKey);
+assert.equal(blocked.status, 409);
+assert.equal((await blocked.json()).error.code, "CHALLENGE_POST_NOT_PUBLISHED");
+assert.equal((await withDb((db) => readGacha(db, DISCORD_ID))).active.id, existingChallengeId);
+
+await withDb((db) =>
+  commitPostUpdatePhase1(originalPost.id, { status: "published", authorDiscordId: DISCORD_ID }, db),
+);
+emittedEvents.length = 0;
+// Same-URL edit obtains the same advisory-before-row sequence. Two completion attempts with the
+// same key must not deadlock and must return one initial response and one replay.
+const [finish, contender] = await Promise.all([
+  register(completionInput, completionKey),
+  register(completionInput, completionKey),
+  withDb((db) =>
+    commitPostUpdatePhase1(originalPost.id, { url: existingUrl, authorDiscordId: DISCORD_ID }, db),
+  ),
+]);
+assert.equal(finish.status, 201);
+assert.equal(contender.status, 201);
+assert.equal(
+  [finish, contender].filter((response) => response.headers.get("Idempotency-Replayed") === "true")
+    .length,
+  1,
+);
+const completed = await finish.json();
+assert.deepEqual(await contender.json(), completed);
+assert.equal(completed.id, originalPost.id);
+assert.equal(completed.title, originalPost.title);
+assert.equal(completed.url, originalPost.url);
+assert.equal(completed.comment, originalPost.comment);
+assert.deepEqual(completed.tags, originalPost.tags);
+assert.equal(completed.completedExistingPost, true);
+assert.ok(completed.prompt);
+assert.equal((await withDb((db) => readGacha(db, DISCORD_ID))).completedPostId, originalPost.id);
+assert.equal(metadataCalls, previousMetadataCalls);
+assert.equal(emittedEvents.filter((event) => event.type === "post.updated").length, 1);
+assert.equal(
+  emittedEvents.some((event) => event.type === "post.created"),
+  false,
+);
+assert.ok(emittedEvents.some((event) => event.type === "challenges.changed"));
+const updateEvent = emittedEvents.find((event) => event.type === "post.updated");
+assert.equal(updateEvent.post.completedExistingPost, undefined);
+assert.equal(updateEvent.post.id, originalPost.id);
+
+const replayOriginal = await register(oldInput, oldKey);
+assert.equal(replayOriginal.status, 201);
+assert.equal(replayOriginal.headers.get("Idempotency-Replayed"), "true");
+assert.deepEqual(await replayOriginal.json(), originalPost);
+const matchingPosts = await withDb((_db, client) =>
+  client.query("SELECT id FROM posts WHERE author_discord_id = $1 AND url = $2", [
+    DISCORD_ID,
+    existingUrl,
+  ]),
+);
+assert.equal(matchingPosts.rowCount, 1);
+
+const linkedChallengeId = await newChallenge(2002);
+const alreadyLinked = await register(
+  { ...completionInput, challengeId: linkedChallengeId },
+  "pg-existing-work-linked",
+);
+assert.equal(alreadyLinked.status, 409);
+assert.equal((await alreadyLinked.json()).error.code, "DUPLICATE_POST_URL");
+const ambiguousUrl = "https://example.com/historical-work";
+await withDb((_db, client) =>
+  client.query(
+    "INSERT INTO posts (title, url, status, author_discord_id) VALUES ('a', $1, 'published', $2), ('b', $1, 'published', $2)",
+    [ambiguousUrl, DISCORD_ID],
+  ),
+);
+const ambiguous = await register(
+  { ...completionInput, url: ambiguousUrl, challengeId: linkedChallengeId },
+  "pg-existing-work-ambiguous",
+);
+assert.equal(ambiguous.status, 409);
+assert.equal((await ambiguous.json()).error.code, "DUPLICATE_POST_URL");
+assert.equal((await withDb((db) => readGacha(db, DISCORD_ID))).active.id, linkedChallengeId);
+await withDb((db) => deletePost(originalPost.id, { authorDiscordId: DISCORD_ID }, db));
+const deletedReplay = await register(completionInput, completionKey);
+assert.equal(deletedReplay.status, 409);
+assert.equal((await deletedReplay.json()).error.code, "CONFLICT");
 
 console.log(JSON.stringify({ ok: true, migrations: files.length }));

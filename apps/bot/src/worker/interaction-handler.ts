@@ -121,7 +121,11 @@ const registrationStatusForError = (error: unknown): RegistrationStatus => {
   if (error.statusCode === 201) return "registered";
   if (error.statusCode === 400 || error.statusCode === 401 || error.statusCode === 403)
     return "not_registered";
-  if (error.statusCode === 409 && error.code === "DUPLICATE_POST_URL") return "not_registered";
+  if (
+    error.statusCode === 409 &&
+    (error.code === "DUPLICATE_POST_URL" || error.code === "CHALLENGE_POST_NOT_PUBLISHED")
+  )
+    return "not_registered";
   return "unknown";
 };
 
@@ -296,9 +300,13 @@ const processModalSubmissionAsync = async (params: {
     return;
   }
 
-  const successMessage = created.prompt
-    ? "🎉 作品を登録し、お題への挑戦を完了しました！ `/gacha` で次のお題を引けます。"
-    : REGISTERED_EDIT_SUCCESS_MESSAGE;
+  const completedExistingPost =
+    input.challengeId !== undefined && created.completedExistingPost === true;
+  const successMessage = completedExistingPost
+    ? "🎉 既存の作品でお題への挑戦を完了しました！ `/gacha` で次のお題を引けます。"
+    : created.prompt
+      ? "🎉 作品を登録し、お題への挑戦を完了しました！ `/gacha` で次のお題を引けます。"
+      : REGISTERED_EDIT_SUCCESS_MESSAGE;
   if (backendClient.wasReplayed?.()) {
     await updateUnresolvedReply("registered", successMessage);
     return;
@@ -309,6 +317,9 @@ const processModalSubmissionAsync = async (params: {
     safeLogDiscordRestError("edit_original_after_db_success", "registered", discordError);
     return;
   }
+
+  // A challenge completed with an existing work is not a new work announcement.
+  if (completedExistingPost) return;
 
   try {
     await discordRest.sendPublicFollowUp(
