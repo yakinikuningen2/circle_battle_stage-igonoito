@@ -11,6 +11,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { makeLogAuthClient, type LogAuthSession } from "@/lib/log-auth-client";
 import { cancelGachaResume, readGachaResume, requestGachaResume } from "@/lib/log-gacha-resume";
 import { Button } from "./ui/button";
+import { LogGachaCatalog } from "./log-gacha-catalog";
 import { LogGachaMachine } from "./log-gacha-machine";
 import styles from "./log-gacha.module.css";
 
@@ -270,6 +271,7 @@ export function LogGacha({
             </Button>
           </div>
         </header>
+        <LogGachaCatalog />
         {phase !== "revealed" && (
           <div className={styles.machineStage}>
             <div className={styles.apparatus}>

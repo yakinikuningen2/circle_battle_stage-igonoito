@@ -1,4 +1,6 @@
 import {
+  GACHA_CATALOG,
+  isCurrentGachaItem,
   type Challenger,
   publicChallengeSchema,
   type categoryKeys,
@@ -12,39 +14,6 @@ import { eq, sql, isNotNull, desc } from "drizzle-orm";
 import type { Database } from "../db/client";
 import { gachaPlayers } from "../db/schema";
 import { AppError } from "../errors/app-error";
-
-const pool = {
-  theme: [
-    "宇宙",
-    "大学生活",
-    "猫",
-    "睡眠",
-    "放課後",
-    "深海",
-    "駅のホーム",
-    "おやつ",
-    "雨の日",
-    "図書館",
-  ],
-  format: ["Webアプリ", "ゲーム", "Bot", "CLI", "時計", "おみくじ", "楽器", "日記"],
-  easy: [
-    "役に立たない",
-    "絵文字を使う",
-    "色は3色まで",
-    "音が鳴る",
-    "名前をつけられる",
-    "夜だけ変わる",
-  ],
-  chaos: [
-    "無駄に豪華",
-    "操作は1回だけ",
-    "使うたびに小さくなる",
-    "結果が翌日に届く",
-    "文字を使わない",
-    "必ず遠回りする",
-    "5秒で消える",
-  ],
-};
 
 const stale = () =>
   new AppError({
@@ -88,20 +57,21 @@ export function transition(state: GachaState, action: GachaAction, now: Date): G
     ((previous?.id ?? null) !== action.previous || (!previous && action.locked.length))
   )
     throw stale();
-  const effectiveLevel =
-    action.type === "draw" && previous && action.locked.includes("rule")
-      ? previous.level
-      : action.level;
   const pick = (key: (typeof categoryKeys)[number]) => {
-    if (action.type === "draw" && previous && action.locked.includes(key)) return previous[key];
-    const options = pool[key === "rule" ? effectiveLevel : key].filter(
-      (v) => v !== previous?.[key],
-    );
+    // Stored history remains intact. Only lock values that still belong to the current catalog.
+    if (
+      action.type === "draw" &&
+      previous &&
+      action.locked.includes(key) &&
+      isCurrentGachaItem(key, previous[key])
+    )
+      return previous[key];
+    const options = GACHA_CATALOG[key].filter((value) => value !== previous?.[key]);
     return options[Math.floor(Math.random() * options.length)]!;
   };
   const draw: Draw = {
     id: crypto.randomUUID(),
-    level: effectiveLevel,
+    level: "easy", // Retain the stored shape; legacy action levels use the same catalog.
     theme: pick("theme"),
     format: pick("format"),
     rule: pick("rule"),

@@ -428,7 +428,13 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
       panel.components.flatMap((row) => row.components).find((b) => b.label === label)!.custom_id;
     const first = await run("gacha");
     expect(first.embeds[0]!.fields).toHaveLength(3);
-    const next = await run(button(first, "カオスで引き直す"));
+    const list = await run(button(first, "お題一覧"));
+    expect(list.content).toContain("ギャンブル、なぞなぞ");
+    expect(list.content).toContain("使うほど変化する");
+    expect(state.history).toHaveLength(1);
+    const back = await run(button(list, "ガチャに戻る"));
+    expect(back.embeds).toEqual(first.embeds);
+    const next = await run(button(back, "引き直す"));
     expect(next.embeds).not.toEqual(first.embeds);
     const start = button(next, "挑戦する");
     const locked = await run(start);

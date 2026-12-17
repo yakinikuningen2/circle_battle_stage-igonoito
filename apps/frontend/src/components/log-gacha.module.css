@@ -405,3 +405,79 @@
     transform: none;
   }
 }
+
+.catalog {
+  margin: 0.55rem 0;
+  border: 1px solid #505a82;
+  border-radius: 0.55rem;
+  background: #262d46;
+  overflow-wrap: anywhere;
+}
+
+.catalog summary {
+  min-height: 44px;
+  cursor: pointer;
+  padding: 0.7rem 0.8rem;
+  font-size: 0.86rem;
+  font-weight: 750;
+  border-radius: 0.55rem;
+}
+
+.catalog summary::marker {
+  color: #bcc7ff;
+}
+
+.catalog summary:hover {
+  background: #353e61;
+}
+
+.catalog summary:focus-visible {
+  outline: 2px solid #c4caff;
+  outline-offset: -3px;
+}
+
+.catalogBody {
+  padding: 0.15rem 0.8rem 0.8rem;
+}
+
+.catalogBody p,
+.catalogBody h4,
+.catalogBody h3 span {
+  color: #c8cfe9;
+  font-size: 0.76rem;
+}
+
+.catalogBody section + section,
+.catalogSubgroup + .catalogSubgroup {
+  margin-top: 0.65rem;
+}
+
+.catalogBody h3 {
+  margin: 0.65rem 0 0.25rem;
+  font-size: 0.9rem;
+  font-weight: 800;
+}
+
+.catalogBody h4 {
+  margin: 0 0 0.2rem;
+  font-weight: 750;
+}
+
+.candidates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.28rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.candidates li {
+  max-width: 100%;
+  padding: 0.12rem 0.4rem;
+  border: 1px solid #495482;
+  border-radius: 0.35rem;
+  background: #303854;
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
