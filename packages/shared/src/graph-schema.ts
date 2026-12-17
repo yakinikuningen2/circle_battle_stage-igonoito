@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { httpUrlSchema, postStatusSchema, tagNameSchema } from "./post-schema";
+import { postUrlResponseSchema, postStatusSchema, tagNameSchema } from "./post-schema";
 
 export const GRAPH_LATEST_POST_LIMIT = 50;
 export const GRAPH_RANDOM_POST_LIMIT = 50;
@@ -8,7 +8,7 @@ export const GRAPH_TOTAL_POST_LIMIT = GRAPH_LATEST_POST_LIMIT + GRAPH_RANDOM_POS
 export const graphPostSchema = z.object({
   id: z.string().uuid(),
   title: z.string(),
-  url: httpUrlSchema,
+  url: postUrlResponseSchema,
   status: postStatusSchema,
   tags: z.array(tagNameSchema),
   createdAt: z.string().datetime(),

@@ -114,6 +114,22 @@ function fixture() {
 }
 
 describe("LOG owner-only editing with the shared Discord login", () => {
+  it("does not store or broadcast credentials submitted by the signed-in owner", async () => {
+    const f = fixture();
+    const url = new URL("https://example.test/work");
+    url.username = "fixture-user";
+    url.password = "fixture-password";
+    const res = await f.patch(await f.cookie(), { url: url.href });
+
+    expect(res.status).toBe(400);
+    const body = await res.text();
+    expect(body).toContain("認証情報を含まない公開用URL");
+    expect(body).not.toContain("fixture-user");
+    expect(body).not.toContain("fixture-password");
+    expect(f.update).not.toHaveBeenCalled();
+    expect(f.notifyPostEvent).not.toHaveBeenCalled();
+  });
+
   it("passes only server-derived owner and editable fields, returns public posts and emits the update event", async () => {
     const f = fixture();
     const session = await f.cookie();

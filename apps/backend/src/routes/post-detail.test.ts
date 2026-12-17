@@ -66,6 +66,25 @@ describe("GET /api/posts/:id", () => {
     expect(await list.json()).toEqual({ posts: [post] });
   });
 
+  it("既存データのURLの認証情報を公開詳細・一覧のどちらにも含めない", async () => {
+    const { query, app } = setup();
+    const url = new URL("https://example.test/legacy?q=keep#part");
+    url.username = "fixture-user";
+    url.password = "fixture-password";
+    const stored = row(null);
+    stored[3] = url.href;
+    query.mockResolvedValue({ rows: [stored] });
+
+    const res = await app.request("/api/posts/" + id);
+    expect(res.status).toBe(200);
+    const post = await res.json();
+    expect(post).toMatchObject({ id, url: "https://example.test/legacy?q=keep#part" });
+    const list = await app.request("/api/posts");
+    expect(list.status).toBe(200);
+    expect(await list.json()).toEqual({ posts: [post] });
+    expect(stored[3]).toBe(url.href);
+  });
+
   it("Workers の DbRunner でタグなし作品を取得し、削除後は 404 を返す", async () => {
     const { query, resolveDbRunner } = setup();
     const app = createWorkerApp({ deps: { resolveDbRunner } });

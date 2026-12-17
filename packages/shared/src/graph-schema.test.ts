@@ -40,6 +40,16 @@ describe("graphResponseSchema", () => {
     });
   });
 
+  it("グラフ用の既存作品 URL は認証情報を除いて返す", () => {
+    const post = createValidGraphPost(1);
+    const url = new URL(post.url);
+    url.username = "fixture-user";
+    url.password = "fixture-password";
+    expect(graphResponseSchema.parse({ posts: [{ ...post, url: url.href }] }).posts).toEqual([
+      post,
+    ]);
+  });
+
   it("最大100件（最新50件＋ランダム50件）までを受理し、超過を拒否する", () => {
     expect(GRAPH_TOTAL_POST_LIMIT).toBe(GRAPH_LATEST_POST_LIMIT + GRAPH_RANDOM_POST_LIMIT);
 

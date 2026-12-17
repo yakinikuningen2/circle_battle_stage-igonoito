@@ -7,29 +7,51 @@ export const postStatusSchema = z.enum(POST_STATUSES);
 
 export const AUTHOR_DISPLAY_NAME_MAX_LENGTH = 50;
 
-export const httpUrlSchema = z
-  .string()
-  .trim()
-  .superRefine((value, ctx) => {
-    let parsed: URL;
-    try {
-      parsed = new URL(value);
-    } catch {
-      ctx.addIssue({
-        code: z.ZodIssueCode.invalid_string,
-        validation: "url",
-        message: "有効なURLを入力してください",
-      });
-      return;
-    }
+const makeHttpUrlSchema = (credentials: "allow" | "reject" | "strip") =>
+  z
+    .string()
+    .trim()
+    .transform((value, ctx) => {
+      let parsed: URL;
+      try {
+        parsed = new URL(value);
+      } catch {
+        ctx.addIssue({
+          code: z.ZodIssueCode.invalid_string,
+          validation: "url",
+          message: "有効なURLを入力してください",
+        });
+        return z.NEVER;
+      }
 
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "URLはhttpまたはhttpsスキームのみ許可されています",
-      });
-    }
-  });
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "URLはhttpまたはhttpsスキームのみ許可されています",
+        });
+        return z.NEVER;
+      }
+
+      // Preserve ordinary URLs as written, including case, path, query and fragment.
+      if (credentials === "allow" || (!parsed.username && !parsed.password)) return value;
+
+      if (credentials === "reject") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "認証情報を含まない公開用URLを入力してください",
+        });
+        return z.NEVER;
+      }
+
+      // Persisted legacy URLs stay readable without disclosing their credentials.
+      parsed.username = "";
+      parsed.password = "";
+      return parsed.toString();
+    });
+
+export const httpUrlSchema = makeHttpUrlSchema("allow");
+export const postUrlInputSchema = makeHttpUrlSchema("reject");
+export const postUrlResponseSchema = makeHttpUrlSchema("strip");
 
 export const tagNameSchema = z
   .string()
@@ -62,7 +84,7 @@ export const createPostInputSchema = z
   .object({
     challengeId: z.string().uuid().optional(),
     title: postTitleSchema,
-    url: httpUrlSchema,
+    url: postUrlInputSchema,
     comment: postCommentSchema.default(""),
     status: postStatusSchema.default("wip"),
     tags: postTagsSchema.default([]),
@@ -76,7 +98,7 @@ export const createPostInputSchema = z
 export const updatePostInputSchema = z
   .object({
     title: postTitleSchema.optional(),
-    url: httpUrlSchema.optional(),
+    url: postUrlInputSchema.optional(),
     comment: postCommentSchema.optional(),
     status: postStatusSchema.optional(),
     tags: postTagsSchema.optional(),
@@ -114,11 +136,11 @@ export const postResponseSchema = z.object({
   prompt: promptSchema.optional(),
   id: z.string().uuid(),
   title: z.string(),
-  url: httpUrlSchema,
+  url: postUrlResponseSchema,
   comment: z.string(),
   status: postStatusSchema,
   tags: z.array(tagNameSchema),
-  ogpImageUrl: httpUrlSchema.nullable(),
+  ogpImageUrl: postUrlResponseSchema.nullable(),
   author: publicPostAuthorSchema.nullable().optional(),
   createdAt: isoUtcDatetimeSchema,
   updatedAt: isoUtcDatetimeSchema,
