@@ -8,14 +8,7 @@ export const GATEWAY_REGISTER_COMMAND = {
 
 export const REGISTER_COMMAND = {
   ...GATEWAY_REGISTER_COMMAND,
-  options: [
-    {
-      name: "challenge",
-      description: "挑戦中のお題に紐付け、作品登録と同時に挑戦を完了する",
-      type: 5,
-      required: false,
-    },
-  ],
+  options: [],
 };
 
 export const EDIT_COMMAND = {

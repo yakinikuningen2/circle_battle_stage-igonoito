@@ -1,4 +1,5 @@
 import { httpUrlSchema, type PostResponse } from "@logeek/shared";
+import { PostTeamCredit } from "@/components/post-team-credit";
 import { AuthorByline } from "@/components/author-byline";
 import { BackToGalleryLink } from "@/components/back-to-gallery-link";
 import { FallbackArtwork } from "@/components/fallback-art";
@@ -31,6 +32,7 @@ export function PostDetail({ post }: { post: PostResponse }) {
             }).format(new Date(post.createdAt))}
           </time>
         </p>
+        {post.team && <PostTeamCredit team={post.team} heading="h2" />}
         {post.author && (
           <div className="detail-byline-wrap">
             <AuthorByline author={post.author} accent="cyan" compact={false} />

@@ -22,6 +22,7 @@ export const MAX_AUTHOR_POSTS_LIMIT = 25;
 
 export interface JoinedPostTagRow {
   prompt?: PostResponse["prompt"] | null;
+  team?: PostResponse["team"] | null;
   id: string;
   title: string;
   url: string;
@@ -70,6 +71,7 @@ export const buildLatestPostsQuery = (db: Database) => {
     .select({
       id: posts.id,
       prompt: posts.prompt,
+      team: posts.team,
       title: posts.title,
       url: posts.url,
       comment: posts.comment,
@@ -90,6 +92,7 @@ export const buildLatestPostsWithAuthorsQuery = (db: Database) => {
     .select({
       id: posts.id,
       prompt: posts.prompt,
+      team: posts.team,
       title: posts.title,
       url: posts.url,
       comment: posts.comment,
@@ -123,6 +126,7 @@ export const buildAuthorPostsQuery = (
     .select({
       id: posts.id,
       prompt: posts.prompt,
+      team: posts.team,
       title: posts.title,
       url: posts.url,
       comment: posts.comment,
@@ -141,6 +145,7 @@ export const buildAuthorPostsQuery = (
     .select({
       id: limitedPosts.id,
       prompt: limitedPosts.prompt,
+      team: limitedPosts.team,
       title: limitedPosts.title,
       url: limitedPosts.url,
       comment: limitedPosts.comment,
@@ -161,6 +166,7 @@ export const buildPostByIdWithAuthorQuery = (db: Database, postId: string) => {
     .select({
       id: posts.id,
       prompt: posts.prompt,
+      team: posts.team,
       title: posts.title,
       url: posts.url,
       comment: posts.comment,
@@ -228,6 +234,7 @@ export const createDrizzlePostReadRepository = (
 
 interface GroupedPostAccumulator {
   prompt?: PostResponse["prompt"];
+  team?: PostResponse["team"];
   id: string;
   title: string;
   url: string;
@@ -262,6 +269,7 @@ const groupJoinedPostRows = (rows: JoinedPostTagRow[]): GroupedPostAccumulator[]
         id: row.id,
         title: row.title,
         ...(row.prompt ? { prompt: row.prompt } : {}),
+        ...(row.team ? { team: row.team } : {}),
         url: row.url,
         comment: row.comment,
         status: row.status,

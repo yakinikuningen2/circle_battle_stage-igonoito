@@ -5,6 +5,7 @@ import {
   DUPLICATE_POST_URL_MESSAGE,
   UNKNOWN_REGISTRATION_MESSAGE,
 } from "../services/backend-client";
+import { RegisterDraft } from "./register-draft";
 import { createDiscordInteractionRestClient } from "./discord-rest";
 import {
   DISCORD_COMPONENT_TYPE,
@@ -703,53 +704,588 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
   );
 
   describe("3. /register モーダル仕様と入力バリデーション", () => {
-    it("権限通過した /register に対し PR #42 準拠の Label(18) + StringSelect(3) モーダルを即時返却する", async () => {
-      const app = createBotApp({ nowMs: () => FIXED_NOW_MS });
-      const env = makeEnv(vi.fn());
-      const payload = {
-        id: "800000000000000002",
-        application_id: TEST_CLIENT_ID,
-        token: TEST_INTERACTION_TOKEN,
-        type: INTERACTION_TYPE.APPLICATION_COMMAND,
-        guild_id: TEST_GUILD_ID,
-        channel_id: TEST_CHANNEL_ID,
-        member: { user: { id: TEST_USER_ID }, roles: [TEST_ROLE_ID] },
-        data: { type: 1, name: REGISTER_COMMAND_NAME },
-      };
-
-      const { res } = await postSigned(app, JSON.stringify(payload), env);
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as {
-        type: number;
+    it("/register で公開状態を選び、コメント付きの個人・チーム作品をそれぞれ1回の送信で登録する", async () => {
+      const app = createBotApp({
+        nowMs: () => FIXED_NOW_MS,
+        discordRestClient: {
+          editOriginalResponse: vi.fn(),
+          sendPublicFollowUp: vi.fn(),
+          getOriginalContent: vi.fn().mockResolvedValue(""),
+        },
+      });
+      const submit = buildModalSubmitPayload();
+      const env = makeEnv(async () =>
+        Response.json({ active: null, history: [], completedPostId: null }),
+      );
+      const opened = await postSigned(
+        app,
+        JSON.stringify({
+          ...submit,
+          type: INTERACTION_TYPE.APPLICATION_COMMAND,
+          data: { type: 1, name: REGISTER_COMMAND_NAME },
+        }),
+        env,
+      );
+      const chooser = await opened.res.json();
+      expect(chooser).toMatchObject({ type: 4, data: { flags: EPHEMERAL_FLAG } });
+      const buttons = chooser.data.components[0].components as Array<{
+        label: string;
+        custom_id: string;
+      }>;
+      expect(buttons.map(({ label }) => label)).toEqual(["開発中", "公開済み"]);
+      const forms = await Promise.all(
+        buttons.map(async (button) => {
+          const openedModal = await postSigned(
+            app,
+            JSON.stringify({
+              ...submit,
+              type: INTERACTION_TYPE.MESSAGE_COMPONENT,
+              data: { custom_id: button.custom_id, component_type: DISCORD_COMPONENT_TYPE.BUTTON },
+            }),
+            env,
+          );
+          const modal = await openedModal.res.json();
+          expect(modal.type).toBe(INTERACTION_RESPONSE_TYPE.MODAL);
+          expect(
+            modal.data.components.map(
+              (row: { component: { custom_id: string } }) => row.component.custom_id,
+            ),
+          ).toEqual(["title", "url", "team", "members", "comment"]);
+          expect(modal.data.components[2].component).toMatchObject({ required: false, style: 1 });
+          expect(modal.data.components[3].component).toMatchObject({ required: false, style: 2 });
+          expect(modal.data.components[4].component).toMatchObject({ required: false, style: 2 });
+          return modal.data.custom_id as string;
+        }),
+      );
+      const textField = (custom_id: string, value: string) => ({
+        type: DISCORD_COMPONENT_TYPE.LABEL,
+        component: { type: DISCORD_COMPONENT_TYPE.TEXT_INPUT, custom_id, value },
+      });
+      const form = (
+        team: string,
+        members: string,
+        status = "",
+        comment = "チームで作りました",
+      ) => ({
+        ...submit,
         data: {
-          custom_id: string;
-          title: string;
-          components: Array<{
-            type: number;
-            label: string;
-            component: {
-              type: number;
-              custom_id: string;
-              required?: boolean;
-              options?: Array<{ label: string; value: string; default?: boolean }>;
-            };
-          }>;
-        };
+          ...submit.data,
+          custom_id: forms[status === "published" ? 1 : 0]!,
+          components: [
+            ...submit.data.components.filter((c) =>
+              ["title", "url"].includes(c.component.custom_id),
+            ),
+            textField("team", team),
+            textField("members", members),
+            textField("comment", comment),
+          ],
+        },
+      });
+      for (const [name, members, status] of [
+        ["", "", ""],
+        ["Loop", "", "published"],
+        ["Loop", " アオ \r\n\r\nミドリ", "published"],
+      ] as const) {
+        const backend = vi.fn(async (_: RequestInfo | URL, _init?: RequestInit) =>
+          Response.json({ error: { code: "CONFLICT", message: "duplicate" } }, { status: 409 }),
+        );
+        const env = makeEnv(backend);
+        env.REGISTER_DRAFTS = { idFromName: vi.fn(), get: vi.fn() };
+        const result = await postSigned(app, JSON.stringify(form(name, members, status)), env);
+        await result.flush();
+        expect(backend).toHaveBeenCalledOnce();
+        expect(env.REGISTER_DRAFTS.idFromName).not.toHaveBeenCalled();
+        const body = JSON.parse(String(backend.mock.calls[0]?.[1]?.body));
+        expect(body.status).toBe(status || "wip");
+        expect(body.comment).toBe("チームで作りました");
+        expect(body.tags).toEqual([]);
+        if (!name) expect(body).not.toHaveProperty("team");
+        else expect(body.team).toEqual({ name, members: members ? ["アオ", "ミドリ"] : [] });
+        expect(await result.res.json()).toMatchObject({ type: 5, data: { flags: EPHEMERAL_FLAG } });
+      }
+      const base = form("Loop", "アオ");
+      const backend = vi.fn();
+      for (const submission of [
+        form("", "アオ"),
+        form("Loop", "@everyone"),
+        form("Loop", "<@123456>"),
+        form("Loop", "x\n".repeat(11)),
+        form("Loop", "", "", "文".repeat(501)),
+        { ...base, member: { ...base.member, user: { id: "888888888888888888" } } },
+        {
+          ...base,
+          data: {
+            ...base.data,
+            custom_id: base.data.custom_id.replace(/:[^:]+$/, ":" + FIXED_NOW_MS.toString(36)),
+          },
+        },
+      ]) {
+        const bad = await postSigned(app, JSON.stringify(submission), makeEnv(backend));
+        expect(await bad.res.json()).toMatchObject({ type: 4, data: { flags: EPHEMERAL_FLAG } });
+      }
+      expect(backend).not.toHaveBeenCalled();
+    });
+
+    it("チーム名をURL直下に置き、＋でモーダルを開き、確定時だけ一度登録する", async () => {
+      const app = createBotApp({
+        nowMs: () => FIXED_NOW_MS,
+        discordRestClient: {
+          editOriginalResponse: vi.fn(),
+          sendPublicFollowUp: vi.fn(),
+          getOriginalContent: vi.fn().mockResolvedValue(""),
+        },
+      });
+      const objects = new Map<string, RegisterDraft>();
+      const writes: unknown[] = [];
+      const env = makeEnv(async (input, init) => {
+        if (new URL(String(input)).pathname === "/api/internal/activity/gacha")
+          return Response.json({ active: null, history: [], completedPostId: null });
+        writes.push(JSON.parse(String(init?.body)));
+        return Response.json(
+          { error: { code: "CONFLICT", message: "duplicate" } },
+          { status: 409 },
+        );
+      });
+      env.REGISTER_DRAFTS = {
+        idFromName: (name) => name,
+        get: (value) => {
+          const id = String(value);
+          if (!objects.has(id)) {
+            const storage = new Map<string, unknown>();
+            let prior: Promise<unknown> = Promise.resolve();
+            objects.set(
+              id,
+              new RegisterDraft({
+                storage: {
+                  get: async <T>(key: string) => storage.get(key) as T | undefined,
+                  put: async (key, data) => {
+                    storage.set(key, structuredClone(data));
+                  },
+                  setAlarm: async () => {},
+                  deleteAll: async () => storage.clear(),
+                },
+                blockConcurrencyWhile: (f) => {
+                  const next = prior.then(f);
+                  prior = next.catch(() => {});
+                  return next;
+                },
+              }),
+            );
+          }
+          return { fetch: (url, init) => objects.get(id)!.fetch(new Request(url, init)) };
+        },
       };
+      const submit = buildModalSubmitPayload();
+      const send = (obj: unknown) => postSigned(app, JSON.stringify(obj), env);
+      const click = (custom_id: string, actor = TEST_USER_ID) =>
+        send({
+          ...submit,
+          type: INTERACTION_TYPE.MESSAGE_COMPONENT,
+          member: { ...submit.member, user: { id: actor } },
+          data: { custom_id, component_type: DISCORD_COMPONENT_TYPE.BUTTON },
+        });
+      // Accept the previous modal already opened before the rollout.
+      const oldId = "reg-inline:p:" + TEST_USER_ID + ":-:" + (FIXED_NOW_MS + 2000).toString(36);
+      const field = (custom_id: string, value: string) => ({
+        type: DISCORD_COMPONENT_TYPE.LABEL,
+        component: { custom_id, value, type: DISCORD_COMPONENT_TYPE.TEXT_INPUT },
+      });
+      const initial = await send({
+        ...submit,
+        data: {
+          ...submit.data,
+          custom_id: oldId,
+          components: [...submit.data.components, field("team", "試験チーム")],
+        },
+      });
+      const panel = await initial.res.json();
+      expect(panel).toMatchObject({ type: 4, data: { flags: EPHEMERAL_FLAG } });
+      const row = (reply: typeof panel) => reply.data.components[0].components;
+      const addId = row(panel)[0].custom_id as string;
+      expect(row(panel)[0].label).toContain("＋");
+      expect((await (await click(addId, "888888888888888888")).res.json()).type).toBe(4);
+      const add = await (await click(addId)).res.json();
+      expect(add).toMatchObject({ type: 9, data: { title: "チームメンバーを追加" } });
+      const addedPayload = {
+        ...submit,
+        data: {
+          ...submit.data,
+          custom_id: add.data.custom_id,
+          components: [field("member-name", "アオ")],
+        },
+      };
+      const next = await (await send(addedPayload)).res.json();
+      expect(next.data.content).toContain("・アオ");
+      expect(writes).toHaveLength(0);
+      const stale = await (await send(addedPayload)).res.json();
+      expect(stale.data.content).toContain("更新済み");
+      const again = await (await click(row(next)[0].custom_id)).res.json();
+      const final = await (
+        await send({
+          ...addedPayload,
+          data: {
+            ...addedPayload.data,
+            custom_id: again.data.custom_id,
+            components: [field("member-name", "ミドリ")],
+          },
+        })
+      ).res.json();
+      expect(final.data.content).toContain("・ミドリ");
+      const finalButton = row(final)[2].custom_id as string;
+      const confirms = await Promise.all([click(finalButton), click(finalButton)]);
+      await Promise.all(confirms.map((r) => r.flush()));
+      expect(writes).toHaveLength(1);
+      expect(writes[0]).toMatchObject({
+        status: "published",
+        team: { name: "試験チーム", members: ["アオ", "ミドリ"] },
+      });
+      expect(
+        (await Promise.all(confirms.map((r) => r.res.json()))).map((r) => r.type).sort(),
+      ).toEqual([4, 5]);
+    });
 
-      expect(body.type).toBe(INTERACTION_RESPONSE_TYPE.MODAL);
-      expect(body.data.custom_id).toBe(REGISTER_MODAL_CUSTOM_ID);
-      expect(body.data.components).toHaveLength(5);
-      expect(body.data.components.every((c) => c.type === DISCORD_COMPONENT_TYPE.LABEL)).toBe(true);
-
-      const statusComp = body.data.components[3]?.component;
-      expect(statusComp?.type).toBe(DISCORD_COMPONENT_TYPE.STRING_SELECT);
-      expect(statusComp?.custom_id).toBe(REGISTER_FIELD_IDS.status);
-      expect(statusComp?.required).toBe(false);
-      expect(statusComp?.options).toEqual([
-        { label: "開発中", value: "wip", default: true },
-        { label: "公開済み", value: "published" },
+    it("挑戦中に公開・完了を選んだ場合だけ POST に挑戦 ID を渡す", async () => {
+      const submit = buildModalSubmitPayload();
+      const app = createBotApp({
+        nowMs: () => FIXED_NOW_MS,
+        discordRestClient: {
+          editOriginalResponse: vi.fn(),
+          sendPublicFollowUp: vi.fn(),
+          getOriginalContent: vi.fn().mockResolvedValue(""),
+        },
+      });
+      const active = {
+        id: crypto.randomUUID(),
+        theme: "天気",
+        format: "ゲーム",
+        rule: "音が鳴る",
+        level: "easy",
+        startedAt: new Date(FIXED_NOW_MS).toISOString(),
+        endsAt: null,
+      };
+      const backend = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        expect(new URL(String(input)).pathname).toBe("/api/internal/activity/gacha");
+        expect(new Headers(init?.headers).get("X-Internal-Secret")).toBe(TEST_INTERNAL_SECRET);
+        expect(JSON.parse(String(init?.body))).toEqual({ discordId: TEST_USER_ID });
+        return Response.json({ active, history: [], completedPostId: null });
+      });
+      const slash = {
+        ...submit,
+        type: INTERACTION_TYPE.APPLICATION_COMMAND,
+        data: { name: "register", type: 1 },
+      };
+      const opened = await postSigned(app, JSON.stringify(slash), makeEnv(backend));
+      const chooser = await opened.res.json();
+      expect(chooser.type).toBe(4);
+      expect(chooser.data.content).toContain("天気 × ゲーム × 音が鳴る");
+      const buttons = chooser.data.components[0].components as Array<{
+        label: string;
+        custom_id: string;
+      }>;
+      expect(buttons.map((button) => button.label)).toEqual([
+        "お題の作品として公開・挑戦完了",
+        "お題なし・開発中",
+        "お題なし・公開済み",
       ]);
+      for (const [idx, mode] of ["challenge", "wip", "published"].entries()) {
+        const click = await postSigned(
+          app,
+          JSON.stringify({
+            ...submit,
+            type: INTERACTION_TYPE.MESSAGE_COMPONENT,
+            data: {
+              custom_id: buttons[idx]!.custom_id,
+              component_type: DISCORD_COMPONENT_TYPE.BUTTON,
+            },
+          }),
+          makeEnv(backend),
+        );
+        const modal = await click.res.json();
+        expect(modal.type).toBe(9);
+        expect(modal.data.custom_id.length).toBeLessThanOrEqual(100);
+        const write = vi.fn(async (_: RequestInfo | URL, _init?: RequestInit) =>
+          Response.json({ error: { code: "CONFLICT", message: "duplicate" } }, { status: 409 }),
+        );
+        const result = await postSigned(
+          app,
+          JSON.stringify({
+            ...submit,
+            data: {
+              ...submit.data,
+              custom_id: modal.data.custom_id,
+              components: submit.data.components.map((comp) =>
+                comp.component.custom_id === "status"
+                  ? { ...comp, component: { ...comp.component, values: [mode] } }
+                  : comp,
+              ),
+            },
+          }),
+          makeEnv(write),
+        );
+        await result.flush();
+        expect(write).toHaveBeenCalledOnce();
+        const body = JSON.parse(String(write.mock.calls[0]?.[1]?.body));
+        expect(body.status).toBe(mode === "challenge" ? "published" : mode);
+        if (mode === "challenge") expect(body.challengeId).toBe(active.id);
+        else expect(body).not.toHaveProperty("challengeId");
+        expect(await result.res.json()).toMatchObject({ type: 5, data: { flags: EPHEMERAL_FLAG } });
+      }
+      expect(backend).toHaveBeenCalledTimes(4);
+    });
+
+    it("他人・別アプリ・別チャンネル・期限切れを拒否し、途中で変わったお題を開かない", async () => {
+      const app = createBotApp({ nowMs: () => FIXED_NOW_MS });
+      const submit = buildModalSubmitPayload();
+      const challengeId = crypto.randomUUID();
+      const component = {
+        ...submit,
+        type: INTERACTION_TYPE.MESSAGE_COMPONENT,
+        data: {
+          custom_id:
+            "register-choice:complete:" +
+            TEST_USER_ID +
+            ":" +
+            challengeId +
+            ":" +
+            (FIXED_NOW_MS + 2000).toString(36),
+          component_type: DISCORD_COMPONENT_TYPE.BUTTON,
+        },
+      };
+      const untouched = vi.fn();
+      const expired = {
+        ...component.data,
+        custom_id: component.data.custom_id.replace(/:[^:]+$/, ":" + FIXED_NOW_MS.toString(36)),
+      };
+      for (const payload of [
+        { ...component, member: { roles: [TEST_ROLE_ID], user: { id: "888888888888888888" } } },
+        { ...component, application_id: "888888888888888888" },
+        { ...component, channel_id: "888888888888888888" },
+        { ...component, data: expired },
+      ]) {
+        const response = await postSigned(app, JSON.stringify(payload), makeEnv(untouched));
+        expect(await response.res.json()).toMatchObject({
+          type: 4,
+          data: { flags: EPHEMERAL_FLAG },
+        });
+      }
+      expect(untouched).not.toHaveBeenCalled();
+      const newest = {
+        id: crypto.randomUUID(),
+        theme: "猫",
+        format: "ゲーム",
+        rule: "音が鳴る",
+        level: "easy",
+        startedAt: new Date(FIXED_NOW_MS).toISOString(),
+        endsAt: null,
+      };
+      for (const active of [null, newest]) {
+        const response = await postSigned(
+          app,
+          JSON.stringify(component),
+          makeEnv(async () => Response.json({ active, history: [], completedPostId: null })),
+        );
+        expect(await response.res.json()).toMatchObject({
+          type: 4,
+          data: { content: expect.stringContaining("/register"), flags: EPHEMERAL_FLAG },
+        });
+      }
+      const response = await postSigned(
+        app,
+        JSON.stringify(component),
+        makeEnv(async () => new Response(null, { status: 503 })),
+      );
+      expect(await response.res.json()).toMatchObject({
+        type: 4,
+        data: { flags: EPHEMERAL_FLAG, content: expect.stringContaining("確認できませんでした") },
+      });
+    });
+
+    it.each([null, "y", "n"] as const)(
+      "チーム登録で確認メッセージの署名と表示名を保持 (%s)",
+      async (mode) => {
+        const submit = buildModalSubmitPayload();
+        const app = createBotApp({
+          nowMs: () => FIXED_NOW_MS,
+          discordRestClient: {
+            editOriginalResponse: vi.fn(),
+            sendPublicFollowUp: vi.fn(),
+            getOriginalContent: vi.fn().mockResolvedValue(""),
+          },
+        });
+        const challenge = mode
+          ? {
+              id: crypto.randomUUID(),
+              theme: "猫",
+              format: "ゲーム",
+              rule: "音が鳴る",
+              level: "easy",
+              startedAt: new Date(FIXED_NOW_MS).toISOString(),
+              endsAt: null,
+            }
+          : null;
+        const read = vi.fn(async () =>
+          Response.json({ active: challenge, history: [], completedPostId: null }),
+        );
+        const slash = {
+          ...submit,
+          type: INTERACTION_TYPE.APPLICATION_COMMAND,
+          data: {
+            name: "register",
+            type: 1,
+            options: [
+              { name: "team", value: "  Loop *Lab*  ", type: 3 },
+              { name: "members", value: "  星 、 A_B, 星  ", type: 3 },
+            ],
+          },
+        };
+        const panel = await postSigned(app, JSON.stringify(slash), makeEnv(read));
+        const { type, data } = (await panel.res.json()) as {
+          type: number;
+          data: {
+            content: string;
+            flags: number;
+            allowed_mentions: object;
+            components: Array<{ components: Array<{ label: string; custom_id: string }> }>;
+            embeds: Array<{ fields: Array<{ name: string; value: string }> }>;
+          };
+        };
+        expect(type).toBe(4);
+        expect(data.flags).toBe(EPHEMERAL_FLAG);
+        expect(data.allowed_mentions).toEqual({ parse: [] });
+        expect(data.content).toContain("掲載許可");
+        if (mode) expect(data.content).toContain("猫 × ゲーム × 音が鳴る");
+        const buttons = data.components[0]!.components;
+        expect(buttons).toHaveLength(mode ? 2 : 1);
+        const button = buttons[mode === "n" ? 1 : 0]!;
+        expect(button.custom_id).not.toContain("Loop");
+        const message = {
+          id: "911111111111111111",
+          channel_id: TEST_CHANNEL_ID,
+          flags: data.flags,
+          author: { id: TEST_CLIENT_ID, bot: true },
+          embeds: data.embeds,
+          components: data.components,
+          interaction_metadata: { type: 2, user: { id: TEST_USER_ID } },
+        };
+        const component = {
+          ...submit,
+          message,
+          type: INTERACTION_TYPE.MESSAGE_COMPONENT,
+          data: { custom_id: button.custom_id, component_type: DISCORD_COMPONENT_TYPE.BUTTON },
+        };
+        const noWrite = vi.fn();
+        const altered = structuredClone(message);
+        altered.embeds[0]!.fields[0]!.value = "Different name";
+        const otherUser = {
+          ...component,
+          member: { roles: [TEST_ROLE_ID], user: { id: "899999999999999999" } },
+        };
+        for (const invalid of [
+          { ...component, message: undefined },
+          { ...component, message: { ...message, flags: 0 } },
+          { ...component, message: { ...message, author: { id: TEST_USER_ID, bot: true } } },
+          { ...component, message: altered },
+          { ...otherUser, message: { ...message, interaction_metadata: undefined } }, // HMAC also binds actor
+        ]) {
+          const bad = await postSigned(app, JSON.stringify(invalid), makeEnv(noWrite));
+          expect(await bad.res.json()).toMatchObject({ type: 4, data: { flags: 64 } });
+        }
+        expect(noWrite).not.toHaveBeenCalled();
+        const wrongChallenge = await postSigned(
+          app,
+          JSON.stringify(component),
+          makeEnv(async () =>
+            Response.json({
+              active: {
+                id: crypto.randomUUID(),
+                theme: "猫",
+                format: "ゲーム",
+                rule: "音が鳴る",
+                level: "easy",
+                startedAt: new Date(FIXED_NOW_MS).toISOString(),
+                endsAt: null,
+              },
+              history: [],
+              completedPostId: null,
+            }),
+          ),
+        );
+        expect(await wrongChallenge.res.json()).toMatchObject({
+          type: 4,
+          data: { content: expect.stringContaining("/register") },
+        });
+        const clicked = await postSigned(app, JSON.stringify(component), makeEnv(read));
+        const clickedBody = (await clicked.res.json()) as {
+          type: number;
+          data: { custom_id: string; components: unknown[] };
+        };
+        expect(clickedBody.type).toBe(9);
+        expect(clickedBody.data.components).toHaveLength(5);
+        expect(clickedBody.data.custom_id).not.toContain("Loop");
+        expect(clickedBody.data.custom_id.length).toBeLessThanOrEqual(100);
+        const modal = {
+          ...submit,
+          message,
+          data: { ...submit.data, custom_id: clickedBody.data.custom_id },
+        };
+        for (const invalid of [
+          { ...modal, message: undefined },
+          { ...modal, message: { ...message, id: "922222222222222222" } },
+          { ...modal, message: altered },
+        ]) {
+          const bad = await postSigned(app, JSON.stringify(invalid), makeEnv(noWrite));
+          expect(await bad.res.json()).toMatchObject({ type: 4 });
+        }
+        expect(noWrite).not.toHaveBeenCalled();
+        const write = vi.fn(async (_: RequestInfo | URL, init?: RequestInit) => {
+          const body = JSON.parse(String(init?.body));
+          expect(body.team).toEqual({ name: "Loop *Lab*", members: ["星", "A_B"] });
+          expect(body.authorDiscordId).toBe(TEST_USER_ID);
+          expect(body.challengeId).toBe(mode === "y" ? challenge?.id : undefined);
+          return Response.json(
+            { error: { code: "DUPLICATE_POST_URL", message: "duplicate" } },
+            { status: 409 },
+          );
+        });
+        const submitted = await postSigned(app, JSON.stringify(modal), makeEnv(write));
+        await submitted.flush();
+        expect(await submitted.res.json()).toMatchObject({ type: 5, data: { flags: 64 } });
+        expect(write).toHaveBeenCalledOnce();
+      },
+    );
+
+    it("チーム名無しのメンバー・メンション・上限超過を状態確認前に拒否し、名前無しチームは許可する", async () => {
+      const submit = buildModalSubmitPayload();
+      const app = createBotApp({ nowMs: () => FIXED_NOW_MS });
+      const backend = vi.fn(async () =>
+        Response.json({ active: null, history: [], completedPostId: null }),
+      );
+      const team = { name: "team", value: "チーム", type: 3 };
+      for (const options of [
+        [{ name: "members", value: "A", type: 3 }],
+        [team, { name: "members", value: "<@555555555555555555>", type: 3 }],
+        [team, { name: "members", value: "@everyone", type: 3 }],
+        [{ ...team, value: "a".repeat(51) }],
+        [
+          team,
+          { name: "members", value: Array.from({ length: 11 }, (_, i) => i).join(","), type: 3 },
+        ],
+      ]) {
+        const slash = { ...submit, type: 2, data: { name: "register", type: 1, options } };
+        const result = await postSigned(app, JSON.stringify(slash), makeEnv(backend));
+        expect(await result.res.json()).toMatchObject({
+          type: 4,
+          data: { content: expect.stringContaining("50文字") },
+        });
+      }
+      expect(backend).not.toHaveBeenCalled();
+      const slash = { ...submit, type: 2, data: { name: "register", type: 1, options: [team] } };
+      const result = await postSigned(app, JSON.stringify(slash), makeEnv(backend));
+      expect(await result.res.json()).toMatchObject({
+        type: 4,
+        data: { embeds: [{ fields: [{ name: "チーム名", value: "チーム" }] }] },
+      });
+      expect(backend).toHaveBeenCalledOnce();
     });
 
     it("入力不正時は Backend を呼ばず即時エフェメラルでバリデーションエラーを返す", async () => {

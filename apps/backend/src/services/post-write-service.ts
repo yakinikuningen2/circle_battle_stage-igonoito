@@ -194,6 +194,7 @@ const toPostResponse = (
 ): PostResponse => ({
   id: post.id,
   ...(post.prompt ? { prompt: post.prompt } : {}),
+  ...(post.team ? { team: post.team } : {}),
   title: post.title,
   url: post.url,
   comment: post.comment,
@@ -351,13 +352,21 @@ const registerPostInTx = async (
         .for("update")
     : [];
   if (existing && input.challengeId) {
+    if (input.team) {
+      throw new AppError({
+        statusCode: 409,
+        code: "DUPLICATE_POST_URL",
+        message:
+          "同じURLの作品があります。チーム名・メンバーは既存の作品詳細から編集し、お題への紐付けはチーム情報を入力せずに登録し直してください。",
+      });
+    }
     if (existing.prompt) throw duplicatePostUrl();
     if (existing.status !== "published") {
       throw new AppError({
         statusCode: 409,
         code: "CHALLENGE_POST_NOT_PUBLISHED",
         message:
-          "この作品は開発中です。/edit で公開してから、/register の challenge を True にしてもう一度実行してください。",
+          "この作品は開発中です。/edit で公開してから、/register から挑戦中のお題に紐付けて登録し直してください。",
       });
     }
     const prompt = await lockChallenge(tx, input.authorDiscordId, input.challengeId);
@@ -388,6 +397,7 @@ const registerPostInTx = async (
       .values({
         title: input.title,
         prompt,
+        ...(input.team ? { team: input.team } : {}),
         url: input.url,
         comment: input.comment,
         status: input.status,
@@ -494,7 +504,9 @@ export const commitPostCreationPhase1 = async (
         }
 
         const legacyRequestHash =
-          input.challengeId === undefined ? computeLegacyCreatePostRequestHash(input) : null;
+          input.challengeId === undefined && input.team === undefined
+            ? computeLegacyCreatePostRequestHash(input)
+            : null;
         if (existing.requestHash !== requestHash && existing.requestHash !== legacyRequestHash) {
           throw new AppError({
             statusCode: 409,
@@ -656,6 +668,9 @@ export const commitPostUpdatePhase1 = async (
       if (urlChanged) {
         updateValues.ogpImageUrl = null;
       }
+    }
+    if (input.team !== undefined) {
+      updateValues.team = input.team;
     }
     if (input.comment !== undefined) {
       updateValues.comment = input.comment;

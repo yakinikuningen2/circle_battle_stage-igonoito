@@ -59,6 +59,30 @@ it("only forwards the LOG session to the fixed owner endpoint and returns a publ
   expect(await response.json()).toEqual(post);
 });
 
+it("forwards bounded plain-text team credit and an explicit clear, without Discord IDs", async () => {
+  const team = { name: "チーム Log", members: ["春", "秋"] };
+  for (const choice of [team, null]) {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(Response.json(choice ? { ...post, team: choice } : post));
+    const response = await forwardOwnedPost(
+      patch({}, JSON.stringify({ team: choice })),
+      id,
+      api,
+      fetcher,
+    );
+    expect(response.status).toBe(200);
+    expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({ team: choice });
+    expect((await response.json()).team).toEqual(choice ?? undefined);
+  }
+  const fetcher = vi.fn<typeof fetch>();
+  const invalid = { ...team, memberDiscordIds: ["not allowed"] };
+  expect(
+    (await forwardOwnedPost(patch({}, JSON.stringify({ team: invalid })), id, api, fetcher)).status,
+  ).toBe(400);
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
 it("supports loopback GET without sending HTTPS cookies, query strings or OAuth state", async () => {
   const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json(post));
   const req = new Request("http://localhost:3100/api/me/posts/" + id + "?q=123", {

@@ -1,7 +1,9 @@
-import { postResponseSchema, type PostResponse } from "@logeek/shared";
+import { postResponseSchema, type PostResponse, type PostTeam } from "@logeek/shared";
 import { makeLogAuthClient, sessionChangeKey } from "./log-auth-client";
 
-export type EditablePost = Pick<PostResponse, "title" | "comment" | "url">;
+export type EditablePost = Pick<PostResponse, "title" | "comment" | "url"> & {
+  team?: PostTeam | null;
+};
 export type LoadResult = EditablePost | "unavailable" | null;
 export type SaveFailure =
   "relogin" | "denied" | "not-found" | "input" | "not-saved" | "unconfirmed";
@@ -14,8 +16,8 @@ function readPost(raw: unknown, id: string): PostResponse | null {
   return parsed.data;
 }
 
-export function editablePostFields({ title, comment, url }: PostResponse): EditablePost {
-  return { title, comment, url };
+export function editablePostFields({ title, comment, url, team }: PostResponse): EditablePost {
+  return { title, comment, url, ...(team ? { team } : {}) };
 }
 
 function notifyHeader() {

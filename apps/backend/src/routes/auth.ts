@@ -267,6 +267,7 @@ export function createDiscordAuthRoutes(envReader: RuntimeEnvReader, ownPosts: O
         ? (body as Record<string, unknown>)
         : {};
     const input = validateInput(updatePostInputSchema, {
+      team: edit.team,
       title: edit.title,
       comment: edit.comment,
       url: edit.url,

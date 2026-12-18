@@ -1,4 +1,4 @@
-import { POST_STATUSES, type GachaState, type Prompt } from "@logeek/shared";
+import { POST_STATUSES, type GachaState, type PostTeam, type Prompt } from "@logeek/shared";
 import { relations, sql } from "drizzle-orm";
 import {
   check,
@@ -21,6 +21,7 @@ export const posts = pgTable(
   {
     id: uuid("id").defaultRandom().primaryKey(),
     prompt: jsonb("prompt").$type<Prompt>(),
+    team: jsonb("team").$type<PostTeam>(),
     title: varchar("title", { length: 100 }).notNull(),
     url: text("url").notNull(),
     comment: text("comment").notNull().default(""),

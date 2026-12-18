@@ -257,6 +257,7 @@ describe("Discord の挑戦の永続化", () => {
       [
         postId,
         null,
+        null,
         input.title,
         input.url,
         "",
@@ -339,6 +340,7 @@ describe("Discord の挑戦の永続化", () => {
         [
           postId,
           first.history[0],
+          null,
           input.title,
           input.url,
           "",
