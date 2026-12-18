@@ -1,0 +1,77 @@
+name: LoG production release
+run-name: LoG production · ${{ inputs.service }}
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: "One production Worker"
+        required: true
+        type: choice
+        options: [bot, backend, frontend]
+      previous_version_id:
+        description: "Currently serving 100% (rollback reference)"
+        required: true
+        type: string
+      apply:
+        description: "Request production deployment after a second person approves (off = checks only)"
+        type: boolean
+        default: false
+permissions: {}
+concurrency:
+  group: logeek-production-release
+  cancel-in-progress: false
+jobs:
+  plan:
+    name: Validate main and CI without Cloudflare access
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      environment: ${{ steps.plan.outputs.environment }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Check production release request
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LOGEEK_RELEASE_SERVICE: ${{ inputs.service }}
+          LOGEEK_PREVIOUS_VERSION_ID: ${{ inputs.previous_version_id }}
+        run: node scripts/production-release.mjs plan
+  promote:
+    name: Build and promote approved main commit
+    needs: plan
+    if: inputs.apply && vars.LOGEEK_PRODUCTION_DEPLOY_ENABLED == 'true'
+    environment: ${{ needs.plan.outputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22"
+      - name: Install the locked build tools without Cloudflare credentials
+        run: pnpm install --frozen-lockfile
+      - name: Validate approval, upload candidate, promote and check health
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LOGEEK_RELEASE_SERVICE: ${{ inputs.service }}
+          LOGEEK_PREVIOUS_VERSION_ID: ${{ inputs.previous_version_id }}
+          LOGEEK_RELEASE_ENVIRONMENT: ${{ needs.plan.outputs.environment }}
+          LOGEEK_PRODUCTION_DEPLOY_ENABLED: ${{ vars.LOGEEK_PRODUCTION_DEPLOY_ENABLED }}
+          LOGEEK_WORKER_BUILD_CONFIG: ${{ vars.LOGEEK_WORKER_BUILD_CONFIG }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_WORKER_ID: ${{ vars.CLOUDFLARE_WORKER_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node scripts/production-release.mjs promote

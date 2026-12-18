@@ -45,6 +45,9 @@ jobs:
       - name: Test
         run: pnpm test
 
+      - name: Test production release guards (offline)
+        run: node --test scripts/production-release.test.mjs
+
       - name: Build Workers bundle (dry-run)
         env:
           WRANGLER_SEND_METRICS: "false"
