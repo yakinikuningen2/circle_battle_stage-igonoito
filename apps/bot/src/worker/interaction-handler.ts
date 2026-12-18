@@ -3,6 +3,7 @@ import {
   type CreatePostInput,
   type OwnedPostResponse,
   type PostResponse,
+  type PostTeam,
   type UpdatePostInput,
   type UpsertAuthorProfileInput,
 } from "@logeek/shared";
@@ -66,14 +67,42 @@ import {
   type ModalSubmitInteractionPayload,
 } from "./discord-types";
 import {
+  buildRegisterStatusChoices,
+  buildSingleRegisterModal,
   buildRegisterModalData,
   extractRegisterModalFields,
   formatRegisteredPostMessage,
+  parseInlineRegisterChoice,
+  parseInlineRegisterTeam,
+  parseSeparateRegisterTeam,
+  REGISTER_SINGLE_MODAL_PREFIX,
+  parseRegisterChoice,
   parseRegisterModalInput,
+  REGISTER_CHOICE_PREFIX,
   REGISTER_COMMAND_NAME,
+  REGISTER_INLINE_PREFIX,
   REGISTER_MODAL_CUSTOM_ID,
+  REGISTER_STATUS_PREFIX,
   truncateDiscordMessage,
 } from "./register-modal";
+import {
+  draftAction,
+  draftPanel,
+  memberField,
+  memberModal,
+  parseDraftId,
+  validTeamText,
+  type RegisterDraftBinding,
+} from "./register-draft";
+import {
+  buildTeamPreview,
+  parseTeamChoice,
+  parseTeamOptions,
+  TEAM_BUTTON_PREFIX,
+  TEAM_MODAL_PREFIX,
+  teamModalId,
+  verifyTeamPreview,
+} from "./register-team";
 import {
   DEFAULT_MAX_TIMESTAMP_SKEW_SECONDS,
   verifyDiscordRequestSignature,
@@ -82,7 +111,8 @@ import {
 export const PERMISSION_DENIED_MESSAGE = "この操作を実行する権限がありません。";
 export const REGISTERED_BUT_PUBLIC_NOTIFY_FAILED_MESSAGE =
   "作品は登録されましたが、チャンネルへの公開通知に失敗しました。作品一覧で確認してください。";
-export const REGISTERED_EDIT_SUCCESS_MESSAGE = "作品を登録しました。";
+export const REGISTERED_EDIT_SUCCESS_MESSAGE =
+  "作品を登録しました。チームで作った作品は、LOGの作品詳細から「作品を編集」でチーム名を追加できます。";
 
 const BACKEND_SERVICE_BASE_URL = "https://backend.internal";
 const DEFAULT_BACKEND_TIMEOUT_MS = 10_000;
@@ -137,6 +167,7 @@ export interface ServiceBindingFetcher {
 
 export interface BotWorkerBindings extends BotWorkerRawBindings {
   BACKEND?: ServiceBindingFetcher;
+  REGISTER_DRAFTS?: RegisterDraftBinding;
 }
 
 export interface BotAppDependencies {
@@ -246,7 +277,7 @@ const safeLogDiscordRestError = (
 };
 
 const processModalSubmissionAsync = async (params: {
-  interaction: ModalSubmitInteractionPayload;
+  interaction: Pick<ModalSubmitInteractionPayload, "application_id" | "token">;
   input: CreatePostInput;
   backendClient: WorkerBackendClient;
   discordRest: DiscordInteractionRestClient;
@@ -286,7 +317,11 @@ const processModalSubmissionAsync = async (params: {
   } catch (error: unknown) {
     const registrationStatus = registrationStatusForError(error);
     const userMessage =
-      error instanceof BackendApiError ? error.userMessage : UNKNOWN_REGISTRATION_MESSAGE;
+      error instanceof BackendApiError
+        ? error.code === "DUPLICATE_POST_URL" && input.team && input.challengeId
+          ? "同じURLの作品があるため、既存作品のチーム情報や挑戦は変更されませんでした。チームは作品詳細で編集し、お題への紐付けはチーム情報なしで登録し直してください。"
+          : error.userMessage
+        : UNKNOWN_REGISTRATION_MESSAGE;
     console.error("Backend request or response processing failed during modal submit", {
       registrationStatus,
       ...(error instanceof BackendApiError && error.statusCode !== undefined
@@ -306,7 +341,9 @@ const processModalSubmissionAsync = async (params: {
     ? "🎉 既存の作品でお題への挑戦を完了しました！ `/gacha` で次のお題を引けます。"
     : created.prompt
       ? "🎉 作品を登録し、お題への挑戦を完了しました！ `/gacha` で次のお題を引けます。"
-      : REGISTERED_EDIT_SUCCESS_MESSAGE;
+      : created.team
+        ? "チーム作品を登録しました。チーム名と表示名は LOG の作品詳細で確認できます。"
+        : REGISTERED_EDIT_SUCCESS_MESSAGE;
   if (backendClient.wasReplayed?.()) {
     await updateUnresolvedReply("registered", successMessage);
     return;
@@ -778,6 +815,156 @@ export const createBotApp = (
           );
     }
 
+    const lookupRegisterChallenge = (userId: string, binding: ServiceBindingFetcher) => {
+      // Leave time to serialize the response within Discord's 3-second limit.
+      const remaining = 2400 - (Date.now() - requestStartedAtMs);
+      if (remaining <= 0) throw new Error("Modal deadline");
+      return activeChallenge(
+        binding,
+        config.internalApiSecret,
+        userId,
+        Math.min(remaining, modalPrefillTimeoutMs),
+      );
+    };
+    const registerChallengeUnavailable =
+      "挑戦状況を確認できませんでした。時間をおいて /register を実行し直してください。";
+    const registerChallengeStale = "この登録ボタンは使えません。/register を実行し直してください。";
+
+    const registerTeamUnavailable =
+      "チーム登録の確認情報を検証できません。/register を実行し直してください。";
+    const registrationTeamContext = () => {
+      if (!("application_id" in interaction)) return null;
+      const owner = interaction.member?.user?.id;
+      if (
+        !owner ||
+        !/^[1-9][0-9]{0,19}$/.test(owner) ||
+        !interaction.guild_id ||
+        !interaction.channel_id ||
+        interaction.application_id !== config.clientId
+      )
+        return null;
+      return {
+        owner,
+        application: interaction.application_id,
+        guild: interaction.guild_id,
+        channel: interaction.channel_id,
+      };
+    };
+
+    const drafts = c.env.REGISTER_DRAFTS;
+    const expiredDraft = () =>
+      c.json(
+        buildEphemeralMessageResponse(
+          "下書きは更新済み、または期限切れです。最新の画面を使うか /register を実行し直してください。",
+        ),
+        200,
+      );
+    if (
+      (interaction.type === INTERACTION_TYPE.MESSAGE_COMPONENT ||
+        interaction.type === INTERACTION_TYPE.MODAL_SUBMIT) &&
+      "data" in interaction &&
+      "custom_id" in interaction.data &&
+      interaction.data.custom_id.startsWith("reg-draft:")
+    ) {
+      const ref = parseDraftId(interaction.data.custom_id);
+      const owner = registrationTeamContext();
+      if (!ref || !owner || !drafts) return expiredDraft();
+      const { id, revision, action } = ref;
+      try {
+        if (interaction.type === INTERACTION_TYPE.MODAL_SUBMIT) {
+          if (action !== "name" || !("components" in interaction.data)) return expiredDraft();
+          const component = interaction.data.components
+            .flatMap((x) =>
+              "component" in x ? [x.component] : "components" in x ? x.components : [],
+            )
+            .find(
+              (x) => x?.custom_id === memberField && x.type === DISCORD_COMPONENT_TYPE.TEXT_INPUT,
+            );
+          const name = component && "value" in component ? (component.value ?? "") : "";
+          if (!validTeamText(name))
+            return c.json(
+              buildEphemeralMessageResponse(
+                "メンションではなく、掲載できる表示名を50文字以内で入力してください。",
+              ),
+              200,
+            );
+          const updated = await draftAction(drafts, id, { op: "add", owner, revision, name });
+          if (updated.status === 422)
+            return c.json(
+              buildEphemeralMessageResponse(
+                "同じ表示名は追加済みか、メンバーが上限の10人に達しています。",
+              ),
+              200,
+            );
+          if (!updated.view) return expiredDraft();
+          const panel = draftPanel(id, updated.view);
+          return "message" in interaction && interaction.message
+            ? c.json(buildUpdateMessageResponse(panel), 200)
+            : c.json(
+                {
+                  type: INTERACTION_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE,
+                  data: { ...panel, flags: EPHEMERAL_FLAG },
+                },
+                200,
+              );
+        }
+        if (
+          !("component_type" in interaction.data) ||
+          interaction.data.component_type !== DISCORD_COMPONENT_TYPE.BUTTON ||
+          action === "name"
+        )
+          return expiredDraft();
+        if (action === "finish" && !c.env.BACKEND)
+          return c.json(buildEphemeralMessageResponse(UNKNOWN_REGISTRATION_MESSAGE), 200);
+        const result = await draftAction(drafts, id, {
+          op: action === "add" ? "open" : action,
+          owner,
+          revision,
+        });
+        if (action === "cancel" && result.status === 204)
+          return c.json(
+            buildUpdateMessageResponse({ content: "チーム作品の登録を取り消しました。" }),
+            200,
+          );
+        if (!result.view) return expiredDraft();
+        if (action === "add") {
+          if ((result.view.input.team?.members.length ?? 0) >= 10) return expiredDraft();
+          return c.json(
+            { type: INTERACTION_RESPONSE_TYPE.MODAL, data: memberModal(id, revision) },
+            200,
+          );
+        }
+        if (action === "remove")
+          return c.json(buildUpdateMessageResponse(draftPanel(id, result.view)), 200);
+        if (action !== "finish" || !c.env.BACKEND) return expiredDraft();
+        const backendClient = resolveBackendClient(c.env.BACKEND, config.internalApiSecret, id);
+        safeWaitUntil(
+          c,
+          processModalSubmissionAsync({
+            interaction,
+            input: result.view.input,
+            backendClient,
+            discordRest,
+            startedAtMs: requestStartedAtMs,
+          }),
+        );
+        return c.json(
+          {
+            type: INTERACTION_RESPONSE_TYPE.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+            data: { flags: EPHEMERAL_FLAG },
+          },
+          200,
+        );
+      } catch {
+        return c.json(
+          buildEphemeralMessageResponse(
+            "チームの下書きを確認できませんでした。時間をおいてお試しください。",
+          ),
+          200,
+        );
+      }
+    }
+
     // 5. スラッシュコマンド (type: 2)
     if (
       interaction.type === INTERACTION_TYPE.APPLICATION_COMMAND &&
@@ -786,45 +973,90 @@ export const createBotApp = (
       interaction.data.type === APPLICATION_COMMAND_TYPE.CHAT_INPUT
     ) {
       if (interaction.data.name === REGISTER_COMMAND_NAME) {
-        let challengeId: string | undefined;
-        if (interaction.data.options?.some((o) => o.name === "challenge" && o.value === true)) {
-          const user = interaction.member?.user?.id;
-          if (!user || !c.env.BACKEND)
-            return c.json(buildEphemeralMessageResponse(PERMISSION_DENIED_MESSAGE), 200);
-          try {
-            // Reserve time to serialize and deliver the modal within Discord's initial deadline.
-            const remaining = 2400 - (Date.now() - requestStartedAtMs);
-            if (remaining <= 0) throw new Error("Modal deadline");
-            const challenge = await activeChallenge(
-              c.env.BACKEND,
-              config.internalApiSecret,
-              user,
-              Math.min(remaining, modalPrefillTimeoutMs),
-            );
-            if (!challenge)
-              return c.json(
-                buildEphemeralMessageResponse(
-                  "挑戦中のお題がありません。/challenge で確認してください。",
-                ),
-                200,
-              );
-            challengeId = challenge.id;
-          } catch {
+        const userId = interaction.member?.user?.id;
+        const binding = c.env.BACKEND;
+        if (
+          !userId ||
+          !/^[1-9][0-9]{0,19}$/.test(userId) ||
+          interaction.application_id !== config.clientId
+        )
+          return c.json(buildEphemeralMessageResponse(PERMISSION_DENIED_MESSAGE), 200);
+        if (!binding)
+          return c.json(buildEphemeralMessageResponse(registerChallengeUnavailable), 200);
+
+        const teamOption = parseTeamOptions(interaction.data.options);
+        if (!teamOption.ok)
+          return c.json(
+            buildEphemeralMessageResponse(
+              "チーム名は50文字以内、メンバーはカンマ区切りで10人まで（各50文字以内）です。メンバーを入力する場合はチーム名も指定し、メンションではなく掲載できる表示名を入力してください。",
+            ),
+            200,
+          );
+
+        // Keep old installed slash definitions working until command rollout is complete.
+        const legacyComplete = interaction.data.options?.some(
+          (o) => o.name === "challenge" && o.value === true,
+        );
+        const ordinaryChoices = (
+          active: Awaited<ReturnType<typeof lookupRegisterChallenge>>,
+          unavailable = false,
+        ) => {
+          const choice = buildRegisterStatusChoices(active, userId, nowMs());
+          return c.json(
+            {
+              type: INTERACTION_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE,
+              data: {
+                ...choice,
+                content: unavailable
+                  ? "挑戦状況を確認できなかったため、お題なしで登録できます。お題に紐付ける場合は時間をおいて /register を実行し直してください。\n" +
+                    choice.content
+                  : choice.content,
+                flags: EPHEMERAL_FLAG,
+                allowed_mentions: { parse: [] },
+              },
+            },
+            200,
+          );
+        };
+        try {
+          const challenge = await lookupRegisterChallenge(userId, binding);
+          if (legacyComplete && !challenge)
             return c.json(
               buildEphemeralMessageResponse(
-                "挑戦状況を確認できませんでした。時間をおいて再度お試しください。",
+                "挑戦中のお題がありません。/challenge で確認してください。",
               ),
               200,
             );
+          if (teamOption.team) {
+            const ctx = registrationTeamContext();
+            if (!ctx) return c.json(buildEphemeralMessageResponse(PERMISSION_DENIED_MESSAGE), 200);
+            return c.json(
+              {
+                type: INTERACTION_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE,
+                data: await buildTeamPreview(
+                  ctx,
+                  teamOption.team,
+                  challenge,
+                  nowMs(),
+                  config.internalApiSecret,
+                ),
+              },
+              200,
+            );
           }
+          if (legacyComplete)
+            return c.json(
+              {
+                type: INTERACTION_RESPONSE_TYPE.MODAL,
+                data: buildRegisterModalData(challenge?.id),
+              },
+              200,
+            );
+          return ordinaryChoices(challenge);
+        } catch {
+          if (!legacyComplete && !teamOption.team) return ordinaryChoices(null, true);
+          return c.json(buildEphemeralMessageResponse(registerChallengeUnavailable), 200);
         }
-        return c.json(
-          {
-            type: INTERACTION_RESPONSE_TYPE.MODAL,
-            data: buildRegisterModalData(challengeId),
-          },
-          200,
-        );
       }
 
       if (interaction.data.name === EDIT_COMMAND_NAME) {
@@ -929,6 +1161,106 @@ export const createBotApp = (
       "data" in interaction &&
       "custom_id" in interaction.data
     ) {
+      if (interaction.data.custom_id.startsWith(REGISTER_STATUS_PREFIX)) {
+        const choice = parseInlineRegisterChoice(
+          interaction.data.custom_id,
+          REGISTER_STATUS_PREFIX,
+          nowMs(),
+        );
+        const ctx = registrationTeamContext();
+        if (
+          !choice ||
+          !ctx ||
+          ctx.owner !== choice.owner ||
+          interaction.data.component_type !== DISCORD_COMPONENT_TYPE.BUTTON
+        )
+          return c.json(buildEphemeralMessageResponse(registerChallengeStale), 200);
+        const binding = c.env.BACKEND;
+        if (!binding)
+          return c.json(buildEphemeralMessageResponse(registerChallengeUnavailable), 200);
+        try {
+          // Only a choice that completes a challenge is tied to its current state.
+          if (choice.mode === "c") {
+            const active = await lookupRegisterChallenge(choice.owner, binding);
+            if (active?.id !== choice.activeId)
+              return c.json(buildEphemeralMessageResponse(registerChallengeStale), 200);
+          }
+          return c.json(
+            {
+              type: INTERACTION_RESPONSE_TYPE.MODAL,
+              data: buildSingleRegisterModal(interaction.data.custom_id, choice.mode),
+            },
+            200,
+          );
+        } catch {
+          return c.json(buildEphemeralMessageResponse(registerChallengeUnavailable), 200);
+        }
+      }
+
+      if (interaction.data.custom_id.startsWith(TEAM_BUTTON_PREFIX)) {
+        const choice = parseTeamChoice(interaction.data.custom_id, TEAM_BUTTON_PREFIX, nowMs());
+        const ctx = registrationTeamContext();
+        if (!choice || !ctx || interaction.data.component_type !== DISCORD_COMPONENT_TYPE.BUTTON)
+          return c.json(buildEphemeralMessageResponse(registerTeamUnavailable), 200);
+        try {
+          const proof = await verifyTeamPreview(
+            interaction.message,
+            ctx,
+            choice,
+            config.internalApiSecret,
+          );
+          if (!proof || !c.env.BACKEND)
+            return c.json(buildEphemeralMessageResponse(registerTeamUnavailable), 200);
+          const active = await lookupRegisterChallenge(ctx.owner, c.env.BACKEND);
+          if ((active?.id ?? "-") !== choice.challenge)
+            return c.json(buildEphemeralMessageResponse(registerChallengeStale), 200);
+          return c.json(
+            {
+              type: INTERACTION_RESPONSE_TYPE.MODAL,
+              data: {
+                ...buildRegisterModalData(choice.mode === "y" ? choice.challenge : undefined),
+                custom_id: teamModalId(choice, proof.messageId),
+              },
+            },
+            200,
+          );
+        } catch {
+          return c.json(buildEphemeralMessageResponse(registerTeamUnavailable), 200);
+        }
+      }
+
+      if (interaction.data.custom_id.startsWith(REGISTER_CHOICE_PREFIX)) {
+        const choice = parseRegisterChoice(interaction.data.custom_id, nowMs());
+        if (!choice || interaction.data.component_type !== DISCORD_COMPONENT_TYPE.BUTTON)
+          return c.json(buildEphemeralMessageResponse(registerChallengeStale), 200);
+        if (
+          interaction.member?.user?.id !== choice.owner ||
+          interaction.application_id !== config.clientId
+        )
+          return c.json(buildEphemeralMessageResponse(PERMISSION_DENIED_MESSAGE), 200);
+        const binding = c.env.BACKEND;
+        if (!binding)
+          return c.json(buildEphemeralMessageResponse(registerChallengeUnavailable), 200);
+        try {
+          const current = await lookupRegisterChallenge(choice.owner, binding);
+          if (!current || current.id !== choice.challengeId)
+            return c.json(buildEphemeralMessageResponse(registerChallengeStale), 200);
+          // The write transaction revalidates the exact active UUID even if the challenge
+          // changes after this modal opens. Choosing “continue” sends no UUID at all.
+          return c.json(
+            {
+              type: INTERACTION_RESPONSE_TYPE.MODAL,
+              data: buildRegisterModalData(
+                choice.mode === "complete" ? choice.challengeId : undefined,
+              ),
+            },
+            200,
+          );
+        } catch {
+          return c.json(buildEphemeralMessageResponse(registerChallengeUnavailable), 200);
+        }
+      }
+
       if (interaction.data.custom_id === PROFILE_OPEN_MODAL_CUSTOM_ID) {
         const userId = interaction.member?.user?.id ?? interaction.user?.id ?? "";
         if (!userId) {
@@ -1098,23 +1430,134 @@ export const createBotApp = (
       "data" in interaction &&
       "custom_id" in interaction.data
     ) {
-      const [modalId, challengeId, ...extra] = interaction.data.custom_id.split(":");
-      if (modalId === REGISTER_MODAL_CUSTOM_ID) {
+      const [modalId, legacyChallengeId, ...extra] = interaction.data.custom_id.split(":");
+      const isTeamModal = interaction.data.custom_id.startsWith(TEAM_MODAL_PREFIX);
+      const isInlineModal = interaction.data.custom_id.startsWith(REGISTER_INLINE_PREFIX);
+      const isSingleModal = interaction.data.custom_id.startsWith(REGISTER_SINGLE_MODAL_PREFIX);
+      if (modalId === REGISTER_MODAL_CUSTOM_ID || isTeamModal || isInlineModal || isSingleModal) {
         if (
-          extra.length ||
-          (challengeId !== undefined && !postIdSchema.safeParse(challengeId).success)
+          !isTeamModal &&
+          !isInlineModal &&
+          !isSingleModal &&
+          (extra.length ||
+            (legacyChallengeId !== undefined && !postIdSchema.safeParse(legacyChallengeId).success))
         )
           return c.json(
             buildEphemeralMessageResponse("無効な登録画面です。/register を実行し直してください。"),
             200,
           );
         const userId = interaction.member?.user?.id ?? interaction.user?.id ?? "";
+        let team: PostTeam | undefined;
+        let challengeId: string | undefined = legacyChallengeId;
+        if (isTeamModal) {
+          const ctx = registrationTeamContext();
+          const choice = parseTeamChoice(interaction.data.custom_id, TEAM_MODAL_PREFIX, nowMs());
+          if (!ctx || !choice)
+            return c.json(buildEphemeralMessageResponse(registerTeamUnavailable), 200);
+          try {
+            const proof = await verifyTeamPreview(
+              interaction.message,
+              ctx,
+              choice,
+              config.internalApiSecret,
+            );
+            if (!proof) return c.json(buildEphemeralMessageResponse(registerTeamUnavailable), 200);
+            team = proof.team;
+            challengeId = choice.mode === "y" ? choice.challenge : undefined;
+          } catch {
+            return c.json(buildEphemeralMessageResponse(registerTeamUnavailable), 200);
+          }
+        }
         const rawFields = extractRegisterModalFields(interaction.data.components, userId);
-        const parsedInput = parseRegisterModalInput(rawFields, { challengeId });
+        if (isSingleModal) {
+          const claim = parseInlineRegisterChoice(
+            interaction.data.custom_id,
+            REGISTER_SINGLE_MODAL_PREFIX,
+            nowMs(),
+          );
+          const ctx = registrationTeamContext();
+          if (!claim || !ctx || ctx.owner !== claim.owner)
+            return c.json(buildEphemeralMessageResponse(registerChallengeStale), 200);
+
+          const parsedTeam = parseSeparateRegisterTeam(
+            rawFields.team ?? "",
+            rawFields.members ?? "",
+          );
+          if (!parsedTeam.ok)
+            return c.json(
+              buildEphemeralMessageResponse(
+                "メンバーを入れる場合はチーム名も入力してください。各50文字以内・1行1人で最大10人まで、メンションではなく掲載できる表示名を使ってください。",
+              ),
+              200,
+            );
+
+          team = parsedTeam.team;
+          challengeId = claim.mode === "c" ? claim.activeId : undefined;
+          rawFields.status = claim.mode === "w" ? "wip" : "published";
+          rawFields.tags = "";
+        }
+        if (isInlineModal) {
+          const choice = parseInlineRegisterChoice(
+            interaction.data.custom_id,
+            REGISTER_INLINE_PREFIX,
+            nowMs(),
+          );
+          const ctx = registrationTeamContext();
+          if (!choice || !ctx || ctx.owner !== choice.owner)
+            return c.json(buildEphemeralMessageResponse(registerChallengeStale), 200);
+          const name = rawFields.team ?? "";
+          const parsedTeam = drafts
+            ? !name.trim()
+              ? ({ ok: true, team: undefined } as const)
+              : validTeamText(name)
+                ? ({ ok: true, team: { name: name.trim(), members: [] as string[] } } as const)
+                : ({ ok: false } as const)
+            : parseInlineRegisterTeam(name);
+          if (!parsedTeam.ok)
+            return c.json(
+              buildEphemeralMessageResponse(
+                drafts
+                  ? "チーム名はメンションを使わず、50文字以内で入力してください。"
+                  : "チーム情報を確認してください。1行目はチーム名、2行目以降は掲載許可を得た表示名を1行1人で、最大10人・各50文字以内です。メンションは使わず、個人投稿の場合は空欄にしてください。",
+              ),
+              200,
+            );
+          team = parsedTeam.team;
+          challengeId = choice.mode === "c" ? choice.activeId : undefined;
+          rawFields.status = choice.mode === "w" ? "wip" : "published";
+        }
+        const parsedInput = parseRegisterModalInput(rawFields, { challengeId, team });
 
         // 入力バリデーション不正時は DB を呼ばず即時エフェメラル応答
         if (!parsedInput.success) {
           return c.json(buildEphemeralMessageResponse(parsedInput.errorMessage), 200);
+        }
+
+        if (isInlineModal && drafts && parsedInput.data.team) {
+          const owner = registrationTeamContext();
+          if (!owner || !/^[1-9][0-9]{0,19}$/.test(interaction.id)) return expiredDraft();
+          try {
+            const result = await draftAction(drafts, interaction.id, {
+              op: "create",
+              owner,
+              input: parsedInput.data,
+            });
+            if (!result.view) return expiredDraft();
+            return c.json(
+              {
+                type: INTERACTION_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE,
+                data: { ...draftPanel(interaction.id, result.view), flags: EPHEMERAL_FLAG },
+              },
+              200,
+            );
+          } catch {
+            return c.json(
+              buildEphemeralMessageResponse(
+                "チームの下書きを作れませんでした。時間をおいて /register を実行し直してください。",
+              ),
+              200,
+            );
+          }
         }
 
         const backendBinding = c.env.BACKEND;

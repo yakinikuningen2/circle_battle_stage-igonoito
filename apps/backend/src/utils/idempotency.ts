@@ -46,6 +46,7 @@ export interface NormalizedCreatePostHashPayload {
   tags: string[];
   authorDiscordId: string;
   challengeId?: string;
+  team?: CreatePostInput["team"];
 }
 
 /**
@@ -64,6 +65,7 @@ export const normalizeCreatePostInputForHash = (
   tags: mergePostTags(input.tags, [], MAX_POST_TAGS),
   authorDiscordId: input.authorDiscordId,
   ...(input.challengeId ? { challengeId: input.challengeId } : {}),
+  ...(input.team ? { team: { name: input.team.name, members: input.team.members } } : {}),
 });
 
 export const computeCreatePostRequestHash = (input: CreatePostInput): string => {

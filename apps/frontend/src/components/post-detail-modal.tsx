@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { httpUrlSchema, type PostResponse } from "@logeek/shared";
+import { PostTeamCredit } from "@/components/post-team-credit";
 import { AuthorByline } from "@/components/author-byline";
 import { FallbackArtwork } from "@/components/fallback-art";
 import { OwnedPostEditor } from "@/components/owned-post-editor";
@@ -247,6 +248,7 @@ export function PostDetailModal({
           {post.title}
         </h3>
 
+        {post.team && <PostTeamCredit team={post.team} heading="h4" />}
         {post.author && (
           <div className="detail-byline-wrap">
             <AuthorByline author={post.author} accent="cyan" compact={false} />

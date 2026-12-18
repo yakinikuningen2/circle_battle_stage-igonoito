@@ -29,6 +29,7 @@ describe("registerCommand / registerCommands", () => {
     expect(url).toBe("https://discord.com/api/v10/applications/123/guilds/456/commands");
     expect(options.method).toBe("POST");
     expect(JSON.parse(options.body)).toEqual(REGISTER_COMMAND);
+    expect(JSON.parse(options.body).options).toEqual([]);
   });
 
   it("upserts guild commands individually with POST without bulk PUT replacement", async () => {

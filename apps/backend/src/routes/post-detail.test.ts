@@ -8,9 +8,10 @@ import { createWorkerApp } from "../worker";
 
 const id = "550e8400-e29b-41d4-a716-446655440002";
 const date = "2026-12-08T10:00:00.000Z";
-const row = (tag: string | null) => [
+const row = (tag: string | null, team: string | null = null) => [
   id,
   null,
+  team,
   "作品",
   "https://example.com/work",
   "説明",
@@ -66,13 +67,25 @@ describe("GET /api/posts/:id", () => {
     expect(await list.json()).toEqual({ posts: [post] });
   });
 
+  it("returns public team credit in detail and list without changing the owner model", async () => {
+    const { query, app } = setup();
+    const team = { name: "制作班", members: ["春", "秋"] };
+    query.mockResolvedValue({ rows: [row(null, JSON.stringify(team))] });
+    const detail = await app.request("/api/posts/" + id);
+    expect(detail.status).toBe(200);
+    const post = await detail.json();
+    expect(post).toMatchObject({ team });
+    expect(post).not.toHaveProperty("authorDiscordId");
+    expect(await (await app.request("/api/posts")).json()).toEqual({ posts: [post] });
+  });
+
   it("既存データのURLの認証情報を公開詳細・一覧のどちらにも含めない", async () => {
     const { query, app } = setup();
     const url = new URL("https://example.test/legacy?q=keep#part");
     url.username = "fixture-user";
     url.password = "fixture-password";
     const stored = row(null);
-    stored[3] = url.href;
+    stored[4] = url.href;
     query.mockResolvedValue({ rows: [stored] });
 
     const res = await app.request("/api/posts/" + id);
@@ -82,7 +95,7 @@ describe("GET /api/posts/:id", () => {
     const list = await app.request("/api/posts");
     expect(list.status).toBe(200);
     expect(await list.json()).toEqual({ posts: [post] });
-    expect(stored[3]).toBe(url.href);
+    expect(stored[4]).toBe(url.href);
   });
 
   it("Workers の DbRunner でタグなし作品を取得し、削除後は 404 を返す", async () => {

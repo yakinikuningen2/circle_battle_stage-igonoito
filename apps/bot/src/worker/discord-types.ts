@@ -123,7 +123,10 @@ const applicationCommandInteractionSchema = baseInteractionSchema.extend({
   }),
 });
 
+const sourceMessageField = { message: z.unknown().optional() };
+
 const messageComponentInteractionSchema = baseInteractionSchema.extend({
+  ...sourceMessageField,
   type: z.literal(INTERACTION_TYPE.MESSAGE_COMPONENT),
   data: z.object({
     custom_id: z.string().min(1),
@@ -133,6 +136,7 @@ const messageComponentInteractionSchema = baseInteractionSchema.extend({
 });
 
 const modalSubmitInteractionSchema = baseInteractionSchema.extend({
+  ...sourceMessageField,
   type: z.literal(INTERACTION_TYPE.MODAL_SUBMIT),
   data: z.object({
     custom_id: z.string().min(1),

@@ -57,6 +57,13 @@
       "when": 1797322655680,
       "tag": "0007_gacha_only",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797553998170,
+      "tag": "0008_add_post_team_attribution",
+      "breakpoints": true
     }
   ]
 }

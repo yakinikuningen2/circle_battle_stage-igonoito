@@ -48,6 +48,8 @@ export {
 } from "./error-schema";
 export {
   POST_STATUSES,
+  TEAM_NAME_MAX_LENGTH,
+  TEAM_MEMBER_LIMIT,
   authorPostsListResponseSchema,
   authorPostsQueryInputSchema,
   createPostInputSchema,
@@ -57,6 +59,7 @@ export {
   postIdSchema,
   postResponseSchema,
   postStatusSchema,
+  postTeamSchema,
   postUrlInputSchema,
   postsListResponseSchema,
   publicPostAuthorSchema,
@@ -69,6 +72,7 @@ export {
   type OwnedPostResponse,
   type PostResponse,
   type PostStatus,
+  type PostTeam,
   type PostsListResponse,
   type PublicPostAuthor,
   type UpdatePostInput,

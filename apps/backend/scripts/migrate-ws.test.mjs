@@ -384,6 +384,7 @@ describe("migrate-ws ローカル定義・既存 TCP マイグレーションと
       "0005_update_author_display_and_x_username_lengths",
       "0006_development_activity",
       "0007_gacha_only",
+      "0008_add_post_team_attribution",
     ]);
     expect(local[0].snapshotTables).toEqual(["post_tags", "posts", "tags"]);
     expect(local[1].snapshotTables).toEqual([
@@ -629,7 +630,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
     indexes: [],
   });
 
-  it("初回空 DB・部分適用（0000 のみ）・全適用済み（0000〜0007）の pending 判定が正確である", () => {
+  it("初回空 DB・部分適用（0000 のみ）・全適用済み（0000〜0008）の pending 判定が正確である", () => {
     const emptyPlan = evaluateMigrationState({
       before: makeEmptyState(),
       localEntries,
@@ -637,8 +638,8 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
     });
     expect(emptyPlan).toEqual({
       appliedCount: 0,
-      totalLocalCount: 8,
-      pendingCount: 8,
+      totalLocalCount: 9,
+      pendingCount: 9,
       pendingTags: [
         "0000_sad_joystick",
         "0001_add_post_idempotency_keys",
@@ -648,6 +649,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
         "0005_update_author_display_and_x_username_lengths",
         "0006_development_activity",
         "0007_gacha_only",
+        "0008_add_post_team_attribution",
       ],
       historyMatchesJournal: true,
     });
@@ -659,8 +661,8 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
     });
     expect(partialPlan).toEqual({
       appliedCount: 1,
-      totalLocalCount: 8,
-      pendingCount: 7,
+      totalLocalCount: 9,
+      pendingCount: 8,
       pendingTags: [
         "0001_add_post_idempotency_keys",
         "0002_add_post_tags_source",
@@ -669,18 +671,32 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
         "0005_update_author_display_and_x_username_lengths",
         "0006_development_activity",
         "0007_gacha_only",
+        "0008_add_post_team_attribution",
       ],
       historyMatchesJournal: true,
     });
 
-    const fullPlan = evaluateMigrationState({
+    const beforeTeamMigration = evaluateMigrationState({
       before: makeAppliedState(8),
       localEntries,
       targetMeta,
     });
-    expect(fullPlan).toEqual({
+    expect(beforeTeamMigration).toEqual({
       appliedCount: 8,
-      totalLocalCount: 8,
+      totalLocalCount: 9,
+      pendingCount: 1,
+      pendingTags: ["0008_add_post_team_attribution"],
+      historyMatchesJournal: true,
+    });
+
+    const fullPlan = evaluateMigrationState({
+      before: makeAppliedState(9),
+      localEntries,
+      targetMeta,
+    });
+    expect(fullPlan).toEqual({
+      appliedCount: 9,
+      totalLocalCount: 9,
       pendingCount: 0,
       pendingTags: [],
       historyMatchesJournal: true,
@@ -780,7 +796,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
   it("適用後検証（verifyPostMigrationState）は履歴不足・currentSchema 不一致・public.post_idempotency_keys 欠落を検知する", () => {
     expect(
       verifyPostMigrationState({
-        after: makeAppliedState(8),
+        after: makeAppliedState(9),
         localEntries,
         targetMeta,
       }),
@@ -798,8 +814,8 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
     expect(() =>
       verifyPostMigrationState({
         after: {
-          ...makeAppliedState(8),
-          publicTables: makeAppliedState(8).publicTables.filter(
+          ...makeAppliedState(9),
+          publicTables: makeAppliedState(9).publicTables.filter(
             (name) => name !== "post_idempotency_keys",
           ),
         },
@@ -812,7 +828,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
     expect(() =>
       verifyPostMigrationState({
         after: {
-          ...makeAppliedState(8),
+          ...makeAppliedState(9),
           currentSchema: "neondb_owner",
         },
         localEntries,
@@ -851,6 +867,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
       "0005_update_author_display_and_x_username_lengths",
       "0006_development_activity",
       "0007_gacha_only",
+      "0008_add_post_team_attribution",
     ]);
     expect(migrateSpy).not.toHaveBeenCalled();
     expect(inspectSpy).toHaveBeenCalledTimes(1);
@@ -864,7 +881,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
   it("適用モードは事前検査 → migrate() → 事後ハッシュ照合を実行し、異常時も必ず接続解放する", async () => {
     const closeSpy = vi.fn(async () => {});
     let applied = false;
-    const inspectSpy = vi.fn(async () => (applied ? makeAppliedState(8) : makeEmptyState()));
+    const inspectSpy = vi.fn(async () => (applied ? makeAppliedState(9) : makeEmptyState()));
     const migrateSpy = vi.fn(async () => {
       applied = true;
     });
@@ -899,6 +916,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
       "0005_update_author_display_and_x_username_lengths",
       "0006_development_activity",
       "0007_gacha_only",
+      "0008_add_post_team_attribution",
     ]);
     expect(createConnectionSpy).toHaveBeenCalledTimes(1);
     expect(createConnectionSpy).toHaveBeenCalledWith({
@@ -1048,7 +1066,7 @@ describe("migrate-ws 適用履歴整合性・--check 非破壊性・機密非露
       },
       deps: {
         createConnection: prodConnectSpy,
-        inspectDbState: vi.fn(async () => (prodApplied ? makeAppliedState(8) : makeEmptyState())),
+        inspectDbState: vi.fn(async () => (prodApplied ? makeAppliedState(9) : makeEmptyState())),
         migrate: vi.fn(async () => {
           prodApplied = true;
         }),

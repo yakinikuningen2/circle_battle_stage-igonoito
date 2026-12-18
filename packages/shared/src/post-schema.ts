@@ -80,9 +80,37 @@ const postTagsSchema = z.array(tagNameSchema).max(10, "タグは10個以内で�
 
 const authorDiscordIdSchema = z.string().trim().min(1, "投稿者IDは必須です").max(64);
 
+export const TEAM_NAME_MAX_LENGTH = 50;
+export const TEAM_MEMBER_LIMIT = 10;
+
+const publicTeamText = (label: string) =>
+  z
+    .string()
+    .trim()
+    .min(1, label + "を入力してください")
+    .max(TEAM_NAME_MAX_LENGTH, label + "は50文字以内で入力してください")
+    .refine(
+      (name) =>
+        !/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]|<@!?[0-9]+>|<@&[0-9]+>/u.test(name),
+      label + "は改行やDiscordのメンションを含まない表示名で入力してください",
+    );
+
+export const postTeamSchema = z
+  .object({
+    name: publicTeamText("チーム名"),
+    members: z
+      .array(publicTeamText("メンバー名"))
+      .max(TEAM_MEMBER_LIMIT, "メンバー名は10人分までです")
+      .transform((names) => [...new Set(names)]),
+  })
+  .strict();
+
+export type PostTeam = z.infer<typeof postTeamSchema>;
+
 export const createPostInputSchema = z
   .object({
     challengeId: z.string().uuid().optional(),
+    team: postTeamSchema.optional(),
     title: postTitleSchema,
     url: postUrlInputSchema,
     comment: postCommentSchema.default(""),
@@ -102,6 +130,7 @@ export const updatePostInputSchema = z
     comment: postCommentSchema.optional(),
     status: postStatusSchema.optional(),
     tags: postTagsSchema.optional(),
+    team: postTeamSchema.nullable().optional(),
     authorDiscordId: authorDiscordIdSchema,
   })
   .refine(
@@ -110,7 +139,8 @@ export const updatePostInputSchema = z
       value.url !== undefined ||
       value.comment !== undefined ||
       value.status !== undefined ||
-      value.tags !== undefined,
+      value.tags !== undefined ||
+      value.team !== undefined,
     {
       message: "更新する項目を1つ以上指定してください",
     },
@@ -142,6 +172,7 @@ export const postResponseSchema = z.object({
   tags: z.array(tagNameSchema),
   ogpImageUrl: postUrlResponseSchema.nullable(),
   author: publicPostAuthorSchema.nullable().optional(),
+  team: postTeamSchema.optional(),
   createdAt: isoUtcDatetimeSchema,
   updatedAt: isoUtcDatetimeSchema,
 });

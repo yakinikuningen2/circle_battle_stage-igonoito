@@ -115,6 +115,15 @@ describe("computeCreatePostRequestHash", () => {
     );
   });
 
+  it("チーム追加・変更を別リクエストとし、表示名の正規化は同じハッシュにする", () => {
+    const hash = (team?: unknown) =>
+      computeCreatePostRequestHash(createPostInputSchema.parse({ ...baseRaw, team }));
+    const team = { name: "Team", members: ["foo"] };
+    expect(hash(team)).toBe(hash({ members: [" foo ", "foo"], name: " Team " }));
+    expect(hash()).not.toBe(hash(team));
+    expect(hash(team)).not.toBe(hash({ ...team, members: ["bar"] }));
+  });
+
   it("タグ順序・authorDiscordId・各入力項目のいずれかが異なれば別ハッシュになる", () => {
     const baseHash = computeCreatePostRequestHash(createPostInputSchema.parse(baseRaw));
 

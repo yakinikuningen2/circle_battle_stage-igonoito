@@ -1,11 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { postUrlInputSchema, type PostResponse } from "@logeek/shared";
+import { postUrlInputSchema, TEAM_NAME_MAX_LENGTH, type PostResponse } from "@logeek/shared";
 import {
+  buildTeamEditPatch,
   editablePostFields,
   loadOwnedPostForEditing,
   saveOwnedPostForEditing,
+  teamEditFields,
+  type TeamEditFields,
   type EditablePost,
   type LoadResult,
   type SaveFailure,
@@ -22,6 +25,8 @@ const SAVE_MESSAGES: Record<SaveFailure, string> = {
     "保存結果を確認できませんでした。再送信する前にページを再読み込みして、変更が反映されているか確認してください。",
 };
 
+type EditorDraft = Pick<EditablePost, "title" | "comment" | "url"> & TeamEditFields;
+
 type DrawerEditor = {
   onSaved?: (post: PostResponse) => void;
   onSavingChange?: (saving: boolean) => void;
@@ -33,7 +38,7 @@ export function OwnedPostEditor({ postId, drawer }: { postId: string; drawer?: D
   const [notice, setNotice] = useState("");
   const [loadResult, setLoadResult] = useState<LoadResult>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const [draft, setDraft] = useState<EditablePost | null>(null);
+  const [draft, setDraft] = useState<EditorDraft | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [blocked, setBlocked] = useState(false);
@@ -107,7 +112,12 @@ export function OwnedPostEditor({ postId, drawer }: { postId: string; drawer?: D
       setError("タイトルは100文字、紹介文は500文字以内で入力してください。");
       return;
     }
-    const change: Partial<EditablePost> = {};
+    const team = buildTeamEditPatch(original.team, draft);
+    if (!team.ok) {
+      setError(team.message);
+      return;
+    }
+    const change: Partial<EditablePost> = { ...team.patch };
     if (draft.title.trim() !== original.title) change.title = draft.title.trim();
     if (draft.comment !== original.comment) change.comment = draft.comment;
     if (url !== original.url) change.url = url;
@@ -154,7 +164,10 @@ export function OwnedPostEditor({ postId, drawer }: { postId: string; drawer?: D
               className={drawer ? "action-link min-h-11" : "action-link"}
               onClick={() => {
                 setNotice("");
-                setDraft(original);
+                setDraft({
+                  ...original,
+                  ...teamEditFields(original.team),
+                });
               }}
             >
               作品を編集
@@ -196,6 +209,30 @@ export function OwnedPostEditor({ postId, drawer }: { postId: string; drawer?: D
                 onChange={(event) => setDraft({ ...draft, url: event.target.value })}
               />
             </label>
+            <div className="grid min-w-0 gap-2">
+              <label className="grid min-w-0 gap-1">
+                チーム名（任意）
+                <input
+                  className="min-w-0 w-full rounded border border-orbit bg-abyss-plate p-2 text-base"
+                  maxLength={TEAM_NAME_MAX_LENGTH}
+                  value={draft.teamName}
+                  onChange={(event) => setDraft({ ...draft, teamName: event.target.value })}
+                />
+              </label>
+              <label className="grid min-w-0 gap-1">
+                メンバーの表示名（任意）
+                <textarea
+                  className="min-w-0 w-full rounded border border-orbit bg-abyss-plate p-2 text-base"
+                  rows={3}
+                  maxLength={1024}
+                  value={draft.teamMembers}
+                  onChange={(event) => setDraft({ ...draft, teamMembers: event.target.value })}
+                />
+                <span className="muted text-sm">
+                  公開してよい表示名を1行に1人ずつ、最大10人まで入力してください。
+                </span>
+              </label>
+            </div>
             <div className="flex flex-wrap gap-2">
               <button className="action-link disabled:opacity-50" type="submit" disabled={blocked}>
                 {saving ? "保存中…" : "保存"}

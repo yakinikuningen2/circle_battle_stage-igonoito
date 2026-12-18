@@ -2,6 +2,7 @@ import {
   apiErrorResponseSchema,
   postIdSchema,
   postResponseSchema,
+  postTeamSchema,
   postUrlInputSchema,
 } from "@logeek/shared";
 import {
@@ -15,7 +16,7 @@ import {
 const responseHeaders = { "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" };
 const editSchema = postResponseSchema
   .pick({ title: true, comment: true })
-  .extend({ url: postUrlInputSchema })
+  .extend({ url: postUrlInputSchema, team: postTeamSchema.nullable() })
   .partial()
   .strict();
 const isJson = (headers: Headers) =>

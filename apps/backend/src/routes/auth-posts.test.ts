@@ -58,6 +58,7 @@ function fixture() {
       title: change.title ?? dbRow.title,
       comment: change.comment ?? dbRow.comment,
       url: change.url ?? dbRow.url,
+      ...(change.team ? { team: change.team } : {}),
       tags: ["Hono"],
       createdAt: dbRow.createdAt.toISOString(),
       updatedAt: dbRow.updatedAt.toISOString(),
@@ -160,6 +161,38 @@ describe("LOG owner-only editing with the shared Discord login", () => {
     expect(f.notifyPostEvent).toHaveBeenCalledWith(
       expect.objectContaining({ type: "post.updated", post: expect.objectContaining({ id }) }),
     );
+  });
+
+  it("sets or clears public team credit without sharing edit permissions", async () => {
+    const f = fixture();
+    const team = { name: "  チーム Log  ", members: [" 春 ", "秋", "春"] };
+    const saved = await f.patch(await f.cookie(), { team });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({
+      team: { name: "チーム Log", members: ["春", "秋"] },
+    });
+    expect(f.update).toHaveBeenLastCalledWith(id, {
+      authorDiscordId: owner,
+      team: { name: "チーム Log", members: ["春", "秋"] },
+    });
+    expect((await f.patch(await f.cookie(other), { team: null })).status).toBe(404);
+    expect((await f.patch(await f.cookie(), { team: null })).status).toBe(200);
+    expect(f.update).toHaveBeenLastCalledWith(id, { authorDiscordId: owner, team: null });
+  });
+
+  it("rejects invalid public team credit before writing", async () => {
+    const f = fixture();
+    const session = await f.cookie();
+    for (const team of [
+      { name: "", members: ["春"] },
+      { name: "班", members: ["x".repeat(51)] },
+      { name: "班", members: ["<@100000000000000004>"] },
+      { name: "班", members: [], discordUserId: owner },
+      { name: "班", members: Array.from({ length: 11 }, (_, i) => "人" + i) },
+    ]) {
+      expect((await f.patch(session, { team })).status).toBe(400);
+    }
+    expect(f.update).not.toHaveBeenCalled();
   });
 
   it("keeps no-session requests unauthorized, and leaves unrelated Origin rejection silent", async () => {
