@@ -55,19 +55,14 @@ export function parseRelease(env) {
 
 export async function checkMainAndCI(release, github) {
   const current = await github(repoPath + "/git/ref/heads/main");
-  requireCheck(
-    current?.object?.sha === release.sha,
-    "main moved; start a new request",
-  );
+  requireCheck(current?.object?.sha === release.sha, "main moved; start a new request");
   const q = new URLSearchParams({
     branch: "main",
     event: "push",
     head_sha: release.sha,
     status: "success",
   });
-  const ci = await github(
-    repoPath + "/actions/workflows/ci.yml/runs?" + q.toString(),
-  );
+  const ci = await github(repoPath + "/actions/workflows/ci.yml/runs?" + q.toString());
   requireCheck(
     ci?.workflow_runs?.some(
       (r) =>
@@ -95,9 +90,7 @@ export async function checkReview(release, github, env) {
     (r) => r.type === "required_reviewers" && r.prevent_self_review === true,
   );
   const reviewers = new Set(
-    rule?.reviewers
-      ?.filter((r) => r.type === "User")
-      .map((r) => String(r.reviewer?.id)),
+    rule?.reviewers?.filter((r) => r.type === "User").map((r) => String(r.reviewer?.id)),
   );
   requireCheck(
     info?.name === release.environment &&
@@ -107,24 +100,18 @@ export async function checkReview(release, github, env) {
     "Production Environment needs two named reviewers and self-review prevention",
   );
   const branchRules = await github(
-    repoPath +
-      "/environments/" +
-      release.environment +
-      "/deployment-branch-policies",
+    repoPath + "/environments/" + release.environment + "/deployment-branch-policies",
   );
   requireCheck(
-    branchRules?.branch_policies?.length === 1 &&
+    branchRules?.total_count === 1 &&
+      branchRules?.branch_policies?.length === 1 &&
       branchRules.branch_policies[0].name === "main" &&
       branchRules.branch_policies[0].type === "branch",
     "Production Environment must allow only the main branch",
   );
-  const reviews = await github(
-    repoPath + "/actions/runs/" + env.GITHUB_RUN_ID + "/approvals",
-  );
+  const reviews = await github(repoPath + "/actions/runs/" + env.GITHUB_RUN_ID + "/approvals");
   const matches = (a) =>
-    a?.environments?.some(
-      (e) => e.name === release.environment && e.id === info.id,
-    );
+    a?.environments?.some((e) => e.name === release.environment && e.id === info.id);
   requireCheck(
     Array.isArray(reviews) &&
       !reviews.some((a) => a.state === "rejected" && matches(a)) &&
@@ -135,8 +122,7 @@ export async function checkReview(release, github, env) {
           reviewers.has(String(a.user?.id)) &&
           String(a.user.id) !== env.GITHUB_ACTOR_ID &&
           a.user.login &&
-          a.user.login.toLowerCase() !==
-            env.GITHUB_TRIGGERING_ACTOR.toLowerCase(),
+          a.user.login.toLowerCase() !== env.GITHUB_TRIGGERING_ACTOR.toLowerCase(),
       ),
     "No approval from a different configured reviewer for this run",
   );
@@ -149,9 +135,7 @@ function configOf(v) {
   );
   return {
     bindings: v.bindings
-      .map((b) =>
-        b.type === "secret_text" ? { name: b.name, type: b.type } : b,
-      )
+      .map((b) => (b.type === "secret_text" ? { name: b.name, type: b.type } : b))
       .sort((a, b) => String(a.name).localeCompare(String(b.name))),
     date: v.compatibility_date,
     flags: [...(v.compatibility_flags ?? [])].sort(),
@@ -172,16 +156,12 @@ const serves = (d, version) =>
   d.deployments[0].versions[0].version_id === version &&
   d.deployments[0].versions[0].percentage === 100;
 
-export async function promote(
-  release,
-  { github, cloudflare, env, log = console.log },
-) {
+export async function promote(release, { github, cloudflare, env, log = console.log }) {
   await checkReview(release, github, env);
   const account = env.CLOUDFLARE_ACCOUNT_ID;
   const workerId = env.CLOUDFLARE_WORKER_ID;
   requireCheck(
-    /^[a-f0-9]{32}$/.test(account ?? "") &&
-      /^[a-z0-9-]{1,80}$/.test(workerId ?? ""),
+    /^[a-f0-9]{32}$/.test(account ?? "") && /^[a-z0-9-]{1,80}$/.test(workerId ?? ""),
     "Missing production account or immutable Worker ID",
   );
   const prefix = "/accounts/" + account + "/workers";
@@ -196,12 +176,8 @@ export async function promote(
     serves(await cloudflare(deployPath), release.previous),
     "Active version does not match expected 100%; do not replace a split",
   );
-  const candidate = await cloudflare(
-    versionPath + "/versions/" + release.version,
-  );
-  const original = await cloudflare(
-    versionPath + "/versions/" + release.previous,
-  );
+  const candidate = await cloudflare(versionPath + "/versions/" + release.version);
+  const original = await cloudflare(versionPath + "/versions/" + release.previous);
   requireCheck(
     candidate?.id === release.version &&
       original?.id === release.previous &&
@@ -226,10 +202,7 @@ export async function promote(
   if (release.service === "bot")
     requireCheck(
       next.bindings.some(
-        (b) =>
-          b.type === "service" &&
-          b.name === "BACKEND" &&
-          b.service === targets.backend,
+        (b) => b.type === "service" && b.name === "BACKEND" && b.service === targets.backend,
       ),
       "Production Bot backend binding mismatch",
     );
@@ -238,14 +211,7 @@ export async function promote(
     serves(await cloudflare(deployPath), release.previous),
     "Active Worker changed during preflight",
   );
-  log(
-    "Requested promotion " +
-      release.worker +
-      ": " +
-      release.previous +
-      " -> " +
-      release.version,
-  );
+  log("Requested promotion " + release.worker + ": " + release.previous + " -> " + release.version);
   // The sole remote write in this workflow. Never retry automatically.
   await cloudflare(deployPath, {
     strategy: "percentage",
@@ -255,19 +221,11 @@ export async function promote(
     serves(await cloudflare(deployPath), release.version),
     "Promotion submitted, but active version is not verified; check Cloudflare before retrying",
   );
-  log(
-    "Verified active version " +
-      release.version +
-      "; rollback reference " +
-      release.previous,
-  );
+  log("Verified active version " + release.version + "; rollback reference " + release.previous);
 }
 
 function httpApi(base, token, cf = false) {
-  requireCheck(
-    typeof token === "string" && token.length > 0,
-    "Required API credential missing",
-  );
+  requireCheck(typeof token === "string" && token.length > 0, "Required API credential missing");
   return async (path, body) => {
     const response = await fetch(base + path, {
       method: body ? "POST" : "GET",
@@ -283,17 +241,11 @@ function httpApi(base, token, cf = false) {
     });
     requireCheck(
       response.ok,
-      (cf ? "Cloudflare" : "GitHub") +
-        " API rejected the request (HTTP " +
-        response.status +
-        ")",
+      (cf ? "Cloudflare" : "GitHub") + " API rejected the request (HTTP " + response.status + ")",
     );
     const payload = await response.json();
     if (!cf) return payload;
-    requireCheck(
-      payload.success === true,
-      "Cloudflare API did not confirm success",
-    );
+    requireCheck(payload.success === true, "Cloudflare API did not confirm success");
     return payload.result;
   };
 }
@@ -303,34 +255,20 @@ async function main(env, mode) {
   const github = httpApi("https://api.github.com", env.GH_TOKEN);
   if (mode === "plan") {
     await checkMainAndCI(release, github);
-    appendFileSync(
-      env.GITHUB_OUTPUT,
-      "environment=" + release.environment + "\n",
-    );
-    console.log(
-      "Plan verified (no Cloudflare access): " +
-        release.worker +
-        " SHA " +
-        release.sha,
-    );
+    appendFileSync(env.GITHUB_OUTPUT, "environment=" + release.environment + "\n");
+    console.log("Plan verified (no Cloudflare access): " + release.worker + " SHA " + release.sha);
     return;
   }
   requireCheck(mode === "promote", "Unrecognized mode");
   await promote(release, {
     github,
     env,
-    cloudflare: httpApi(
-      "https://api.cloudflare.com/client/v4",
-      env.CLOUDFLARE_API_TOKEN,
-      true,
-    ),
+    cloudflare: httpApi("https://api.cloudflare.com/client/v4", env.CLOUDFLARE_API_TOKEN, true),
   });
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url))
   main(process.env, process.argv[2]).catch((error) => {
-    console.error(
-      error instanceof Error ? error.message : "Release check failed",
-    );
+    console.error(error instanceof Error ? error.message : "Release check failed");
     process.exitCode = 1;
   });

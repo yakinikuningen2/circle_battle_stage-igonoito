@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  parseRelease,
-  checkMainAndCI,
-  promote,
-} from "./production-release.mjs";
+import { parseRelease, checkMainAndCI, promote } from "./production-release.mjs";
 
 const sha = "a".repeat(40);
 const version = "aaaaaaaa-0000-4000-8000-000000000000";
@@ -39,9 +35,7 @@ function fixture(service = "frontend", options = {}) {
           {
             type: "hyperdrive",
             name: "HYPERDRIVE",
-            id: options.badBinding
-              ? "test-value"
-              : "d72a1c79da134a8fa95e0b3c70a352ee",
+            id: options.badBinding ? "test-value" : "d72a1c79da134a8fa95e0b3c70a352ee",
           },
         ]
       : service === "bot"
@@ -49,17 +43,14 @@ function fixture(service = "frontend", options = {}) {
             {
               type: "service",
               name: "BACKEND",
-              service: options.badBinding
-                ? "wrong-worker"
-                : "logeek-backend-staging",
+              service: options.badBinding ? "wrong-worker" : "logeek-backend-staging",
             },
           ]
         : [{ type: "assets", name: "ASSETS" }];
   const writes = [];
   let reads = 0;
   const github = async (path) => {
-    if (path.endsWith("/git/ref/heads/main"))
-      return { object: { sha: options.main ?? sha } };
+    if (path.endsWith("/git/ref/heads/main")) return { object: { sha: options.main ?? sha } };
     if (path.includes("/actions/workflows/ci.yml/runs?"))
       return {
         workflow_runs: [
@@ -74,6 +65,7 @@ function fixture(service = "frontend", options = {}) {
       };
     if (path.endsWith("/deployment-branch-policies"))
       return {
+        total_count: options.branchCount ?? 1,
         branch_policies: [{ name: options.branch ?? "main", type: "branch" }],
       };
     if (path.endsWith("/approvals"))
@@ -110,8 +102,7 @@ function fixture(service = "frontend", options = {}) {
       return { id: "fake-deployment" };
     }
     if (path.endsWith("/deployments")) {
-      if (writes.length)
-        return deployment(options.readbackFailure ? previous : version);
+      if (writes.length) return deployment(options.readbackFailure ? previous : version);
       reads++;
       return deployment(
         options.activeDrift && reads > 1 ? version : previous,
@@ -147,11 +138,7 @@ for (const service of ["bot", "backend", "frontend"]) {
         },
       ],
     );
-    assert.ok(
-      ctx.writes[0].path.endsWith(
-        "/scripts/logeek-" + service + "-staging/deployments",
-      ),
-    );
+    assert.ok(ctx.writes[0].path.endsWith("/scripts/logeek-" + service + "-staging/deployments"));
   });
 }
 test("only canonical main manual first attempt can start", () => {
@@ -172,12 +159,9 @@ test("plan has no Cloudflare access", async () => {
   assert.deepEqual(ctx.writes, []);
 });
 for (const [name, options, message] of [
-  [
-    "disabled",
-    { env: { LOGEEK_PRODUCTION_DEPLOY_ENABLED: "" } },
-    /authorization/,
-  ],
+  ["disabled", { env: { LOGEEK_PRODUCTION_DEPLOY_ENABLED: "" } }, /authorization/],
   ["wrong branch policy", { branch: "*" }, /only the main/],
+  ["multiple branch policies", { branchCount: 2 }, /only the main/],
   ["no approval", { reviews: [] }, /No approval/],
   [
     "self approval",
@@ -208,14 +192,11 @@ for (const [name, options, message] of [
   });
 }
 for (const service of ["bot", "backend"]) {
-  test(
-    service + " rejects nonproduction bindings even if both versions match",
-    async () => {
-      const ctx = fixture(service, { badBinding: true });
-      await assert.rejects(promote(ctx.release, ctx), /binding mismatch/);
-      assert.deepEqual(ctx.writes, []);
-    },
-  );
+  test(service + " rejects nonproduction bindings even if both versions match", async () => {
+    const ctx = fixture(service, { badBinding: true });
+    await assert.rejects(promote(ctx.release, ctx), /binding mismatch/);
+    assert.deepEqual(ctx.writes, []);
+  });
 }
 test("ambiguous readback does not retry promotion", async () => {
   const ctx = fixture("frontend", { readbackFailure: true });
