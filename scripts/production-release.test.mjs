@@ -1,6 +1,7 @@
+import { parseBuildConfig, uploadedFrontendVersion } from "./production-candidate.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseRelease, checkMainAndCI, promote } from "./production-release.mjs";
+import { parseRelease, checkMainAndCI, promote, checkHealth } from "./production-release.mjs";
 
 const sha = "a".repeat(40);
 const version = "aaaaaaaa-0000-4000-8000-000000000000";
@@ -20,7 +21,6 @@ function fixture(service = "frontend", options = {}) {
     GITHUB_TRIGGERING_ACTOR: "one",
     GITHUB_SHA: sha,
     LOGEEK_RELEASE_SERVICE: service,
-    LOGEEK_VERSION_ID: version,
     LOGEEK_PREVIOUS_VERSION_ID: previous,
     LOGEEK_RELEASE_ENVIRONMENT: "production-" + service,
     LOGEEK_PRODUCTION_DEPLOY_ENABLED: "true",
@@ -49,6 +49,8 @@ function fixture(service = "frontend", options = {}) {
         : [{ type: "assets", name: "ASSETS" }];
   const writes = [];
   let reads = 0;
+  let uploadedTag;
+  const uploads = [];
   const github = async (path) => {
     if (path.endsWith("/git/ref/heads/main")) return { object: { sha: options.main ?? sha } };
     if (path.includes("/actions/workflows/ci.yml/runs?"))
@@ -114,15 +116,33 @@ function fixture(service = "frontend", options = {}) {
         name: options.worker ?? release.worker,
         id: env.CLOUDFLARE_WORKER_ID,
       };
-    const id = path.split("/").at(-1);
+    const id = path.endsWith("/versions/latest") ? version : path.split("/").at(-1);
     return {
       id,
       compatibility_date: "2026-03-01",
       bindings: options.drift && id === version ? [] : bindings,
-      annotations: { "workers/tag": options.tag ?? sha },
+      annotations: { "workers/tag": options.tag ?? uploadedTag },
     };
   };
-  return { release, env, github, cloudflare, writes, log() {} };
+  return {
+    release,
+    env,
+    github,
+    cloudflare,
+    writes,
+    uploads,
+    log() {},
+    upload: async (selected, tag) => {
+      assert.equal(selected.sha, sha);
+      if (options.uploadFailure) throw new Error("candidate upload failed");
+      uploadedTag = tag;
+      uploads.push(tag);
+      return options.invalidReceipt ? previous : version;
+    },
+    probe: async () => {
+      if (options.smokeFailure) throw new Error("HTTP 503");
+    },
+  };
 }
 
 for (const service of ["bot", "backend", "frontend"]) {
@@ -149,7 +169,7 @@ test("only canonical main manual first attempt can start", () => {
     { GITHUB_REPOSITORY: "fork/repo" },
     { GITHUB_EVENT_NAME: "push" },
     { LOGEEK_RELEASE_SERVICE: "__proto__" },
-    { LOGEEK_VERSION_ID: previous },
+    { LOGEEK_PREVIOUS_VERSION_ID: "not-a-uuid" },
   ])
     assert.throws(() => parseRelease({ ...ctx.env, ...vars }));
 });
@@ -183,7 +203,7 @@ for (const [name, options, message] of [
   ["settings drift", { drift: true }, /settings differ/],
   ["CI failed", { ci: "failure" }, /No successful/],
   ["main changed", { main: "other-sha" }, /main moved/],
-  ["wrong tag", { tag: "other-sha" }, /not tagged/],
+  ["wrong tag", { tag: "other-sha" }, /latest version/],
 ]) {
   test(name + " fails before any write", async () => {
     const ctx = fixture("frontend", options);
@@ -202,4 +222,83 @@ test("ambiguous readback does not retry promotion", async () => {
   const ctx = fixture("frontend", { readbackFailure: true });
   await assert.rejects(promote(ctx.release, ctx), /not verified/);
   assert.equal(ctx.writes.length, 1);
+});
+
+test("uploaded version must be the candidate from this exact workflow run", async () => {
+  const ctx = fixture("frontend");
+  await promote(ctx.release, ctx);
+  assert.deepEqual(ctx.uploads, ["ci-" + sha + "-15"]);
+  assert.equal(ctx.writes[0].body.versions[0].version_id, version);
+});
+test("failed candidate upload never moves traffic", async () => {
+  const ctx = fixture("frontend", { uploadFailure: true });
+  await assert.rejects(promote(ctx.release, ctx), /upload failed/);
+  assert.deepEqual(ctx.writes, []);
+});
+test("post-deploy health failure reports the previous version without retry or rollback", async () => {
+  const ctx = fixture("frontend", { smokeFailure: true });
+  await assert.rejects(
+    promote(ctx.release, ctx),
+    (e) => e.message.includes(previous) && e.message.includes("health check failed"),
+  );
+  assert.equal(ctx.writes.length, 1);
+});
+test("read-only probes check health, CORS and page, and unsigned Bot rejection", async () => {
+  let seen = [];
+  const request = async (url, init) => {
+    const path = new URL(url).pathname;
+    seen.push(path);
+    if (path === "/health") return Response.json({ ok: true });
+    if (path === "/api/posts")
+      return Response.json(
+        { posts: [] },
+        { headers: { "Access-Control-Allow-Origin": init.headers.Origin } },
+      );
+    if (path === "/interactions") {
+      assert.equal(init.method, "POST");
+      assert.equal(init.body, "{}");
+      return new Response(null, { status: 401 });
+    }
+    return new Response("<html>LOG</html>", { headers: { "Content-Type": "text/html" } });
+  };
+  for (const role of ["backend", "frontend", "bot"]) await checkHealth(role, request);
+  assert.deepEqual(seen, ["/health", "/api/posts", "/", "/interactions"]);
+  await assert.rejects(
+    checkHealth("frontend", async () => Response.json({ posts: [] })),
+    /cannot read/,
+  );
+  await assert.rejects(
+    checkHealth("backend", async () => Response.json({ ok: false })),
+    /not ok/,
+  );
+});
+
+test("a newer candidate not returned by this upload cannot be deployed", async () => {
+  const ctx = fixture("frontend", { invalidReceipt: true });
+  await assert.rejects(promote(ctx.release, ctx), /latest version/);
+  assert.equal(ctx.writes.length, 0);
+});
+test("candidate settings cannot install hooks, target test services, or include schema migrations", () => {
+  const releases = Object.fromEntries(
+    ["bot", "backend", "frontend"].map((service) => [service, fixture(service).release]),
+  );
+  const bot = {
+    name: releases.bot.worker,
+    main: "src/worker.ts",
+    compatibility_date: "2026-03-01",
+    services: [{ binding: "BACKEND", service: "logeek-backend-staging" }],
+  };
+  assert.deepEqual(parseBuildConfig(JSON.stringify(bot), releases.bot), bot);
+  for (const change of [
+    { build: { command: "anything" } },
+    { main: "some-other-file.js" },
+    { migrations: [] },
+    { services: [{ binding: "BACKEND", service: "logeek-team-test-backend" }] },
+  ])
+    assert.throws(() => parseBuildConfig(JSON.stringify({ ...bot, ...change }), releases.bot));
+  assert.equal(
+    uploadedFrontendVersion("Uploaded frontend\nWorker Version ID: " + version + "\n"),
+    version,
+  );
+  assert.throws(() => uploadedFrontendVersion("Current Version ID: " + version));
 });

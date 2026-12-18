@@ -1,5 +1,6 @@
 import { appendFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { uploadFromCheckout } from "./production-candidate.mjs";
 
 const repository = "yakinikuningen2/circle_battle_stage-igonoito";
 const repoPath = "/repos/" + repository;
@@ -26,7 +27,6 @@ function sorted(value) {
 export function parseRelease(env) {
   const service = env.LOGEEK_RELEASE_SERVICE;
   const sha = env.GITHUB_SHA;
-  const version = env.LOGEEK_VERSION_ID;
   const previous = env.LOGEEK_PREVIOUS_VERSION_ID;
   requireCheck(
     env.GITHUB_REPOSITORY === repository &&
@@ -37,10 +37,7 @@ export function parseRelease(env) {
   );
   requireCheck(Object.hasOwn(targets, service), "Unknown Worker selection");
   requireCheck(
-    /^[a-f0-9]{40}$/.test(sha ?? "") &&
-      uuid.test(version ?? "") &&
-      uuid.test(previous ?? "") &&
-      version !== previous,
+    /^[a-f0-9]{40}$/.test(sha ?? "") && uuid.test(previous ?? ""),
     "Invalid commit or version IDs",
   );
   return {
@@ -48,7 +45,6 @@ export function parseRelease(env) {
     worker: targets[service],
     environment: "production-" + service,
     sha,
-    version,
     previous,
   };
 }
@@ -156,7 +152,10 @@ const serves = (d, version) =>
   d.deployments[0].versions[0].version_id === version &&
   d.deployments[0].versions[0].percentage === 100;
 
-export async function promote(release, { github, cloudflare, env, log = console.log }) {
+export async function promote(
+  release,
+  { github, cloudflare, env, upload, probe = checkHealth, log = console.log },
+) {
   await checkReview(release, github, env);
   const account = env.CLOUDFLARE_ACCOUNT_ID;
   const workerId = env.CLOUDFLARE_WORKER_ID;
@@ -176,13 +175,21 @@ export async function promote(release, { github, cloudflare, env, log = console.
     serves(await cloudflare(deployPath), release.previous),
     "Active version does not match expected 100%; do not replace a split",
   );
-  const candidate = await cloudflare(versionPath + "/versions/" + release.version);
   const original = await cloudflare(versionPath + "/versions/" + release.previous);
+  requireCheck(original?.id === release.previous, "Could not read rollback version");
+  await checkMainAndCI(release, github);
+  const tag = "ci-" + release.sha + "-" + env.GITHUB_RUN_ID;
+  // Upload is created in this approved invocation, from its exact checkout.
+  // No user-supplied candidate UUID can reach the deployment API.
+  const uploadedId = await upload(release, tag, original);
+  const candidate = await cloudflare(versionPath + "/versions/latest");
+  const version = candidate?.id;
   requireCheck(
-    candidate?.id === release.version &&
-      original?.id === release.previous &&
-      candidate.annotations?.["workers/tag"] === release.sha,
-    "Candidate version is not tagged with the tested main SHA",
+    uuid.test(version ?? "") &&
+      version === uploadedId &&
+      version !== release.previous &&
+      candidate.annotations?.["workers/tag"] === tag,
+    "The latest version isn't the candidate uploaded by this run; no traffic changed",
   );
   const next = configOf(candidate);
   requireCheck(
@@ -211,17 +218,69 @@ export async function promote(release, { github, cloudflare, env, log = console.
     serves(await cloudflare(deployPath), release.previous),
     "Active Worker changed during preflight",
   );
-  log("Requested promotion " + release.worker + ": " + release.previous + " -> " + release.version);
-  // The sole remote write in this workflow. Never retry automatically.
+  log("Requested promotion " + release.worker + ": " + release.previous + " -> " + version);
+  // Never retry the traffic change automatically.
   await cloudflare(deployPath, {
     strategy: "percentage",
-    versions: [{ version_id: release.version, percentage: 100 }],
+    versions: [{ version_id: version, percentage: 100 }],
   });
   requireCheck(
-    serves(await cloudflare(deployPath), release.version),
+    serves(await cloudflare(deployPath), version),
     "Promotion submitted, but active version is not verified; check Cloudflare before retrying",
   );
-  log("Verified active version " + release.version + "; rollback reference " + release.previous);
+  try {
+    await probe(release.service);
+  } catch {
+    throw new Error(
+      "Version " +
+        version +
+        " is active, but the health check failed. Previous version: " +
+        release.previous +
+        ". Review or roll back via the approved process. No automatic retry.",
+    );
+  }
+  log("Verified active version and health " + version + "; rollback reference " + release.previous);
+}
+
+const origins = Object.fromEntries(
+  Object.entries(targets).map(([k, v]) => [k, "https://" + v + ".ikumi-w0613.workers.dev"]),
+);
+export async function checkHealth(service, request = fetch) {
+  const options = { redirect: "error", cache: "no-store", signal: AbortSignal.timeout(10000) };
+  if (service === "bot") {
+    const r = await request(origins.bot + "/interactions", {
+      ...options,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    requireCheck(r.status === 401, "Bot signature gate did not respond as expected");
+    return;
+  }
+  const backend = service === "backend" ? "/health" : "/api/posts";
+  const result = await request(origins.backend + backend, {
+    ...options,
+    ...(service === "frontend" ? { headers: { Origin: origins.frontend } } : {}),
+  });
+  requireCheck(
+    result.ok && result.headers.get("Content-Type")?.includes("application/json"),
+    "Backend JSON endpoint unavailable",
+  );
+  const data = await result.json();
+  if (service === "backend") {
+    requireCheck(data?.ok === true, "Backend health status was not ok");
+  } else {
+    requireCheck(
+      result.headers.get("Access-Control-Allow-Origin") === origins.frontend &&
+        Array.isArray(data?.posts),
+      "Frontend cannot read the work list",
+    );
+    const page = await request(origins.frontend + "/", options);
+    requireCheck(
+      page.ok && page.headers.get("Content-Type")?.includes("text/html"),
+      "Frontend home unavailable",
+    );
+  }
 }
 
 function httpApi(base, token, cf = false) {
@@ -264,6 +323,7 @@ async function main(env, mode) {
     github,
     env,
     cloudflare: httpApi("https://api.cloudflare.com/client/v4", env.CLOUDFLARE_API_TOKEN, true),
+    upload: (selected, tag, active) => uploadFromCheckout(selected, tag, active, env),
   });
 }
 
