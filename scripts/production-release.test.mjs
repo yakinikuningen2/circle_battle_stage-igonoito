@@ -7,8 +7,11 @@ const sha = "a".repeat(40);
 const version = "aaaaaaaa-0000-4000-8000-000000000000";
 const previous = "bbbbbbbb-0000-4000-8000-000000000000";
 const repo = "yakinikuningen2/circle_battle_stage-igonoito";
-const deployment = (versionId, percentage = 100) => ({
-  deployments: [{ versions: [{ version_id: versionId, percentage }] }],
+const initialId = "cccccccc-0000-4000-8000-000000000000";
+const releaseId = "dddddddd-0000-4000-8000-000000000000";
+const manualId = "eeeeeeee-0000-4000-8000-000000000000";
+const deployment = (versionId, percentage = 100, id = initialId) => ({
+  deployments: [{ id, versions: [{ version_id: versionId, percentage }] }],
 });
 function fixture(service = "frontend", options = {}) {
   const env = {
@@ -49,6 +52,7 @@ function fixture(service = "frontend", options = {}) {
         : [{ type: "assets", name: "ASSETS" }];
   const writes = [];
   let reads = 0;
+  let afterReads = 0;
   let uploadedTag;
   const uploads = [];
   const github = async (path) => {
@@ -101,14 +105,22 @@ function fixture(service = "frontend", options = {}) {
   const cloudflare = async (path, body) => {
     if (body) {
       writes.push({ path, body });
-      return { id: "fake-deployment" };
+      return { id: releaseId };
     }
     if (path.endsWith("/deployments")) {
-      if (writes.length) return deployment(options.readbackFailure ? previous : version);
+      if (writes.length) {
+        afterReads++;
+        return deployment(
+          options.readbackFailure ? previous : version,
+          100,
+          options.outsideWrite && afterReads > 1 ? manualId : releaseId,
+        );
+      }
       reads++;
       return deployment(
         options.activeDrift && reads > 1 ? version : previous,
         options.split ? 50 : 100,
+        options.sameVersionManualDeploy && reads > 1 ? manualId : initialId,
       );
     }
     if (path.endsWith("/workers/approved-worker-id"))
@@ -252,7 +264,11 @@ test("read-only probes check health, CORS and page, and unsigned Bot rejection",
     if (path === "/api/posts")
       return Response.json(
         { posts: [] },
-        { headers: { "Access-Control-Allow-Origin": init.headers.Origin } },
+        {
+          headers: init.headers?.Origin
+            ? { "Access-Control-Allow-Origin": init.headers.Origin }
+            : {},
+        },
       );
     if (path === "/interactions") {
       assert.equal(init.method, "POST");
@@ -262,7 +278,7 @@ test("read-only probes check health, CORS and page, and unsigned Bot rejection",
     return new Response("<html>LOG</html>", { headers: { "Content-Type": "text/html" } });
   };
   for (const role of ["backend", "frontend", "bot"]) await checkHealth(role, request);
-  assert.deepEqual(seen, ["/health", "/api/posts", "/", "/interactions"]);
+  assert.deepEqual(seen, ["/health", "/api/posts", "/api/posts", "/", "/interactions"]);
   await assert.rejects(
     checkHealth("frontend", async () => Response.json({ posts: [] })),
     /cannot read/,
@@ -301,4 +317,29 @@ test("candidate settings cannot install hooks, target test services, or include 
     version,
   );
   assert.throws(() => uploadedFrontendVersion("Current Version ID: " + version));
+});
+
+test("Backend DB outage cannot pass the smoke check even when health is ok", async () => {
+  const checked = [];
+  await assert.rejects(
+    checkHealth("backend", async (url) => {
+      const path = new URL(url).pathname;
+      checked.push(path);
+      return path === "/health"
+        ? Response.json({ ok: true })
+        : Response.json({ message: "unavailable" }, { status: 503 });
+    }),
+    /work list unavailable/,
+  );
+  assert.deepEqual(checked, ["/health", "/api/posts"]);
+});
+test("a new deployment of the same old version stops promotion", async () => {
+  const ctx = fixture("backend", { sameVersionManualDeploy: true });
+  await assert.rejects(promote(ctx.release, ctx), /changed during preflight/);
+  assert.equal(ctx.writes.length, 0);
+});
+test("a deployment ID change during the probe cannot be reported as successful", async () => {
+  const ctx = fixture("frontend", { outsideWrite: true });
+  await assert.rejects(promote(ctx.release, ctx), /changed during health checks/);
+  assert.equal(ctx.writes.length, 1);
 });

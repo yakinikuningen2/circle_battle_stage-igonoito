@@ -147,10 +147,15 @@ function configOf(v) {
   };
 }
 
-const serves = (d, version) =>
-  d?.deployments?.[0]?.versions?.length === 1 &&
-  d.deployments[0].versions[0].version_id === version &&
-  d.deployments[0].versions[0].percentage === 100;
+const activeDeployment = (d, version) => {
+  const current = d?.deployments?.[0];
+  return uuid.test(current?.id ?? "") &&
+    current?.versions?.length === 1 &&
+    current.versions[0].version_id === version &&
+    current.versions[0].percentage === 100
+    ? current.id
+    : null;
+};
 
 export async function promote(
   release,
@@ -171,8 +176,9 @@ export async function promote(
     worker?.name === release.worker && worker?.id === workerId,
     "Configured Worker does not match the approved production target",
   );
+  const previousDeployment = activeDeployment(await cloudflare(deployPath), release.previous);
   requireCheck(
-    serves(await cloudflare(deployPath), release.previous),
+    previousDeployment,
     "Active version does not match expected 100%; do not replace a split",
   );
   const original = await cloudflare(versionPath + "/versions/" + release.previous);
@@ -215,17 +221,18 @@ export async function promote(
     );
   await checkMainAndCI(release, github);
   requireCheck(
-    serves(await cloudflare(deployPath), release.previous),
+    activeDeployment(await cloudflare(deployPath), release.previous) === previousDeployment,
     "Active Worker changed during preflight",
   );
   log("Requested promotion " + release.worker + ": " + release.previous + " -> " + version);
   // Never retry the traffic change automatically.
-  await cloudflare(deployPath, {
+  const applied = await cloudflare(deployPath, {
     strategy: "percentage",
     versions: [{ version_id: version, percentage: 100 }],
   });
   requireCheck(
-    serves(await cloudflare(deployPath), version),
+    uuid.test(applied?.id ?? "") &&
+      activeDeployment(await cloudflare(deployPath), version) === applied.id,
     "Promotion submitted, but active version is not verified; check Cloudflare before retrying",
   );
   try {
@@ -239,6 +246,10 @@ export async function promote(
         ". Review or roll back via the approved process. No automatic retry.",
     );
   }
+  requireCheck(
+    activeDeployment(await cloudflare(deployPath), version) === applied.id,
+    "Active deployment changed during health checks; inspect Cloudflare before making another change",
+  );
   log("Verified active version and health " + version + "; rollback reference " + release.previous);
 }
 
@@ -257,22 +268,28 @@ export async function checkHealth(service, request = fetch) {
     requireCheck(r.status === 401, "Bot signature gate did not respond as expected");
     return;
   }
-  const backend = service === "backend" ? "/health" : "/api/posts";
-  const result = await request(origins.backend + backend, {
+  if (service === "backend") {
+    const health = await request(origins.backend + "/health", options);
+    requireCheck(
+      health.ok &&
+        health.headers.get("Content-Type")?.includes("application/json") &&
+        (await health.json())?.ok === true,
+      "Backend health status was not ok",
+    );
+  }
+  const workList = await request(origins.backend + "/api/posts", {
     ...options,
     ...(service === "frontend" ? { headers: { Origin: origins.frontend } } : {}),
   });
   requireCheck(
-    result.ok && result.headers.get("Content-Type")?.includes("application/json"),
-    "Backend JSON endpoint unavailable",
+    workList.ok &&
+      workList.headers.get("Content-Type")?.includes("application/json") &&
+      Array.isArray((await workList.json())?.posts),
+    "Backend work list unavailable",
   );
-  const data = await result.json();
-  if (service === "backend") {
-    requireCheck(data?.ok === true, "Backend health status was not ok");
-  } else {
+  if (service === "frontend") {
     requireCheck(
-      result.headers.get("Access-Control-Allow-Origin") === origins.frontend &&
-        Array.isArray(data?.posts),
+      workList.headers.get("Access-Control-Allow-Origin") === origins.frontend,
       "Frontend cannot read the work list",
     );
     const page = await request(origins.frontend + "/", options);
