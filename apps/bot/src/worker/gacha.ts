@@ -143,7 +143,7 @@ export function gachaPanel(
       );
     } else {
       lines.push(
-        "`/register challenge:True` でこのお題と作品を紐付けると解放されます。公開済み（published）の作品を登録してください。",
+        "`/register` で「お題の作品として公開・挑戦完了」を選び、作品を登録すると次のお題を引けます。",
       );
       components.push(row(button("リタイア", "confirm", style.DANGER)));
     }

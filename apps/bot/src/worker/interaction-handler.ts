@@ -997,6 +997,27 @@ export const createBotApp = (
         const legacyComplete = interaction.data.options?.some(
           (o) => o.name === "challenge" && o.value === true,
         );
+        const ordinaryChoices = (
+          active: Awaited<ReturnType<typeof lookupRegisterChallenge>>,
+          unavailable = false,
+        ) => {
+          const choice = buildRegisterStatusChoices(active, userId, nowMs());
+          return c.json(
+            {
+              type: INTERACTION_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE,
+              data: {
+                ...choice,
+                content: unavailable
+                  ? "挑戦状況を確認できなかったため、お題なしで登録できます。お題に紐付ける場合は時間をおいて /register を実行し直してください。\n" +
+                    choice.content
+                  : choice.content,
+                flags: EPHEMERAL_FLAG,
+                allowed_mentions: { parse: [] },
+              },
+            },
+            200,
+          );
+        };
         try {
           const challenge = await lookupRegisterChallenge(userId, binding);
           if (legacyComplete && !challenge)
@@ -1031,15 +1052,9 @@ export const createBotApp = (
               },
               200,
             );
-          const choice = buildRegisterStatusChoices(challenge, userId, nowMs());
-          return c.json(
-            {
-              type: INTERACTION_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE,
-              data: { ...choice, flags: EPHEMERAL_FLAG, allowed_mentions: { parse: [] } },
-            },
-            200,
-          );
+          return ordinaryChoices(challenge);
         } catch {
+          if (!legacyComplete && !teamOption.team) return ordinaryChoices(null, true);
           return c.json(buildEphemeralMessageResponse(registerChallengeUnavailable), 200);
         }
       }
@@ -1164,9 +1179,12 @@ export const createBotApp = (
         if (!binding)
           return c.json(buildEphemeralMessageResponse(registerChallengeUnavailable), 200);
         try {
-          const active = await lookupRegisterChallenge(choice.owner, binding);
-          if ((active?.id ?? undefined) !== choice.activeId)
-            return c.json(buildEphemeralMessageResponse(registerChallengeStale), 200);
+          // Only a choice that completes a challenge is tied to its current state.
+          if (choice.mode === "c") {
+            const active = await lookupRegisterChallenge(choice.owner, binding);
+            if (active?.id !== choice.activeId)
+              return c.json(buildEphemeralMessageResponse(registerChallengeStale), 200);
+          }
           return c.json(
             {
               type: INTERACTION_RESPONSE_TYPE.MODAL,

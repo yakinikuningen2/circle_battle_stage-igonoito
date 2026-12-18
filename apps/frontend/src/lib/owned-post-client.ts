@@ -1,4 +1,9 @@
-import { postResponseSchema, type PostResponse, type PostTeam } from "@logeek/shared";
+import {
+  postResponseSchema,
+  postTeamSchema,
+  type PostResponse,
+  type PostTeam,
+} from "@logeek/shared";
 import { makeLogAuthClient, sessionChangeKey } from "./log-auth-client";
 
 export type EditablePost = Pick<PostResponse, "title" | "comment" | "url"> & {
@@ -18,6 +23,40 @@ function readPost(raw: unknown, id: string): PostResponse | null {
 
 export function editablePostFields({ title, comment, url, team }: PostResponse): EditablePost {
   return { title, comment, url, ...(team ? { team } : {}) };
+}
+
+export type TeamEditFields = { teamName: string; teamMembers: string };
+
+export function teamEditFields(team: EditablePost["team"]): TeamEditFields {
+  return { teamName: team?.name ?? "", teamMembers: team?.members.join("\n") ?? "" };
+}
+
+export function buildTeamEditPatch(
+  original: EditablePost["team"],
+  draft: TeamEditFields,
+): { ok: true; patch: Pick<EditablePost, "team"> } | { ok: false; message: string } {
+  const initial = teamEditFields(original);
+  if (draft.teamName === initial.teamName && draft.teamMembers === initial.teamMembers)
+    return { ok: true, patch: {} };
+  const name = draft.teamName.trim();
+  const members = draft.teamMembers
+    .split(/\r?\n/)
+    .map((row) => row.trim())
+    .filter(Boolean);
+  let team: PostTeam | null = null;
+  if (name || members.length) {
+    const parsed = postTeamSchema.safeParse({ name, members });
+    if (!parsed.success)
+      return {
+        ok: false,
+        message: parsed.error.issues[0]?.message ?? "チーム情報を確認してください。",
+      };
+    team = parsed.data;
+  }
+  return {
+    ok: true,
+    patch: JSON.stringify(team) === JSON.stringify(original ?? null) ? {} : { team },
+  };
 }
 
 function notifyHeader() {

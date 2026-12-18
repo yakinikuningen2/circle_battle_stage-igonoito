@@ -1030,7 +1030,71 @@ describe("PoC-2 Discord HTTP Interaction Worker", () => {
         else expect(body).not.toHaveProperty("challengeId");
         expect(await result.res.json()).toMatchObject({ type: 5, data: { flags: EPHEMERAL_FLAG } });
       }
-      expect(backend).toHaveBeenCalledTimes(4);
+      expect(backend).toHaveBeenCalledTimes(2);
+    });
+
+    it("挑戦の照会が失敗しても、お題なしならフォームを開いて登録できる", async () => {
+      const app = createBotApp({
+        nowMs: () => FIXED_NOW_MS,
+        discordRestClient: {
+          editOriginalResponse: vi.fn(),
+          sendPublicFollowUp: vi.fn(),
+          getOriginalContent: vi.fn().mockResolvedValue(""),
+        },
+      });
+      const submit = buildModalSubmitPayload();
+      const offline = vi.fn(async () => new Response(null, { status: 503 }));
+      const env = makeEnv(offline);
+      const send = (payload: unknown) => postSigned(app, JSON.stringify(payload), env);
+      const slash = {
+        ...submit,
+        type: INTERACTION_TYPE.APPLICATION_COMMAND,
+        data: { name: "register", type: 1 },
+      };
+      const chooser = await (await send(slash)).res.json();
+      expect(chooser).toMatchObject({
+        type: 4,
+        data: { flags: EPHEMERAL_FLAG, content: expect.stringContaining("お題なしで登録できます") },
+      });
+      const buttons = chooser.data.components[0].components;
+      expect(buttons.map((b: { label: string }) => b.label)).toEqual(["開発中", "公開済み"]);
+      const click = (custom_id: string) =>
+        send({
+          ...submit,
+          type: INTERACTION_TYPE.MESSAGE_COMPONENT,
+          data: { custom_id, component_type: DISCORD_COMPONENT_TYPE.BUTTON },
+        });
+      const modal = await (await click(buttons[1].custom_id)).res.json();
+      expect(modal.type).toBe(9);
+      expect(offline).toHaveBeenCalledOnce();
+      // A prior "complete challenge" choice must still fail closed when the state is unknown.
+      const completionId =
+        "reg-status:c:" +
+        TEST_USER_ID +
+        ":" +
+        crypto.randomUUID() +
+        ":" +
+        (FIXED_NOW_MS + 2_000).toString(36);
+      expect(await (await click(completionId)).res.json()).toMatchObject({
+        type: 4,
+        data: { content: expect.stringContaining("挑戦状況を確認できません") },
+      });
+      const write = vi.fn(async (_: RequestInfo | URL, _init?: RequestInit) =>
+        Response.json({ error: { code: "CONFLICT", message: "duplicate" } }, { status: 409 }),
+      );
+      const result = await postSigned(
+        app,
+        JSON.stringify({
+          ...submit,
+          data: { ...submit.data, custom_id: modal.data.custom_id },
+        }),
+        makeEnv(write),
+      );
+      await result.flush();
+      expect(write).toHaveBeenCalledOnce();
+      const body = JSON.parse(String(write.mock.calls[0]?.[1]?.body));
+      expect(body.status).toBe("published");
+      expect(body).not.toHaveProperty("challengeId");
     });
 
     it("他人・別アプリ・別チャンネル・期限切れを拒否し、途中で変わったお題を開かない", async () => {

@@ -1,3 +1,4 @@
+import { buildTeamEditPatch, teamEditFields } from "./owned-post-client";
 import { afterEach, expect, it, vi } from "vitest";
 import { loadOwnedPostForEditing, saveOwnedPostForEditing } from "./owned-post-client";
 import { forwardOwnedPost } from "./owned-post-proxy";
@@ -237,4 +238,27 @@ it("never retries a PATCH and requires confirmation from the expected post", asy
     "/api/me/posts/" + id,
     expect.objectContaining({ method: "PATCH", body: '{"title":"作品"}', redirect: "error" }),
   );
+});
+
+it("does not rewrite team names when only other post fields are edited", () => {
+  const original = { name: "Team", members: ["Surname, Given", "山田、花子", "A，B"] };
+  expect(buildTeamEditPatch(original, teamEditFields(original))).toEqual({ ok: true, patch: {} });
+});
+
+it("splits team members only on line breaks, and clears the team only when both inputs are empty", () => {
+  const original = { name: "Team", members: ["Surname, Given"] };
+  expect(
+    buildTeamEditPatch(original, {
+      teamName: " Team ",
+      teamMembers: "Surname, Given\r\n山田、花子\n A，B ",
+    }),
+  ).toEqual({
+    ok: true,
+    patch: { team: { name: "Team", members: ["Surname, Given", "山田、花子", "A，B"] } },
+  });
+  expect(buildTeamEditPatch(original, { teamName: "", teamMembers: "" })).toEqual({
+    ok: true,
+    patch: { team: null },
+  });
+  expect(buildTeamEditPatch(original, { teamName: "", teamMembers: "A" }).ok).toBe(false);
 });

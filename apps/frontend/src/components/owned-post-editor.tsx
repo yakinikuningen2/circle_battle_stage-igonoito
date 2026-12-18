@@ -1,16 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { postUrlInputSchema, TEAM_NAME_MAX_LENGTH, type PostResponse } from "@logeek/shared";
 import {
-  postTeamSchema,
-  postUrlInputSchema,
-  TEAM_NAME_MAX_LENGTH,
-  type PostResponse,
-} from "@logeek/shared";
-import {
+  buildTeamEditPatch,
   editablePostFields,
   loadOwnedPostForEditing,
   saveOwnedPostForEditing,
+  teamEditFields,
+  type TeamEditFields,
   type EditablePost,
   type LoadResult,
   type SaveFailure,
@@ -27,10 +25,7 @@ const SAVE_MESSAGES: Record<SaveFailure, string> = {
     "保存結果を確認できませんでした。再送信する前にページを再読み込みして、変更が反映されているか確認してください。",
 };
 
-type EditorDraft = Pick<EditablePost, "title" | "comment" | "url"> & {
-  teamName: string;
-  teamMembers: string;
-};
+type EditorDraft = Pick<EditablePost, "title" | "comment" | "url"> & TeamEditFields;
 
 type DrawerEditor = {
   onSaved?: (post: PostResponse) => void;
@@ -117,22 +112,12 @@ export function OwnedPostEditor({ postId, drawer }: { postId: string; drawer?: D
       setError("タイトルは100文字、紹介文は500文字以内で入力してください。");
       return;
     }
-    const members = draft.teamMembers
-      .split(/[\r\n,、，]+/u)
-      .map((name) => name.trim())
-      .filter(Boolean);
-    const name = draft.teamName.trim();
-    let team: EditablePost["team"] = null;
-    if (name || members.length) {
-      const parsedTeam = postTeamSchema.safeParse({ name, members });
-      if (!parsedTeam.success) {
-        setError(parsedTeam.error.issues[0]?.message ?? "チーム情報を確認してください。");
-        return;
-      }
-      team = parsedTeam.data;
+    const team = buildTeamEditPatch(original.team, draft);
+    if (!team.ok) {
+      setError(team.message);
+      return;
     }
-    const change: Partial<EditablePost> = {};
-    if (JSON.stringify(team) !== JSON.stringify(original.team ?? null)) change.team = team;
+    const change: Partial<EditablePost> = { ...team.patch };
     if (draft.title.trim() !== original.title) change.title = draft.title.trim();
     if (draft.comment !== original.comment) change.comment = draft.comment;
     if (url !== original.url) change.url = url;
@@ -181,8 +166,7 @@ export function OwnedPostEditor({ postId, drawer }: { postId: string; drawer?: D
                 setNotice("");
                 setDraft({
                   ...original,
-                  teamName: original.team?.name ?? "",
-                  teamMembers: original.team?.members.join("\n") ?? "",
+                  ...teamEditFields(original.team),
                 });
               }}
             >
@@ -245,7 +229,7 @@ export function OwnedPostEditor({ postId, drawer }: { postId: string; drawer?: D
                   onChange={(event) => setDraft({ ...draft, teamMembers: event.target.value })}
                 />
                 <span className="muted text-sm">
-                  改行・読点・カンマで区切って、最大10人分。作品ページに公開してよい表示名だけ入力してください。
+                  公開してよい表示名を1行に1人ずつ、最大10人まで入力してください。
                 </span>
               </label>
             </div>
