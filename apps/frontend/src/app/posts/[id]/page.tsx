@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import { headers } from "next/headers";
 import { cache } from "react";
 import { PostDetail } from "@/components/post-detail";
 import { fetchPosts } from "@/lib/api-client";
+import { resolveSiteOrigin } from "@/lib/site-metadata";
 import { httpUrlSchema, postIdSchema, type PostResponse } from "@logeek/shared";
 import { notFound } from "next/navigation";
 
@@ -10,24 +10,6 @@ const findPostById = cache(async (id: string): Promise<PostResponse | null> => {
   const posts = await fetchPosts(AbortSignal.timeout(10000));
   return posts.find((item) => item.id.toLowerCase() === id.toLowerCase()) ?? null;
 });
-
-async function resolveSiteOrigin(): Promise<string | null> {
-  const configured = process.env.NEXT_PUBLIC_SITE_URL;
-  if (configured) {
-    const parsed = httpUrlSchema.safeParse(configured);
-    if (parsed.success) return new URL(parsed.data).origin;
-  }
-  try {
-    const requestHeaders = await headers();
-    const host = requestHeaders.get("x-forwarded-host") ?? requestHeaders.get("host");
-    if (!host) return null;
-    const proto = requestHeaders.get("x-forwarded-proto") === "http" ? "http" : "https";
-    const parsed = httpUrlSchema.safeParse(`${proto}://${host}`);
-    return parsed.success ? new URL(parsed.data).origin : null;
-  } catch {
-    return null;
-  }
-}
 
 export async function generateMetadata({
   params,
