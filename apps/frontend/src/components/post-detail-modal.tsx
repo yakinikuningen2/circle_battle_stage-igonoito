@@ -192,7 +192,6 @@ export function PostDetailModal({
       />
       <div ref={panelRef} className="detail-panel">
         <div className="detail-head">
-          <span className="font-mono text-[11px] text-cyan">WORK DETAIL</span>
           <button
             ref={closeButtonRef}
             type="button"
@@ -288,7 +287,7 @@ export function PostDetailModal({
               </svg>
             </span>
             <span className="project-destination">
-              <strong>作品を開く</strong>
+              <strong>作品を見る</strong>
               <span className="detail-address">{safeUrl.data}</span>
             </span>
             <svg

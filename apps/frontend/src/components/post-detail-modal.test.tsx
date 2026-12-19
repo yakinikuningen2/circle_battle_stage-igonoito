@@ -51,7 +51,7 @@ describe("PostDetailModal", () => {
     expect(html).toContain("<svg");
     expect(html).not.toContain("画像なし");
     expect(html).not.toContain("javascript:");
-    expect(html).not.toContain("作品を開く");
+    expect(html).not.toContain("作品を見る");
     expect(html).not.toContain(`href="/posts/${post.id}"`);
     expect(html).toContain("Kento");
     expect(html).toContain('href="https://github.com/kento-dev"');

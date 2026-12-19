@@ -33,16 +33,15 @@ export function SiteHeader() {
               >
                 作品一覧
               </Link>
-              {signedIn && (
-                <LogGacha
-                  onAuthRejected={onAuthRejected}
-                  onStarted={(challenge) => {
-                    window.dispatchEvent(
-                      new CustomEvent(WEB_CHALLENGE_STARTED_EVENT, { detail: challenge }),
-                    );
-                  }}
-                />
-              )}
+              <LogGacha
+                showLauncher={signedIn}
+                onAuthRejected={onAuthRejected}
+                onStarted={(challenge) => {
+                  window.dispatchEvent(
+                    new CustomEvent(WEB_CHALLENGE_STARTED_EVENT, { detail: challenge }),
+                  );
+                }}
+              />
               <Link
                 className="header-nav-item"
                 href="/graph"
