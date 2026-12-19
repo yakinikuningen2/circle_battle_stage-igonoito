@@ -7,13 +7,15 @@ import {
   webGachaDraftResponseSchema,
   type WebGachaDraftResponse,
 } from "@logeek/shared";
-import { useEffect, useId, useRef, useState } from "react";
-import { makeLogAuthClient, type LogAuthSession } from "@/lib/log-auth-client";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { guestSession, makeLogAuthClient, type LogAuthSession } from "@/lib/log-auth-client";
 import { cancelGachaResume, readGachaResume, requestGachaResume } from "@/lib/log-gacha-resume";
 import { Button } from "./ui/button";
 import { LogGachaCatalog } from "./log-gacha-catalog";
 import { LogGachaMachine } from "./log-gacha-machine";
 import styles from "./log-gacha.module.css";
+
+export const OPEN_LOG_GACHA_EVENT = "logeek:open-gacha";
 
 const accountClient = makeLogAuthClient();
 const labels = { theme: "テーマ", format: "制作形式", rule: "追加条件" };
@@ -72,13 +74,15 @@ function GachaLoginLink() {
 export function LogGacha({
   onStarted,
   onAuthRejected,
+  showLauncher = true,
 }: {
   onStarted: (challenge: PublicChallenge) => void;
   onAuthRejected: (message: string) => void;
+  showLauncher?: boolean;
 }) {
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
-  const launcher = useRef<HTMLButtonElement>(null);
+  const opener = useRef<HTMLButtonElement | null>(null);
   const capsule = useRef<HTMLButtonElement>(null);
   const resultTitle = useRef<HTMLHeadingElement>(null);
   const audio = useRef<AudioContext | null>(null);
@@ -92,7 +96,7 @@ export function LogGacha({
   const [account, setAccount] = useState<LogAuthSession | "loading" | "unknown">("loading");
   const [message, setMessage] = useState("");
 
-  async function checkAccount() {
+  const checkAccount = useCallback(async () => {
     const generation = epoch.current;
     setAccount("loading");
     try {
@@ -101,17 +105,30 @@ export function LogGacha({
     } catch {
       if (generation === epoch.current) setAccount("unknown");
     }
-  }
-  async function open() {
-    if (!dialog.current || dialog.current.open) return;
-    cancelGachaResume(window);
-    setDraft(undefined);
-    setPhase("idle");
-    setMessage("");
-    setStarted(false);
-    dialog.current.showModal();
-    await checkAccount();
-  }
+  }, []);
+  const open = useCallback(
+    async (trigger: HTMLButtonElement) => {
+      if (!dialog.current || dialog.current.open) return;
+      opener.current = trigger;
+      cancelGachaResume(window);
+      setDraft(undefined);
+      setPhase("idle");
+      setMessage("");
+      setStarted(false);
+      dialog.current.showModal();
+      await checkAccount();
+    },
+    [checkAccount],
+  );
+  useEffect(() => {
+    const openFromGallery = (event: Event) => {
+      if (event instanceof CustomEvent && event.detail instanceof HTMLButtonElement) {
+        void open(event.detail);
+      }
+    };
+    window.addEventListener(OPEN_LOG_GACHA_EVENT, openFromGallery);
+    return () => window.removeEventListener(OPEN_LOG_GACHA_EVENT, openFromGallery);
+  }, [open]);
   // Keep the page (and the account's status notice) reachable until the
   // existing Discord session has actually been confirmed.
   useEffect(() => {
@@ -176,6 +193,8 @@ export function LogGacha({
   function failed(error: unknown, fallback: string) {
     if (error instanceof GachaError) {
       if (error.status === 401 || error.status === 403) {
+        setAccount(guestSession);
+        setMessage(error.message);
         onAuthRejected(error.message);
         return;
       }
@@ -223,16 +242,17 @@ export function LogGacha({
   }
 
   return (
-    <div className={styles.launch}>
-      <button
-        ref={launcher}
-        type="button"
-        aria-haspopup="dialog"
-        className="header-nav-item"
-        onClick={() => void open()}
-      >
-        お題ガチャ
-      </button>
+    <div className={showLauncher ? styles.launch : styles.dialogOnly}>
+      {showLauncher && (
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          className="header-nav-item"
+          onClick={(event) => void open(event.currentTarget)}
+        >
+          お題ガシャ
+        </button>
+      )}
       <dialog
         ref={dialog}
         className={styles.dialog}
@@ -242,13 +262,14 @@ export function LogGacha({
         }}
         onClose={() => {
           epoch.current++;
-          launcher.current?.focus();
+          if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });
+          opener.current = null;
         }}
       >
         <header className={styles.header}>
           <div>
             <span>LOG / 開発アクティビティ</span>
-            <h2 id={id}>お題ガチャ</h2>
+            <h2 id={id}>お題ガシャ</h2>
           </div>
           <div className={styles.settings}>
             <Button
@@ -351,7 +372,7 @@ export function LogGacha({
         </p>
         {guest && (
           <div className={styles.account}>
-            <span>ガチャを引くには、現役LoGeekメンバーのDiscordログインが必要です。</span>
+            <span>ガシャを引くには、現役LoGeekメンバーのDiscordログインが必要です。</span>
             <GachaLoginLink />
           </div>
         )}
@@ -367,7 +388,7 @@ export function LogGacha({
             disabled={busy}
             onClick={() => void draw()}
           >
-            ガチャを回す
+            ガシャを回す
           </Button>
         )}
         {phase === "revealed" && draft && (

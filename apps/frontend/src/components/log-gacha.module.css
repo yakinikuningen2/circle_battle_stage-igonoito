@@ -1,3 +1,6 @@
+.dialogOnly {
+  display: contents;
+}
 .launch {
   display: flex;
   justify-content: center;

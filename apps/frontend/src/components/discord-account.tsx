@@ -161,9 +161,9 @@ export function DiscordAccount({
             ref={loginLink}
             href="/api/auth/login"
             className={styles.action}
-            aria-label="log：Discordでログイン"
+            aria-label="ログイン：Discordでログイン"
           >
-            log
+            ログイン
           </a>
         )}
       </div>

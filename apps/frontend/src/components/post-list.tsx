@@ -6,34 +6,27 @@ import { publicChallengeSchema, type PublicChallenge, type PostResponse } from "
 import { PostCard } from "@/components/post-card";
 import { PostDetailModal } from "@/components/post-detail-modal";
 import { TagFilter } from "@/components/tag-filter";
+import { OPEN_LOG_GACHA_EVENT } from "./log-gacha";
 import {
   buildGalleryFilterSearch,
   GALLERY_RESET_EVENT,
+  isSameNormalizedTag,
+  normalizeGalleryText,
   parseGalleryFilterSearch,
+  type GalleryTagMatch,
 } from "@/lib/gallery-filters";
 import { PostEvents, WEB_CHALLENGE_STARTED_EVENT } from "@/lib/post-events";
 
 type State =
   { status: "loading" } | { status: "error" } | { status: "success"; posts: PostResponse[] };
 
-const MAX_QUICK_TAG_PILLS = 7;
 export {
   buildGalleryFilterSearch,
   GALLERY_RESET_EVENT,
+  isSameNormalizedTag,
   parseGalleryFilterSearch,
   type GalleryFilterState,
 } from "@/lib/gallery-filters";
-
-function normalizeSearchText(value: string): string {
-  return value.normalize("NFKC").toLocaleLowerCase("ja");
-}
-
-export function isSameNormalizedTag(selectedTag: string, candidateTag: string): boolean {
-  const normalizedSelected = normalizeSearchText(selectedTag).trim();
-  return (
-    normalizedSelected !== "" && normalizedSelected === normalizeSearchText(candidateTag).trim()
-  );
-}
 
 function extractUrlHandle(rawUrl: string | null | undefined): string {
   if (!rawUrl) return "";
@@ -51,7 +44,7 @@ function collectKnownNormalizedTags(posts: readonly PostResponse[]): string[] {
   const unique = new Set<string>();
   for (const post of posts) {
     for (const rawTag of post.tags) {
-      const normalized = normalizeSearchText(rawTag).trim();
+      const normalized = normalizeGalleryText(rawTag).trim();
       if (normalized) unique.add(normalized);
     }
   }
@@ -60,7 +53,7 @@ function collectKnownNormalizedTags(posts: readonly PostResponse[]): string[] {
 }
 
 function parseSearchTokens(query: string, knownTags: readonly string[]): SearchToken[] {
-  const normalized = normalizeSearchText(query).trim();
+  const normalized = normalizeGalleryText(query).trim();
   const tokens: SearchToken[] = [];
   let index = 0;
 
@@ -108,24 +101,23 @@ export function filterPosts(
   posts: PostResponse[],
   query: string,
   status: string,
-  tag = "",
+  tags: readonly string[] = [],
   gachaOnly = false,
+  match: GalleryTagMatch = "all",
 ): PostResponse[] {
   const knownTags = collectKnownNormalizedTags(posts);
   const tokens = parseSearchTokens(query, knownTags);
-  const normalizedSelectedTag = normalizeSearchText(tag).trim();
+  const selected = tags.map((tag) => normalizeGalleryText(tag).trim()).filter(Boolean);
   return posts.filter((post) => {
     if (gachaOnly && !post.prompt) return false;
     if (status !== "all" && post.status !== status) return false;
-    if (
-      normalizedSelectedTag &&
-      !post.tags.some((value) => normalizeSearchText(value).trim() === normalizedSelectedTag)
-    ) {
-      return false;
+    const normalizedTags = post.tags.map((value) => normalizeGalleryText(value).trim());
+    if (selected.length > 0) {
+      const matches = (tag: string) => normalizedTags.includes(tag);
+      if (!(match === "any" ? selected.some(matches) : selected.every(matches))) return false;
     }
     if (tokens.length === 0) return true;
 
-    const normalizedTags = post.tags.map((value) => normalizeSearchText(value).trim());
     const searchableFields = [
       post.title,
       post.author?.displayName ?? "",
@@ -134,7 +126,7 @@ export function filterPosts(
       ...post.tags,
     ]
       .filter(Boolean)
-      .map(normalizeSearchText);
+      .map(normalizeGalleryText);
 
     return tokens.every((token) => {
       if (token.kind === "anyTag") {
@@ -153,34 +145,24 @@ export function getPostTags(posts: PostResponse[]): string[] {
   for (const post of posts) {
     for (const tag of post.tags) {
       const label = tag.trim();
-      const key = normalizeSearchText(label);
+      const key = normalizeGalleryText(label);
       if (key && !tags.has(key)) tags.set(key, label);
     }
   }
   return [...tags.values()].sort((a, b) => a.localeCompare(b, "ja"));
 }
 
-function getQuickFilterTags(posts: PostResponse[]): string[] {
-  const counts = new Map<string, { label: string; count: number }>();
-  for (const post of posts) {
-    for (const tag of post.tags) {
-      const label = tag.trim();
-      const key = normalizeSearchText(label);
-      if (!key) continue;
-      const existing = counts.get(key);
-      if (existing) {
-        existing.count += 1;
-      } else {
-        counts.set(key, { label, count: 1 });
-      }
-    }
+let showedGallery = false;
+
+function revealInitialGallery(grid: HTMLDivElement | null) {
+  if (!grid || showedGallery) return;
+  showedGallery = true;
+  if (
+    !window.matchMedia("(prefers-reduced-motion: reduce)").matches &&
+    typeof grid.animate === "function"
+  ) {
+    grid.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, easing: "ease-out" });
   }
-  return [...counts.values()]
-    .sort((a, b) =>
-      b.count !== a.count ? b.count - a.count : a.label.localeCompare(b.label, "ja"),
-    )
-    .slice(0, MAX_QUICK_TAG_PILLS)
-    .map((entry) => entry.label);
 }
 
 export function PostGrid({
@@ -192,141 +174,40 @@ export function PostGrid({
   finishedId?: string;
   onOpenPost?: (id: string, trigger: HTMLButtonElement) => void;
 }) {
-  const gridRef = useRef<HTMLDivElement>(null);
-  const observerRef = useRef<IntersectionObserver | null>(null);
-
-  const observeNewItems = useCallback(() => {
-    const container = gridRef.current;
-    const observer = observerRef.current;
-    if (!container || !observer) return;
-    for (const item of container.querySelectorAll<HTMLElement>(".orb-item")) {
-      if (!item.classList.contains("entered")) {
-        item.classList.add("waiting");
-        observer.observe(item);
-      }
-    }
-  }, []);
-
-  // スクロール位置に応じて .orb-item の waiting / entered を切り替え、左右スライドインを発火させる
-  useEffect(() => {
-    if (
-      typeof window === "undefined" ||
-      !("IntersectionObserver" in window) ||
-      typeof window.matchMedia !== "function"
-    ) {
-      return;
-    }
-
-    const motionQuery = window.matchMedia("(prefers-reduced-motion: no-preference)");
-    const revealRatio = 0.12;
-    const container = gridRef.current;
-
-    const startObserving = () => {
-      observerRef.current?.disconnect();
-      observerRef.current = null;
-      const currentContainer = gridRef.current;
-      if (!currentContainer) return;
-
-      if (!motionQuery.matches) {
-        for (const item of currentContainer.querySelectorAll<HTMLElement>(".orb-item")) {
-          item.classList.remove("waiting", "entered");
-        }
-        return;
-      }
-
-      const headerHeight = document.querySelector("header")?.offsetHeight ?? 0;
-      const observer = new IntersectionObserver(
-        (entries) => {
-          for (const entry of entries) {
-            const target = entry.target as HTMLElement;
-            if (!entry.isIntersecting) {
-              target.classList.remove("entered");
-              target.classList.add("waiting");
-            } else if (
-              entry.intersectionRatio >= revealRatio ||
-              entry.boundingClientRect.top < window.innerHeight * 0.85
-            ) {
-              target.classList.remove("waiting");
-              target.classList.add("entered");
-            }
-          }
-        },
-        { rootMargin: `-${headerHeight}px 0px 0px 0px`, threshold: [0, revealRatio] },
-      );
-
-      observerRef.current = observer;
-      observeNewItems();
-    };
-
-    startObserving();
-    motionQuery.addEventListener?.("change", startObserving);
-
-    return () => {
-      motionQuery.removeEventListener?.("change", startObserving);
-      observerRef.current?.disconnect();
-      observerRef.current = null;
-      // StrictMode の二重実行等で observer 解除後に .waiting (opacity: 0) が残留するのを防ぐ
-      if (container) {
-        for (const item of container.querySelectorAll<HTMLElement>(".orb-item")) {
-          item.classList.remove("waiting");
-        }
-      }
-    };
-  }, [observeNewItems]);
-
-  useEffect(() => {
-    observeNewItems();
-  }, [posts, observeNewItems]);
-
   return (
-    <>
-      <div
-        ref={gridRef}
-        className="relative py-2 flex flex-col gap-8 md:gap-5"
-        onFocusCapture={(event) => {
-          const item =
-            event.target instanceof HTMLElement
-              ? event.target.closest<HTMLElement>(".orb-item")
-              : null;
-          if (item?.classList.contains("waiting")) {
-            item.classList.remove("waiting");
-            item.classList.add("entered");
-          }
-        }}
+    <div ref={revealInitialGallery} className="works-grid">
+      <svg
+        className="works-spine"
+        preserveAspectRatio="none"
+        viewBox="0 0 160 1800"
+        aria-hidden="true"
       >
-        <svg
-          className="hidden md:block absolute left-1/2 -translate-x-1/2 top-0 bottom-0 w-20 h-full pointer-events-none"
-          preserveAspectRatio="none"
-          viewBox="0 0 160 1800"
-          aria-hidden="true"
-        >
-          <path
-            d="M80 0 C 130 220, 30 420, 80 620 C 130 820, 30 1020, 80 1220 C 130 1420, 30 1620, 80 1800"
-            stroke="#1E3354"
-            strokeWidth="2"
-            fill="none"
-          />
-          <path
-            d="M80 0 C 130 220, 30 420, 80 620 C 130 820, 30 1020, 80 1220 C 130 1420, 30 1620, 80 1800"
-            stroke="#38BDF8"
-            strokeWidth="1.5"
-            strokeDasharray="6 10"
-            fill="none"
-            opacity="0.6"
-          />
-        </svg>
-        {posts.map((post, index) => (
-          <PostCard
-            key={post.id}
-            post={post}
-            index={index}
-            justFinished={post.id === finishedId}
-            showDetail
-            onOpen={onOpenPost ? (trigger) => onOpenPost(post.id, trigger) : undefined}
-          />
-        ))}
-      </div>
-    </>
+        <path
+          d="M80 0 C 130 220, 30 420, 80 620 C 130 820, 30 1020, 80 1220 C 130 1420, 30 1620, 80 1800"
+          stroke="#1E3354"
+          strokeWidth="2"
+          fill="none"
+        />
+        <path
+          d="M80 0 C 130 220, 30 420, 80 620 C 130 820, 30 1020, 80 1220 C 130 1420, 30 1620, 80 1800"
+          stroke="#38BDF8"
+          strokeWidth="1.5"
+          strokeDasharray="6 10"
+          fill="none"
+          opacity="0.6"
+        />
+      </svg>
+      {posts.map((post, index) => (
+        <PostCard
+          key={post.id}
+          post={post}
+          index={index}
+          justFinished={post.id === finishedId}
+          showDetail
+          onOpen={onOpenPost ? (trigger) => onOpenPost(post.id, trigger) : undefined}
+        />
+      ))}
+    </div>
   );
 }
 
@@ -354,26 +235,32 @@ export function PostList() {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<"all" | "published" | "wip">("all");
   const [gachaOnly, setGachaOnly] = useState(false);
-  const [tag, setTag] = useState("");
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [match, setMatch] = useState<GalleryTagMatch>("all");
   const [filtersReady, setFiltersReady] = useState(false);
   const [challenges, setChallenges] = useState<PublicChallenge[]>([]);
   const [completions, setCompletions] = useState<{ id: string; post: PostResponse }[]>([]);
   const finished = completions[0] ?? null;
   const [syncFailed, setSyncFailed] = useState(false);
   const retry = useRef<() => void>(() => {});
-  const resetFilters = useCallback(() => {
-    setGachaOnly(false);
+  const clearConditions = useCallback(() => {
     setQuery("");
-    setTag("");
+    setSelectedTags([]);
+    setMatch("all");
     setStatus("all");
   }, []);
+  const resetFilters = useCallback(() => {
+    setGachaOnly(false);
+    clearConditions();
+  }, [clearConditions]);
 
   useEffect(() => {
     const syncFromLocation = () => {
       const parsed = parseGalleryFilterSearch(window.location.search);
       setQuery(parsed.query);
       setStatus(parsed.status);
-      setTag(parsed.tag);
+      setSelectedTags(parsed.tags);
+      setMatch(parsed.match);
       setGachaOnly(parsed.gachaOnly);
     };
     syncFromLocation();
@@ -389,7 +276,7 @@ export function PostList() {
   useEffect(() => {
     if (!filtersReady) return;
     const nextSearch = buildGalleryFilterSearch(
-      { query, status, tag, gachaOnly },
+      { query, status, tags: selectedTags, match, gachaOnly },
       window.location.search,
     );
     if (window.location.search !== nextSearch) {
@@ -399,7 +286,7 @@ export function PostList() {
         `${window.location.pathname}${nextSearch}${window.location.hash}`,
       );
     }
-  }, [filtersReady, query, status, tag, gachaOnly]);
+  }, [filtersReady, query, status, selectedTags, match, gachaOnly]);
   useEffect(() => {
     if (!finished) return;
     const timeout = setTimeout(() => {
@@ -469,22 +356,25 @@ export function PostList() {
 
   const filtered = useMemo(
     () =>
-      state.status === "success" ? filterPosts(state.posts, query, status, tag, gachaOnly) : [],
-    [state, query, status, tag, gachaOnly],
+      state.status === "success"
+        ? filterPosts(state.posts, query, status, selectedTags, gachaOnly, match)
+        : [],
+    [state, query, status, selectedTags, gachaOnly, match],
   );
   const tags = useMemo(() => (state.status === "success" ? getPostTags(state.posts) : []), [state]);
-  const quickTags = useMemo(
-    () => (state.status === "success" ? getQuickFilterTags(state.posts) : []),
-    [state],
+  const displayedTags = selectedTags.map(
+    (tag) => tags.find((candidate) => isSameNormalizedTag(tag, candidate)) ?? tag,
   );
-  const resolvedSelectedTag = useMemo(
-    () => (tag.trim() ? (tags.find((item) => isSameNormalizedTag(tag, item)) ?? tag) : ""),
-    [tags, tag],
-  );
-  const hasFilters = Boolean(gachaOnly || query || tag || status !== "all");
+  const hasFilters = Boolean(query.trim() || selectedTags.length || status !== "all");
+  const total =
+    state.status !== "success"
+      ? 0
+      : gachaOnly
+        ? state.posts.filter((post) => post.prompt).length
+        : state.posts.length;
 
   return (
-    <main id="main-content" className="shell flex-1 pt-5 pb-12 flex flex-col gap-4">
+    <main id="main-content" className="shell gallery-home flex-1 pb-12 flex flex-col">
       <h1 className="sr-only">LoGeek 作品一覧</h1>
 
       <div className="orbital-controls">
@@ -533,49 +423,36 @@ export function PostList() {
               <option value="wip">開発中</option>
             </select>
 
-            {state.status === "success" && (
-              <span className="orbital-count" aria-live="polite">
-                {filtered.length}件
-              </span>
-            )}
-
-            {hasFilters && (
-              <button type="button" className="orbital-reset-btn" onClick={resetFilters}>
-                条件をリセット
+            {gachaOnly ? (
+              <button
+                type="button"
+                className="gallery-gacha-open"
+                aria-haspopup="dialog"
+                onClick={(event) =>
+                  window.dispatchEvent(
+                    new CustomEvent(OPEN_LOG_GACHA_EVENT, { detail: event.currentTarget }),
+                  )
+                }
+              >
+                お題ガシャを開く
               </button>
+            ) : (
+              hasFilters && (
+                <button type="button" className="orbital-reset-btn" onClick={clearConditions}>
+                  条件をリセット
+                </button>
+              )
             )}
           </div>
         </div>
-        {state.status === "success" && tags.length > 0 && (
-          <div className="flex flex-col items-center gap-2.5 w-full min-w-0">
-            <div className="tech-filters" role="group" aria-label="技術ノードで絞り込み">
-              <button
-                type="button"
-                className="orb-node-btn"
-                aria-pressed={tag === ""}
-                onClick={() => setTag("")}
-              >
-                ALL NODES
-              </button>
-              {quickTags.map((quickTag) => {
-                const isSelected = isSameNormalizedTag(tag, quickTag);
-                return (
-                  <button
-                    key={quickTag}
-                    type="button"
-                    className="orb-node-btn"
-                    aria-pressed={isSelected}
-                    onClick={() => setTag(isSelected ? "" : quickTag)}
-                  >
-                    #{quickTag}
-                  </button>
-                );
-              })}
-            </div>
-            {tags.length > MAX_QUICK_TAG_PILLS && (
-              <TagFilter tags={tags} selectedTag={resolvedSelectedTag} onChange={setTag} />
-            )}
-          </div>
+        {state.status === "success" && (tags.length > 0 || displayedTags.length > 0) && (
+          <TagFilter
+            tags={tags}
+            selectedTags={displayedTags}
+            onChange={setSelectedTags}
+            match={match}
+            onMatchChange={setMatch}
+          />
         )}
       </div>
 
@@ -593,11 +470,15 @@ export function PostList() {
           すべて
         </button>
         <button type="button" aria-pressed={gachaOnly} onClick={() => setGachaOnly(true)}>
-          お題ガチャ作品
+          お題ガシャ作品
         </button>
       </div>
 
       <section id="works" aria-label="作品一覧">
+        <p className="orbital-count gallery-result-count" aria-live="polite">
+          {state.status === "success" &&
+            (filtered.length === total ? `${total}件` : `${total}件中 ${filtered.length}件`)}
+        </p>
         {state.status === "loading" && (
           <p role="status" className="muted text-center py-8">
             作品を読み込んでいます...
@@ -630,12 +511,25 @@ export function PostList() {
           ) : (
             <div className="empty">
               <p>
-                {state.posts.length ? "条件に合う作品がありません。" : "作品はまだありません。"}
+                {!state.posts.length
+                  ? "作品はまだありません。"
+                  : gachaOnly && !total
+                    ? "お題ガシャ作品はまだありません。"
+                    : "条件に合う作品がありません。"}
               </p>
-              {hasFilters && (
-                <button type="button" onClick={resetFilters}>
-                  条件をリセット
-                </button>
+              {hasFilters && total > 0 && (
+                <>
+                  <p className="gallery-empty-hint">
+                    {query.trim()
+                      ? "作品名の一部で検索するか、絞り込みを解除してください。"
+                      : selectedTags.length
+                        ? "選んだタグを減らすか、公開状態を見直してください。"
+                        : "公開状態を「すべて」にすると、開発中と公開中の作品を表示できます。"}
+                  </p>
+                  <button type="button" onClick={clearConditions}>
+                    {gachaOnly ? "絞り込みを解除" : "条件をリセット"}
+                  </button>
+                </>
               )}
             </div>
           ))}

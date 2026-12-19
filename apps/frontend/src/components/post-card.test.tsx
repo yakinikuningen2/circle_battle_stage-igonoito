@@ -87,7 +87,16 @@ describe("PostCard", () => {
     expect(html).not.toContain("/?tag=");
     expect(html).toContain(`href="/posts/${post.id}"`);
     expect(html).not.toContain("詳細を見る");
-    expect(html).toContain("NODE 01");
+    expect(html).not.toContain("NODE ");
+  });
+
+  it("makes the cover and secondary action open the same in-page detail, not the title", () => {
+    const html = renderToStaticMarkup(<PostCard post={post} onOpen={() => {}} />);
+    expect(html).toContain(`aria-label="${post.title}の詳細を開く"`);
+    expect(html).toContain('aria-haspopup="dialog">詳細を見る</button>');
+    expect(html).not.toContain(`href="/posts/${post.id}"`);
+    expect(html.indexOf("作品を見る")).toBeLessThan(html.indexOf("詳細を見る"));
+    expect(html).not.toContain("group-hover:text-cyan");
   });
 
   it("renders author displayName and safe GitHub / X links when registered", () => {
@@ -131,14 +140,14 @@ describe("PostCard", () => {
     }
   });
 
-  it("renders orb-node-dot for both left and right timeline entries without SSR waiting state", () => {
+  it("renders alternate card positions without node dots or slide-in state", () => {
     const leftHtml = renderToStaticMarkup(<PostCard post={post} index={0} />);
     const rightHtml = renderToStaticMarkup(<PostCard post={post} index={1} />);
     expect(leftHtml).toContain("from-left");
-    expect(leftHtml).toContain("orb-node-dot");
+    expect(leftHtml).not.toContain("orb-node-dot");
     expect(leftHtml).not.toContain("waiting");
     expect(rightHtml).toContain("from-right");
-    expect(rightHtml).toContain("orb-node-dot");
+    expect(rightHtml).not.toContain("orb-node-dot");
     expect(rightHtml).not.toContain("waiting");
   });
 });

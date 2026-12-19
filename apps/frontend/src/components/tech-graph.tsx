@@ -1,12 +1,14 @@
 "use client";
 
 import {
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKey,
   type PointerEvent as ReactPointer,
 } from "react";
@@ -19,6 +21,8 @@ import {
 import { PostEvents } from "@/lib/post-events";
 import {
   atlasCaption,
+  atlasGalleryHref,
+  ATLAS_INITIAL_ZOOM,
   atlasLayout,
   buildTechGraph,
   normalizeTechGraphText,
@@ -29,9 +33,16 @@ import {
 import "./tech-graph.css";
 
 const viewportQuery = "(max-width: 680px)";
-const portraitQuery = "(max-width: 680px) and (orientation: portrait)";
+const portraitQuery = viewportQuery + " and (orientation: portrait)";
 const groups = Object.keys(TECH_GROUPS) as TechKind[];
-const initialCamera = { x: 0, y: 0, k: 1 };
+const EDGE_FLOW_MS = 300;
+function centeredCamera(k: number) {
+  // Translations stay relative to the viewBox when the device rotates.
+  const inset = (1 - k) / 2;
+  return { x: inset, y: inset, k };
+}
+const initialCamera = centeredCamera(ATLAS_INITIAL_ZOOM);
+const portraitCamera = centeredCamera(0.8);
 const atlasStars = (() => {
   let seed = 123123;
   const next = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -59,21 +70,18 @@ function labelForNode(node: TechGraphNode) {
   return (node.kind === "work" ? "作品 " : "タグ ") + node.label;
 }
 
-function fitPhoneLabels(
+function fitLabelsInViewport(
   svg: SVGSVGElement,
-  zoom: HTMLDivElement | null,
   layout: Atlas,
   nodes: readonly TechGraphNode[],
   refs: ReadonlyMap<string, SVGGElement>,
   selection: string,
+  hovered: string,
 ) {
   const { w, h, primary } = layout;
   const fit = Math.min(svg.clientWidth / w, svg.clientHeight / h);
   if (fit <= 0) return;
   svg.style.setProperty("--atlas-label-fit", String(1 / fit));
-  const view = svg.getBoundingClientRect();
-  const offsetX = view.left + (view.width - w * fit) / 2,
-    offsetY = view.top + (view.height - h * fit) / 2;
   const rect = (l: number, t: number, width: number, height: number): Box => ({
     l,
     t,
@@ -86,30 +94,33 @@ function fitPhoneLabels(
       el = refs.get(n.id);
     return at && el ? [{ n, el, x: at[0] * fit, y: at[1] * fit }] : [];
   });
-  const used = points.map(({ x, y }) => rect(x - 8, y - 8, 16, 16));
-  if (zoom) {
-    const r = zoom.getBoundingClientRect();
-    used.push(rect(r.left - offsetX - 3, r.top - offsetY - 3, r.width + 6, r.height + 6));
-  }
+  const used = points.map(({ n, x, y }) => {
+    const padding = (n.id === primary ? 12 : n.kind === "work" ? 8 : 6) * Math.min(1, fit) + 2;
+    return rect(x - padding, y - padding, 2 * padding, 2 * padding);
+  });
   const priority = (n: TechGraphNode) =>
     n.id === selection
       ? 1000
-      : n.id === primary
-        ? 100
-        : n.kind === "work"
-          ? 0
-          : n.uniqueWorks.length;
+      : n.id === hovered
+        ? 900
+        : n.id === primary
+          ? 100
+          : n.kind === "work"
+            ? 0
+            : n.uniqueWorks.length;
   points.sort((a, b) => priority(b.n) - priority(a.n));
   for (const { n, el, x, y } of points) {
     const label = el.querySelector<SVGTextElement>(".label");
     const pad = el.querySelector<SVGRectElement>(".atlas-caption-hit");
     const dot = el.querySelector<SVGCircleElement>(".atlas-touch");
+    const leader = el.querySelector<SVGLineElement>(".atlas-label-leader");
     if (!label || !pad || !dot) continue;
+    leader?.setAttribute("data-tucked", "");
     let nearest = 24;
     for (const p of points)
       if (p.n.id !== n.id) nearest = Math.min(nearest, Math.hypot(p.x - x, p.y - y));
     dot.setAttribute("r", String(Math.max(3, Math.min(12, nearest - 1)) / fit));
-    if (layout.crowded && priority(n) < 100 && !el.classList.contains("is-hot")) {
+    if (layout.crowded && priority(n) < 100 && el.classList.contains("is-dim")) {
       label.setAttribute("data-tucked", "");
       pad.setAttribute("data-tucked", "");
       continue;
@@ -144,18 +155,29 @@ function fitPhoneLabels(
       [12, 27, true],
       [-12, 27, true],
     ];
-    if (n.id === primary || n.id === selection) {
-      for (const dy of [15, -15, 19, -19, 23, -23, 27, -27, 32, -32])
-        for (const dx of [6, -6, 9, -9, 15, -15, 21, -21]) options.push([dx, dy, true]);
+    if (n.id === primary || n.id === selection || n.id === hovered) {
+      for (const dy of [15, -15, 19, -19, 23, -23, 27, -27, 32, -32, 38, -38, 46, -46])
+        for (const dx of [0, 6, -6, 9, -9, 15, -15, 21, -21, 28, -28, 36, -36, 45, -45])
+          options.push([dx, dy, true]);
+      for (let distance = 40; distance <= 104; distance += 4)
+        for (let slot = 0; slot < 32; slot++) {
+          const angle = (slot * 2 * Math.PI) / 32;
+          options.push([Math.cos(angle) * distance, Math.sin(angle) * distance, true]);
+        }
     }
-    const full = atlasCaption(n, layout.crowded, true).label;
-    const texts = [...full].length > 8 ? [full, [...full].slice(0, 7).join("") + "…"] : [full];
+    const full = Array.from(atlasCaption(n, layout.crowded, true).label);
+    const texts = [
+      full.join(""),
+      ...(fit < 0.5 ? [8, 6, 4] : [8])
+        .filter((max) => full.length > max)
+        .map((max) => full.slice(0, max - 1).join("") + "…"),
+    ];
     let found = false;
     for (const text of texts) {
       label.textContent = text;
       const bounds = label.getBBox(),
         width = bounds.width * fit + 4,
-        height = Math.max(15, bounds.height * fit + 3);
+        height = Math.max(12, bounds.height * fit + 2.5);
       const shift = (bounds.y + bounds.height / 2 - Number(label.getAttribute("y"))) * fit;
       for (const [dx, dy, center] of options) {
         const align = center || dx === 0 ? "middle" : dx < 0 ? "end" : "start";
@@ -179,6 +201,17 @@ function fitPhoneLabels(
           height: height / fit,
         }))
           pad.setAttribute(key, String(val));
+        if (leader && Math.hypot(dx, dy) > 32) {
+          leader.setAttribute(
+            "x2",
+            String((Math.min(Math.max(x, candidate.l), candidate.r) - x) / fit),
+          );
+          leader.setAttribute(
+            "y2",
+            String((Math.min(Math.max(y, candidate.t), candidate.b) - y) / fit),
+          );
+          leader.removeAttribute("data-tucked");
+        }
         used.push(candidate);
         found = true;
         break;
@@ -196,13 +229,17 @@ export function TechGraph({ initialPosts }: { initialPosts: GraphPost[] | null }
   const [loading, setLoading] = useState(false);
   const [narrow, setNarrow] = useState(false);
   const [portrait, setPortrait] = useState(false);
+  const [hovered, setHovered] = useState("");
   const [active, setActive] = useState(() => new Set(groups));
   const [search, setSearch] = useState("");
-  const [chosen, setChosen] = useState("");
-  const [camera, setCamera] = useState(initialCamera);
+  const [selection, setSelection] = useState<{ id: string; flowing: boolean } | null>(null);
+  const chosen = selection?.id ?? "";
+  const [adjustedCamera, setCamera] = useState<ReturnType<typeof centeredCamera> | null>(null);
+  const defaultCamera = portrait ? portraitCamera : initialCamera;
+  const camera = adjustedCamera ?? defaultCamera;
   const [grabbing, setGrabbing] = useState(false);
-  const svg = useRef<SVGSVGElement>(null),
-    zoom = useRef<HTMLDivElement>(null);
+  const svg = useRef<SVGSVGElement>(null);
+  const clearedTouch = useRef<{ x: number; y: number; until: number } | null>(null);
   const svgNodes = useRef(new Map<string, SVGGElement>());
   const panelTitle = useRef<HTMLHeadingElement>(null),
     searchBox = useRef<HTMLInputElement>(null);
@@ -213,7 +250,8 @@ export function TechGraph({ initialPosts }: { initialPosts: GraphPost[] | null }
   const [recent, setRecent] = useState(() => new Set<string>());
 
   const model = useMemo(() => buildTechGraph(posts), [posts]);
-  const layout = useMemo(() => atlasLayout(model), [model]);
+  const layout = useMemo(() => atlasLayout(model, portrait), [model, portrait]);
+  const fitLabels = narrow || layout.crowded;
   const visible = useMemo(
     () => [...model.works, ...model.tags.filter((n) => active.has(n.kind))],
     [model, active],
@@ -239,24 +277,23 @@ export function TechGraph({ initialPosts }: { initialPosts: GraphPost[] | null }
   }, [selected, matched, query, model]);
   const focused = Boolean(selected || query);
   const edges = model.edges.filter((e) => active.has(e.kind));
-  const popular = model.tags.filter((n) => active.has(n.kind)).slice(0, 8);
   const related = selected
     ? (selected.kind === "work" ? selected.related : selected.uniqueWorks).flatMap((id) => {
         const n = model.byId.get(id);
         return n && (n.kind === "work" || active.has(n.kind)) ? [n] : [];
       })
-    : popular;
+    : [];
 
   useEffect(() => {
-    const small = window.matchMedia(viewportQuery),
-      vertical = window.matchMedia(portraitQuery);
+    const small = window.matchMedia(viewportQuery);
+    const tall = window.matchMedia(portraitQuery);
     const update = () => {
       setNarrow(small.matches);
-      setPortrait(vertical.matches);
+      setPortrait(tall.matches);
     };
     update();
     small.addEventListener("change", update);
-    vertical.addEventListener("change", update);
+    tall.addEventListener("change", update);
     const multi = (event: PointerEvent) => {
       if (drag.current && event.pointerType === "touch" && event.pointerId !== drag.current.id)
         drag.current.tap = false;
@@ -264,7 +301,7 @@ export function TechGraph({ initialPosts }: { initialPosts: GraphPost[] | null }
     window.addEventListener("pointerdown", multi, true);
     return () => {
       small.removeEventListener("change", update);
-      vertical.removeEventListener("change", update);
+      tall.removeEventListener("change", update);
       window.removeEventListener("pointerdown", multi, true);
     };
   }, []);
@@ -301,24 +338,24 @@ export function TechGraph({ initialPosts }: { initialPosts: GraphPost[] | null }
   }, [initialPosts]);
 
   const placeLabels = useCallback(() => {
-    if (narrow && svg.current)
-      fitPhoneLabels(
+    if (fitLabels && svg.current)
+      fitLabelsInViewport(
         svg.current,
-        zoom.current,
         layout,
         visible,
         svgNodes.current,
         selected?.id ?? "",
+        hovered,
       );
-  }, [narrow, layout, visible, selected]);
+  }, [fitLabels, layout, visible, selected, hovered]);
   useLayoutEffect(() => {
     const element = svg.current;
-    if (!narrow || !element) return;
+    if (!fitLabels || !element) return;
     placeLabels();
     const observer = new ResizeObserver(placeLabels);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [narrow, placeLabels, search]);
+  }, [fitLabels, placeLabels, search]);
   useEffect(() => {
     if (focusAfterChoice.current) {
       panelTitle.current?.focus({ preventScroll: true });
@@ -331,14 +368,15 @@ export function TechGraph({ initialPosts }: { initialPosts: GraphPost[] | null }
     return inverse ? new DOMPoint(x, y).matrixTransform(inverse) : new DOMPoint();
   }
   const changeZoom = useCallback(
-    (ratio: number, x = layout.w / 2, y = layout.h / 2) => {
-      setCamera((previous) => {
+    (ratio: number, x = 0.5, y = 0.5) => {
+      setCamera((adjusted) => {
+        const previous = adjusted ?? defaultCamera;
         const k = Math.max(0.58, Math.min(3.5, previous.k * ratio)),
           r = k / previous.k;
         return { x: x - (x - previous.x) * r, y: y - (y - previous.y) * r, k };
       });
     },
-    [layout.w, layout.h],
+    [defaultCamera],
   );
   useEffect(() => {
     const element = svg.current;
@@ -348,19 +386,37 @@ export function TechGraph({ initialPosts }: { initialPosts: GraphPost[] | null }
       event.preventDefault();
       if (drag.current) drag.current.tap = false;
       const p = point(event.clientX, event.clientY);
-      changeZoom(event.deltaY < 0 ? 1.13 : 1 / 1.13, p.x, p.y);
+      changeZoom(event.deltaY < 0 ? 1.13 : 1 / 1.13, p.x / layout.w, p.y / layout.h);
     };
     element.addEventListener("wheel", onWheel, { passive: false });
     return () => element.removeEventListener("wheel", onWheel);
-  }, [changeZoom]);
+  }, [changeZoom, layout.w, layout.h]);
 
-  function select(id: string, origin: "graph" | "panel" | "search") {
-    if (origin === "graph") focusedGraph.current = id;
-    if (origin === "panel" && id !== selected?.id) focusAfterChoice.current = true;
-    setChosen((current) => (current === id ? "" : id));
+  useEffect(() => {
+    if (!selection?.flowing) return;
+    const timer = window.setTimeout(() => {
+      setSelection((current) =>
+        current === selection ? { ...selection, flowing: false } : current,
+      );
+    }, EDGE_FLOW_MS + 48); // Allow the final CSS animation frame to finish before unmounting.
+    return () => window.clearTimeout(timer);
+  }, [selection]);
+
+  function select(id: string, origin: "graph" | "panel" | "search", viaKeyboard = false) {
+    const next = selected?.id === id ? "" : id;
+    if (origin !== "panel") focusedGraph.current = next;
+    focusAfterChoice.current = Boolean(next && (origin === "panel" || viaKeyboard));
+    setSelection(
+      next
+        ? {
+            id: next,
+            flowing: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+          }
+        : null,
+    );
   }
   const clearSelection = useCallback(() => {
-    setChosen("");
+    setSelection(null);
     setSearch("");
     if (focusedGraph.current)
       svgNodes.current.get(focusedGraph.current)?.focus({ preventScroll: true });
@@ -387,8 +443,8 @@ export function TechGraph({ initialPosts }: { initialPosts: GraphPost[] | null }
     const p = point(event.clientX, event.clientY);
     drag.current = {
       id: event.pointerId,
-      x: p.x - camera.x,
-      y: p.y - camera.y,
+      x: p.x / layout.w - camera.x,
+      y: p.y / layout.h - camera.y,
       clientX: event.clientX,
       clientY: event.clientY,
       tap: true,
@@ -406,7 +462,11 @@ export function TechGraph({ initialPosts }: { initialPosts: GraphPost[] | null }
       return;
     current.tap = false;
     const p = point(event.clientX, event.clientY);
-    setCamera((previous) => ({ ...previous, x: p.x - current.x, y: p.y - current.y }));
+    setCamera((previous) => ({
+      k: (previous ?? defaultCamera).k,
+      x: p.x / layout.w - current.x,
+      y: p.y / layout.h - current.y,
+    }));
   }
   function finish(event: ReactPointer<SVGSVGElement>) {
     const current = drag.current;
@@ -422,8 +482,14 @@ export function TechGraph({ initialPosts }: { initialPosts: GraphPost[] | null }
       return;
     const hit = document.elementFromPoint(event.clientX, event.clientY);
     if (hit && event.currentTarget.contains(hit) && !hit.closest(".node")) {
+      if (event.pointerType === "touch")
+        clearedTouch.current = {
+          x: event.clientX,
+          y: event.clientY,
+          until: performance.now() + 500,
+        };
       focusedGraph.current = "";
-      setChosen("");
+      setSelection(null);
     }
   }
   function onSearchKey(event: ReactKey<HTMLInputElement>) {
@@ -431,8 +497,7 @@ export function TechGraph({ initialPosts }: { initialPosts: GraphPost[] | null }
     const first = visible.find((n) => matched.has(n.id));
     if (first) {
       event.preventDefault();
-      select(first.id, "search");
-      svgNodes.current.get(first.id)?.focus();
+      select(first.id, "search", true);
     }
   }
 
@@ -446,27 +511,6 @@ export function TechGraph({ initialPosts }: { initialPosts: GraphPost[] | null }
       if (stream.current === client) setLoading(false);
     }
   }
-
-  const renderRelated = () => (
-    <ul className="related">
-      {related.map((node) => (
-        <li key={node.id}>
-          <button
-            className="detail-tag"
-            type="button"
-            data-kind={node.kind}
-            onClick={() => select(node.id, "panel")}
-          >
-            <span className="signal" aria-hidden="true" />
-            <span>{node.label}</span>
-            <span className="aux" aria-hidden="true">
-              {node.kind === "work" || selected ? "↗" : node.uniqueWorks.length}
-            </span>
-          </button>
-        </li>
-      ))}
-    </ul>
-  );
 
   return (
     <main className="tech-atlas" id="main-content">
@@ -488,7 +532,7 @@ export function TechGraph({ initialPosts }: { initialPosts: GraphPost[] | null }
               value={search}
               onKeyDown={onSearchKey}
               onChange={(e) => {
-                setChosen("");
+                setSelection(null);
                 setSearch(e.target.value);
               }}
             />
@@ -507,35 +551,72 @@ export function TechGraph({ initialPosts }: { initialPosts: GraphPost[] | null }
                     const next = new Set(active);
                     if (next.has(kind)) {
                       next.delete(kind);
-                      if (selected?.kind === kind) setChosen("");
+                      if (selected?.kind === kind) setSelection(null);
                     } else next.add(kind);
                     setActive(next);
                   }}
                 >
-                  <span className="signal" aria-hidden="true" />
+                  <span className="signal" aria-hidden="true">
+                    {active.has(kind) ? "✓" : "□"}
+                  </span>
                   <span>{TECH_GROUPS[kind]}</span>
                 </button>
               ))}
           </div>
         </div>
+        {query && visible.length > 0 && (
+          <div className="atlas-query-status">
+            <p role="status">
+              {matched.size ? matched.size + "件一致" : "一致する作品・技術タグがありません。"}
+            </p>
+            {!matched.size && (
+              <button type="button" onClick={clearSelection}>
+                検索を解除
+              </button>
+            )}
+          </div>
+        )}
         <div className="workspace">
           <section className="map-pane" aria-label="星図">
             <div className="viewport">
               <svg
                 id="graph"
                 ref={svg}
-                data-desktop-fit={narrow || undefined}
+                data-desktop-fit={fitLabels || undefined}
+                style={
+                  {
+                    "--atlas-idle-edge": layout.idleEdge,
+                    "--atlas-edge-flow-duration": `${EDGE_FLOW_MS}ms`,
+                  } as CSSProperties
+                }
                 viewBox={`0 0 ${layout.w} ${layout.h}`}
                 role="group"
                 aria-label="作品と技術タグのグラフ"
                 className={`graph${grabbing ? " is-grabbing" : ""}`}
+                onPointerDownCapture={() => {
+                  clearedTouch.current = null;
+                }}
+                onClickCapture={(event) => {
+                  const tap = clearedTouch.current;
+                  if (
+                    tap &&
+                    performance.now() < tap.until &&
+                    Math.hypot(tap.x - event.clientX, tap.y - event.clientY) < 8
+                  ) {
+                    clearedTouch.current = null;
+                    event.stopPropagation();
+                  }
+                }}
                 onPointerDown={start}
                 onPointerMove={move}
                 onPointerUp={finish}
                 onPointerCancel={finish}
                 onLostPointerCapture={finish}
               >
-                <g id="camera" transform={`translate(${camera.x} ${camera.y}) scale(${camera.k})`}>
+                <g
+                  id="camera"
+                  transform={`translate(${camera.x * layout.w} ${camera.y * layout.h}) scale(${camera.k})`}
+                >
                   <g aria-hidden="true" className="atlas-guides">
                     {atlasStars.map(([x, y, r], i) => (
                       <circle
@@ -547,31 +628,22 @@ export function TechGraph({ initialPosts }: { initialPosts: GraphPost[] | null }
                         opacity={r * 0.36 + 0.08}
                       />
                     ))}
-                    {[
-                      [0.33, 0.37],
-                      [0.39, 0.43],
-                      [0.45, 0.49],
-                    ].map(([rx, ry], i) => (
+                    {layout.orbits.map(({ rx, ry, kind }, i) => (
                       <ellipse
                         className="atlas-orbit"
                         key={i}
-                        cx={layout.w * 0.51}
-                        cy={layout.h * 0.47}
-                        rx={layout.w * (rx ?? 0)}
-                        ry={layout.h * (ry ?? 0)}
-                        transform={`rotate(-9 ${layout.w * 0.51} ${layout.h * 0.47})`}
-                        strokeDasharray={i === 1 ? "1 7" : undefined}
+                        cx={layout.x}
+                        cy={layout.y}
+                        rx={rx}
+                        ry={ry}
+                        transform={`rotate(${layout.tilt} ${layout.x} ${layout.y})`}
+                        strokeDasharray={kind === "guide" ? "1 7" : undefined}
                       />
                     ))}
                     <path
                       className="atlas-orbit axis"
                       d={`M 44 ${layout.h * 0.47} H ${layout.w - 44} M ${layout.w * 0.51} 37 V ${layout.h - 37}`}
                     />
-                    {!narrow && (
-                      <text className="orbit-caption" x={44} y={layout.h - 28}>
-                        LOG / 01
-                      </text>
-                    )}
                   </g>
                   <g id="links" aria-hidden="true">
                     {edges.map((e) => {
@@ -580,19 +652,39 @@ export function TechGraph({ initialPosts }: { initialPosts: GraphPost[] | null }
                       if (!a || !b) return null;
                       const [x1, y1] = a,
                         [x2, y2] = b,
-                        dx = x2 - x1;
-                      const state = selected
-                        ? e.work === selected.id || e.tag === selected.id
-                          ? " is-hot"
-                          : " is-dim"
-                        : "";
+                        dx = x2 - x1,
+                        dy = y2 - y1;
+                      const handleA = portrait
+                        ? `${x1} ${y1 + dy * 0.57}`
+                        : `${x1 + dx * 0.57} ${y1}`;
+                      const handleB = portrait
+                        ? `${x2} ${y1 + dy * 0.45}`
+                        : `${x1 + dx * 0.45} ${y2}`;
+                      const forward = `M ${x1} ${y1} C ${handleA} ${handleB} ${x2} ${y2}`;
+                      const fromTag = selected?.id === e.tag;
+                      const connected = fromTag || selected?.id === e.work;
+                      const state = selected ? (connected ? " is-hot" : " is-dim") : "";
                       return (
-                        <path
-                          key={`${e.work}:${e.tag}`}
-                          className={`link atlas-edge${state}`}
-                          data-kind={e.kind}
-                          d={`M ${x1} ${y1} C ${x1 + dx * 0.57} ${y1} ${x1 + dx * 0.45} ${y2} ${x2} ${y2}`}
-                        />
+                        <Fragment key={`${e.work}:${e.tag}`}>
+                          <path
+                            className={`link atlas-edge${state}`}
+                            data-kind={e.kind}
+                            d={forward}
+                          />
+                          {selection?.flowing && connected && (
+                            <path
+                              key={selection.id}
+                              className="atlas-edge-flow"
+                              pathLength={100}
+                              data-kind={e.kind}
+                              d={
+                                fromTag
+                                  ? `M ${x2} ${y2} C ${handleB} ${handleA} ${x1} ${y1}`
+                                  : forward
+                              }
+                            />
+                          )}
+                        </Fragment>
                       );
                     })}
                   </g>
@@ -636,12 +728,33 @@ export function TechGraph({ initialPosts }: { initialPosts: GraphPost[] | null }
                           onKeyDown={(e) => {
                             if (e.key === "Enter" || e.key === " ") {
                               e.preventDefault();
-                              select(node.id, "graph");
+                              select(node.id, "graph", true);
                             }
+                          }}
+                          onPointerEnter={(event) => {
+                            if (
+                              fitLabels &&
+                              !narrow &&
+                              event.currentTarget
+                                .querySelector(".label")
+                                ?.hasAttribute("data-tucked")
+                            )
+                              setHovered(node.id);
+                          }}
+                          onPointerLeave={() => {
+                            if (fitLabels && !narrow)
+                              setHovered((id) => (id === node.id ? "" : id));
+                          }}
+                          onFocus={() => {
+                            if (fitLabels && !narrow) setHovered(node.id);
+                          }}
+                          onBlur={() => {
+                            if (fitLabels && !narrow)
+                              setHovered((id) => (id === node.id ? "" : id));
                           }}
                         >
                           <title>{node.label}</title>
-                          {narrow ? (
+                          {fitLabels ? (
                             <>
                               <circle className="shape atlas-touch" r={36} />
                               <rect className="shape atlas-caption-hit" rx={2} />
@@ -665,6 +778,13 @@ export function TechGraph({ initialPosts }: { initialPosts: GraphPost[] | null }
                           {primary && (
                             <circle className="atlas-ring" r={19} strokeDasharray="1 4" />
                           )}
+                          {fitLabels && (
+                            <line
+                              className="atlas-label-leader"
+                              aria-hidden="true"
+                              data-tucked=""
+                            />
+                          )}
                           <text
                             className="label"
                             x={dx}
@@ -684,7 +804,7 @@ export function TechGraph({ initialPosts }: { initialPosts: GraphPost[] | null }
                   </g>
                 </g>
               </svg>
-              {!visible.length || (query && !matched.size) ? (
+              {!visible.length ? (
                 <div className="empty" role="status">
                   {failed ? (
                     <>
@@ -699,40 +819,10 @@ export function TechGraph({ initialPosts }: { initialPosts: GraphPost[] | null }
                       </button>
                     </>
                   ) : (
-                    <p>
-                      {query
-                        ? "条件に合うノードがありません。"
-                        : "まだ表示できる作品がありません。"}
-                    </p>
+                    <p>まだ表示できる作品がありません。</p>
                   )}
                 </div>
               ) : null}
-              <div className="zoom" ref={zoom} aria-label="グラフの表示倍率">
-                <button
-                  id="zoom-out"
-                  type="button"
-                  aria-label="縮小"
-                  onClick={() => changeZoom(1 / 1.25)}
-                >
-                  −
-                </button>
-                <button
-                  id="reset-view"
-                  type="button"
-                  aria-label="表示倍率と位置を戻す"
-                  onClick={() => setCamera(initialCamera)}
-                >
-                  {Math.round(camera.k * 100)}%
-                </button>
-                <button
-                  id="zoom-in"
-                  type="button"
-                  aria-label="拡大"
-                  onClick={() => changeZoom(1.25)}
-                >
-                  ＋
-                </button>
-              </div>
             </div>
             <footer className="map-foot">
               <div className="totals">
@@ -748,59 +838,53 @@ export function TechGraph({ initialPosts }: { initialPosts: GraphPost[] | null }
               </div>
             </footer>
           </section>
-          <aside
-            className={`details${portrait && !selected && popular.length ? " is-folded" : ""}`}
-            aria-label="選んだ作品または技術タグの詳細"
-          >
-            <div className="details-head">
-              <span>つながり</span>
-              {selected && (
-                <button id="clear" type="button" onClick={clearSelection}>
-                  解除
-                </button>
-              )}
-            </div>
-            <div className="inspector" aria-live="polite">
-              {!selected && portrait && popular.length ? (
-                <details className="ranking-fold">
-                  <summary>よく使われるタグ</summary>
-                  {renderRelated()}
-                </details>
+          {selected && (
+            <section
+              className="atlas-selection-info"
+              aria-label="選んだ作品・技術の情報"
+              data-side={
+                (layout.coordinates.get(selected.id)?.[0] ?? layout.w / 2) > layout.w / 2
+                  ? "left"
+                  : "right"
+              }
+            >
+              <h2 ref={panelTitle} tabIndex={-1} data-kind={selected.kind} aria-live="polite">
+                {selected.label}
+              </h2>
+              <p className="atlas-info-caption">
+                {selected.kind === "work" ? "使用技術" : "使用作品（" + related.length + "）"}
+              </p>
+              {related.length ? (
+                <ul className="atlas-info-items">
+                  {related.map((node) => (
+                    <li key={node.id}>
+                      <button
+                        type="button"
+                        className="atlas-info-link"
+                        data-kind={node.kind}
+                        onClick={() => select(node.id, "panel")}
+                      >
+                        {node.label}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               ) : (
-                <>
-                  {selected && (
-                    <p className="inspector-kind" data-kind={selected.kind}>
-                      {selected.kind === "work"
-                        ? "作品"
-                        : "技術タグ / " + TECH_GROUPS[selected.kind]}
-                    </p>
-                  )}
-                  <h2 ref={panelTitle} tabIndex={-1}>
-                    {selected?.label ?? "よく使われるタグ"}
-                  </h2>
-                  {selected ? (
-                    <p className="desc">
-                      {selected.kind === "work"
-                        ? `${selected.status} / ${related.length} 件の技術タグ`
-                        : `${related.length} 作品で使用${selected.related.length > related.length ? `（${selected.related.length} 投稿）` : ""}`}
-                    </p>
-                  ) : (
-                    !related.length && <p className="desc">表示できる技術タグがありません。</p>
-                  )}
-                  {related.length > 0 && renderRelated()}
-                  {selected?.kind === "work" && selected.url && (
-                    <a href={selected.url} target="_blank" rel="noopener noreferrer">
-                      作品を開く ↗
-                    </a>
-                  )}
-                </>
+                <p className="atlas-info-caption">
+                  {selected.kind === "work"
+                    ? "技術タグはまだありません。"
+                    : "表示中の作品はありません。"}
+                </p>
               )}
-            </div>
-          </aside>
+              <a
+                className="atlas-info-link atlas-info-detail"
+                href={atlasGalleryHref(selected.label)}
+              >
+                詳細 →
+              </a>
+            </section>
+          )}
         </div>
-        <p className="sr-only" aria-live="polite">
-          {query ? `${matched.size} 件のノードが一致` : ""}
-        </p>
       </div>
     </main>
   );

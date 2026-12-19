@@ -1,4 +1,5 @@
 import type { GraphPost } from "@logeek/shared";
+import { buildGalleryFilterSearch } from "./gallery-filters";
 
 export const TECH_GROUPS = {
   language: "言語",
@@ -49,6 +50,10 @@ for (const [kind, names] of [
   for (const name of names.split("|")) known.set(normalizeTechGraphText(name), kind);
 }
 
+export function getTechKind(label: string): TechKind {
+  return known.get(normalizeTechGraphText(label)) ?? "other";
+}
+
 function safeWorkUrl(value: string) {
   try {
     const url = new URL(value);
@@ -89,7 +94,7 @@ export function buildTechGraph(posts: readonly GraphPost[]) {
       if (!key || work.related.includes(tagId)) continue;
       let tag = tagMap.get(tagId);
       if (!tag) {
-        tag = { id: tagId, kind: known.get(key) ?? "other", label, related: [], uniqueWorks: [] };
+        tag = { id: tagId, kind: getTechKind(label), label, related: [], uniqueWorks: [] };
         tagMap.set(tagId, tag);
         byId.set(tagId, tag);
       }
@@ -114,69 +119,126 @@ export function buildTechGraph(posts: readonly GraphPost[]) {
 }
 type Model = ReturnType<typeof buildTechGraph>;
 
-export function atlasLayout({ works, tags }: Model) {
-  const w = 1080,
-    h = 550,
-    coordinates = new Map<string, Point>();
-  const crowded = works.length > 16 || tags.length > 12;
-  const angles = [198, 336, 146, 34, 235, 288, 107, 59, 180, 300, 259, 14, 79, 160, 322, 126];
-  const chart = [
-    [0.51, 0.47],
-    [0.68, 0.6],
-    [0.33, 0.38],
-    [0.41, 0.67],
-    [0.58, 0.72],
-    [0.62, 0.31],
-    [0.75, 0.41],
-    [0.38, 0.28],
-    [0.42, 0.5],
-    [0.51, 0.23],
-    [0.55, 0.61],
-    [0.72, 0.69],
-  ];
-  if (!crowded) {
-    works.forEach((n, i) => {
-      const angle = ((angles[i] ?? 0) * Math.PI) / 180,
-        spread = 1 - (i % 3) * 0.09;
-      coordinates.set(n.id, [
-        w * 0.51 + Math.cos(angle) * 344 * spread,
-        h * 0.49 + Math.sin(angle) * 222 * spread,
-      ]);
-    });
-    tags.forEach((n, i) => {
-      const [x = 0.51, y = 0.47] = chart[i] ?? [];
-      coordinates.set(n.id, [w * x, h * y]);
-    });
-  } else {
-    // Keep the atlas usable beyond the original orbit's capacity. Existing nodes still
-    // retain one point each; dense labels appear on search, focus, hover, or selection.
-    const wave = [0, 0.17, 0.03, 0.1, 0.07, 0.14];
-    works.forEach((n, i) => {
-      const lane = Math.floor(i / 2),
-        side = i % 2,
-        rows = Math.min(13, Math.ceil((works.length - side) / 2));
-      const x =
-        w / 2 +
-        (side ? 1 : -1) *
-          (374 + Math.floor(lane / rows) * 22 - (wave[lane % wave.length] ?? 0) * 80);
-      const y = 78 + (rows < 2 ? 0.5 : (lane % rows) / (rows - 1)) * 378 + (side ? 15 : 0);
-      coordinates.set(n.id, [x, y]);
-    });
-    const cols = Math.min(14, Math.max(2, Math.ceil(Math.sqrt(tags.length * 0.86)))),
-      rows = Math.ceil(tags.length / cols);
-    tags.forEach((n, i) => {
-      const row = Math.floor(i / cols),
-        col = i % cols;
-      const x =
-        w / 2 +
-        (col - (Math.min(cols, tags.length - row * cols) - 1) / 2) *
-          Math.min(160, 565 / Math.max(1, cols - 1)) +
-        (row % 2 ? 8 : -8);
-      const y = h / 2 + (row - (rows - 1) / 2) * Math.min(76, 386 / Math.max(1, rows - 1));
-      coordinates.set(n.id, [x, y]);
-    });
+export const ATLAS_VIEW = { w: 1080, h: 550 } as const;
+export const ATLAS_PORTRAIT_VIEW = { w: 420, h: 650 } as const;
+export const ATLAS_INITIAL_ZOOM = 0.7;
+
+function distributeSlots(count: number) {
+  // Add each occupied slot in the widest available gap, without moving existing stars.
+  const result = [0];
+  const gaps = Array.from({ length: count }, (_, i) => Math.min(i, count - i));
+  while (result.length < count) {
+    let slot = 0;
+    for (let i = 1; i < count; i++) {
+      if ((gaps[i] ?? 0) > (gaps[slot] ?? 0)) slot = i;
+    }
+    result.push(slot);
+    for (let i = 0; i < count; i++) {
+      const distance = Math.abs(i - slot);
+      gaps[i] = Math.min(gaps[i] ?? 0, distance, count - distance);
+    }
   }
-  return { w, h, crowded, coordinates, primary: tags[0]?.id ?? "" };
+  return result;
+}
+
+function starSeed(key: string) {
+  let hash = 2166136261;
+  for (let i = 0; i < key.length; i++) hash = Math.imul(hash ^ key.charCodeAt(i), 16777619);
+  return (hash >>> 0) / 4294967296;
+}
+
+type Band = { start: number; capacity: number; size: number };
+type Orbit = { rx: number; ry: number; kind: "work" | "guide" };
+
+export function atlasLayout({ works, tags, edges }: Model, portrait = false) {
+  const { w, h } = portrait ? ATLAS_PORTRAIT_VIEW : ATLAS_VIEW;
+  const x = w / 2;
+  const y = portrait ? h / 2 : 270;
+  const tilt = portrait ? -7 : -8;
+  const outerX = portrait ? 178 : 437;
+  const outerY = portrait ? 282 : 195;
+  const tiltRad = (tilt * Math.PI) / 180;
+  const cos = Math.cos(tiltRad);
+  const sin = Math.sin(tiltRad);
+  const coordinates = new Map<string, Point>();
+  const workOrbits: Orbit[] = [];
+
+  function scatter(
+    items: readonly TechGraphNode[],
+    band: Band,
+    rx: number,
+    ry: number,
+    phase: number,
+  ) {
+    const slots = distributeSlots(band.capacity);
+    const step = (2 * Math.PI) / band.capacity;
+    for (let i = 0; i < band.size; i++) {
+      const node = items[band.start + i];
+      if (!node) continue;
+      const angle = phase + step * ((slots[i] ?? 0) + (starSeed(node.id) - 0.5) * 0.32);
+      const spread = 1 + (starSeed(node.id + "radius") - 0.5) * 0.046;
+      const px = Math.cos(angle) * rx * spread;
+      const py = Math.sin(angle) * ry * spread;
+      coordinates.set(node.id, [x + px * cos - py * sin, y + px * sin + py * cos]);
+    }
+  }
+
+  const workBands: Band[] = [];
+  for (let used = 0; used < works.length;) {
+    const capacity = 18 + Math.max(0, workBands.length - 1) * 4;
+    const size = Math.min(works.length - used, capacity);
+    workBands.push({ start: used, capacity, size });
+    used += size;
+  }
+  const gaps = Math.max(1, workBands.length - 1);
+  const spacingX = Math.min(portrait ? 31 : 92, (portrait ? 69 : 196) / gaps);
+  const spacingY = Math.min(portrait ? 56 : 44, (portrait ? 125 : 88) / gaps);
+  workBands.forEach((band, i) => {
+    const rx = outerX - i * spacingX;
+    const ry = outerY - i * spacingY;
+    scatter(works, band, rx, ry, -0.59 + (i % 2) * 0.52 + (i % 3) * 0.09);
+    workOrbits.push({ rx, ry, kind: "work" });
+  });
+
+  const primary = tags[0]?.id ?? "";
+  if (primary)
+    coordinates.set(primary, [
+      x + (starSeed(primary) - 0.5) * (portrait ? 26 : 56),
+      y + (starSeed(primary + "center") - 0.5) * (portrait ? 48 : 24),
+    ]);
+  const otherTags = tags.slice(1);
+  const tagBands: Band[] = [];
+  for (let used = 0; used < otherTags.length;) {
+    const capacity = tagBands.length === 0 ? 8 : 18 + (tagBands.length - 1) * 5;
+    const size = Math.min(otherTags.length - used, capacity);
+    tagBands.push({ start: used, capacity, size });
+    used += size;
+  }
+  const innermost = workOrbits.at(-1);
+  const tagMaxX = Math.min(portrait ? 95 : 229, (innermost?.rx ?? outerX) - (portrait ? 19 : 31));
+  const tagMaxY = Math.min(portrait ? 164 : 111, (innermost?.ry ?? outerY) - 25);
+  tagBands.forEach((band, i) => {
+    const fraction = (i + 1) / Math.max(2, tagBands.length);
+    scatter(otherTags, band, tagMaxX * fraction, tagMaxY * fraction, 0.96 + (i % 2) * 0.42);
+  });
+
+  const orbits: Orbit[] = [
+    { rx: portrait ? 195 : 482, ry: portrait ? 310 : 226, kind: "guide" },
+    ...workOrbits,
+  ];
+  const idleEdge = Math.max(0.09, 0.29 * Math.pow(24 / Math.max(24, edges.length), 0.76));
+  return {
+    w,
+    h,
+    x,
+    y,
+    tilt,
+    crowded: works.length + tags.length > 30,
+    coordinates,
+    primary,
+    idleEdge,
+    orbits,
+  };
 }
 
 export function atlasCaption(node: TechGraphNode, crowded: boolean, narrow: boolean) {
@@ -198,4 +260,17 @@ export function atlasCaption(node: TechGraphNode, crowded: boolean, narrow: bool
     measured += width;
   }
   return { label, badge, width: Math.min(max, Math.max(isWork ? 86 : 48, measured + padding)) };
+}
+
+export function atlasGalleryHref(label: string) {
+  return (
+    "/" +
+    buildGalleryFilterSearch({
+      query: label,
+      status: "all",
+      tags: [],
+      match: "all",
+      gachaOnly: false,
+    })
+  );
 }

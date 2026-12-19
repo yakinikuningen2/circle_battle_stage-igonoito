@@ -25,10 +25,10 @@ beforeEach(() => {
   serverConfirmedSession.value = { authenticated: false };
 });
 
-it("labels the existing Discord sign-in link log, with its purpose accessible", () => {
+it("labels the existing Discord sign-in link ログイン, with its purpose accessible", () => {
   const html = renderToStaticMarkup(<DiscordAccount pathname="/" />);
   expect(html).toMatch(
-    /<a href="\/api\/auth\/login"[^>]*aria-label="log：Discordでログイン"[^>]*>log<\/a>/,
+    /<a href="\/api\/auth\/login"[^>]*aria-label="ログイン：Discordでログイン"[^>]*>ログイン<\/a>/,
   );
 });
 
@@ -46,7 +46,7 @@ it.each([{ authenticated: false }, "checking", "unavailable"] as const)(
     serverConfirmedSession.value = session;
     const html = renderToStaticMarkup(<SiteHeader />);
     expect(html).toContain("作品一覧");
-    expect(html).not.toContain("お題ガチャ");
+    expect(html).not.toMatch(/<button[^>]*>お題ガシャ<\/button>/);
   },
 );
 
@@ -55,6 +55,6 @@ it("places the gacha trigger immediately after the gallery link for a confirmed 
   const html = renderToStaticMarkup(<SiteHeader />);
   const nav = html.match(/<nav\b[\s\S]*?<\/nav>/)?.[0];
   expect(nav).toMatch(
-    /<a[^>]*class="header-nav-item"[^>]*>作品一覧<\/a><div[^>]*><button[^>]*class="header-nav-item"[^>]*>お題ガチャ<\/button>/,
+    /<a[^>]*class="header-nav-item"[^>]*>作品一覧<\/a><div[^>]*><button[^>]*class="header-nav-item"[^>]*>お題ガシャ<\/button>/,
   );
 });

@@ -46,10 +46,10 @@ describe("filterPosts", () => {
     const posts = makePosts(2);
     const post = posts[0]!;
     post.prompt = { theme: "猫", format: "日記", rule: "音が鳴る", level: "easy" };
-    expect(filterPosts(posts, "type", "wip", "", true)).toEqual([post]);
-    expect(filterPosts(posts, "", "published", "", true)).toEqual([]);
+    expect(filterPosts(posts, "type", "wip", [], true)).toEqual([post]);
+    expect(filterPosts(posts, "", "published", [], true)).toEqual([]);
     const cardHtml = renderToStaticMarkup(<PostCard post={post} />);
-    expect(cardHtml).toContain("お題ガチャ作品");
+    expect(cardHtml).toContain("お題ガシャ作品");
     const modalHtml = renderToStaticMarkup(<PostDetailModal post={post} onClose={() => {}} />);
     const detailHtml = renderToStaticMarkup(<PostDetail post={post} />);
     for (const part of ["猫", "日記", "音が鳴る", "ゆるめ"]) {
@@ -69,21 +69,36 @@ describe("filterPosts", () => {
     const posts = makePosts(3);
     posts[1]!.tags = ["React", "typescript"];
     posts[2]!.tags = ["React Native"];
-    expect(filterPosts(posts, "", "all", "React")).toEqual([posts[1]]);
-    expect(filterPosts(posts, "", "wip", "React")).toEqual([]);
-    expect(filterPosts(posts, "番号 1", "published", "TYPESCRIPT")).toEqual([posts[1]]);
-    expect(filterPosts(posts, "", "all", "")).toEqual(posts);
+    expect(filterPosts(posts, "", "all", ["React"])).toEqual([posts[1]]);
+    expect(filterPosts(posts, "", "wip", ["React"])).toEqual([]);
+    expect(filterPosts(posts, "番号 1", "published", ["TYPESCRIPT"])).toEqual([posts[1]]);
+    expect(filterPosts(posts, "", "all", [])).toEqual(posts);
   });
 
-  it("matches author displayName in search query and renders Orbital Spine without register/edit dialogs", () => {
+  it("combines multiple exact tag filters with AND or OR while still applying search and status", () => {
+    const posts = makePosts(4);
+    posts[0]!.tags = ["React", "p5.js"];
+    posts[1]!.tags = ["React", "p5.js-extra"];
+    posts[2]!.tags = ["Ｐ５．ＪＳ"];
+    posts[3]!.tags = ["Vue"];
+    expect(filterPosts(posts, "", "all", ["React", "p5.js"])).toEqual([posts[0]]);
+    expect(filterPosts(posts, "", "all", ["React", "p5.js"], false, "any")).toEqual(
+      posts.slice(0, 3),
+    );
+    expect(filterPosts(posts, "番号", "published", ["React", "p5.js"], false, "any")).toEqual([
+      posts[1],
+    ]);
+  });
+
+  it("matches the author name and renders a compact gallery without register/edit dialogs", () => {
     const posts = makePosts(2);
     posts[0]!.author = { displayName: "Sora", githubUrl: null, xUrl: null };
     posts[1]!.author = { displayName: "Yui", githubUrl: "https://github.com/yui", xUrl: null };
     expect(filterPosts(posts, "yui", "all")).toEqual([posts[1]]);
 
     const html = renderToStaticMarkup(<PostGrid posts={posts} />);
-    expect(html).toContain("NODE 01");
-    expect(html).toContain("NODE 02");
+    expect(html).not.toContain("NODE ");
+    expect(html).toContain("works-grid");
     expect(html).toContain("from-left");
     expect(html).toContain("from-right");
     expect(html).not.toContain("作品を登録");
@@ -137,7 +152,8 @@ describe("filterPosts", () => {
       {
         query: "hibana Python",
         status: "published",
-        tag: "Python",
+        tags: ["Python", "p5.js"],
+        match: "any",
         gachaOnly: true,
       },
       "?utm_source=discord&q=old",
@@ -146,21 +162,35 @@ describe("filterPosts", () => {
     expect(parseGalleryFilterSearch(encoded)).toEqual({
       query: "hibana Python",
       status: "published",
-      tag: "Python",
+      tags: ["Python", "p5.js"],
+      match: "any",
       gachaOnly: true,
     });
     expect(
-      buildGalleryFilterSearch({ query: "", status: "all", tag: "", gachaOnly: false }, encoded),
+      buildGalleryFilterSearch(
+        { query: "", status: "all", tags: [], match: "all", gachaOnly: false },
+        encoded,
+      ),
     ).toBe("?utm_source=discord");
     expect(parseGalleryFilterSearch("?status=invalid")).toEqual({
       query: "",
       status: "all",
-      tag: "",
+      tags: [],
+      match: "all",
       gachaOnly: false,
     });
-    expect(buildGalleryFilterSearch({ query: "", status: "all", tag: "", gachaOnly: false })).toBe(
-      "",
-    );
+    expect(
+      buildGalleryFilterSearch({
+        query: "",
+        status: "all",
+        tags: [],
+        match: "all",
+        gachaOnly: false,
+      }),
+    ).toBe("");
+    expect(parseGalleryFilterSearch("?tag=React&tag=%20react%20&tag=&match=invalid").tags).toEqual([
+      "React",
+    ]);
   });
 
   it("restores gallery search only when coming directly from the gallery page", () => {
@@ -193,10 +223,19 @@ describe("tag selection", () => {
     expect(isSameNormalizedTag("Ｐｙｔｈｏｎ", "Python")).toBe(true);
     expect(isSameNormalizedTag("", "Python")).toBe(false);
     const html = renderToStaticMarkup(
-      <TagFilter tags={getPostTags(posts)} selectedTag="React" onChange={() => {}} />,
+      <TagFilter
+        tags={[...getPostTags(posts), "p5.js"]}
+        selectedTags={["React", "Python"]}
+        match="any"
+        onChange={() => {}}
+        onMatchChange={() => {}}
+      />,
     );
-    expect(html).toContain('for="gallery-tag"');
-    expect(html).toContain('<option value="React" selected="">React</option>');
+    expect(html).toContain("タグで絞る");
+    expect(html).toContain("p5.js");
+    expect(html).toContain("Reactの絞り込みを解除");
+    expect(html).toContain('aria-pressed="true">いずれかを含む');
+    expect(html).not.toContain("すべてのタグ");
   });
 });
 describe("開発中の挑戦", () => {
