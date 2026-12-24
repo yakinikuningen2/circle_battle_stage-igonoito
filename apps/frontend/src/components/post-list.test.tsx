@@ -139,9 +139,10 @@ describe("filterPosts", () => {
     expect(filterPosts(posts, "#Go", "all")).toEqual([]);
     expect(filterPosts(posts, "#Google", "all")).toEqual([]);
     expect(filterPosts(posts, "#Tailwind CSS", "all")).toEqual([posts[2]]);
-    expect(filterPosts(posts, "#Cloudflare Workers", "all")).toEqual([posts[2]]);
-    expect(filterPosts(posts, "#React Native", "all")).toEqual([posts[2]]);
-    expect(filterPosts(posts, "第1回 #Tailwind CSS", "all")).toEqual([posts[2]]);
+    expect(filterPosts(posts, "#Tailwind  CSS", "all")).toEqual([posts[2]]);
+    expect(filterPosts(posts, "#Cloudflare   Workers", "all")).toEqual([posts[2]]);
+    expect(filterPosts(posts, "#React\u3000Native", "all")).toEqual([posts[2]]);
+    expect(filterPosts(posts, "第1回  #Tailwind  CSS", "all")).toEqual([posts[2]]);
     expect(filterPosts(posts, "hibana Python", "all")).toEqual([posts[1]]);
     expect(filterPosts(posts, "momijyu", "all")).toEqual([posts[0], posts[1]]);
     expect(filterPosts(posts, "github", "all")).toEqual([]);
