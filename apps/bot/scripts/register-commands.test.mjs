@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   EDIT_COMMAND,
   GACHA_COMMAND,
+  GACHA_ACTIVITY_COMMAND,
   GATEWAY_REGISTER_COMMAND,
   CHALLENGE_COMMAND,
   PROFILE_COMMAND,
@@ -77,6 +78,26 @@ describe("registerCommand / registerCommands", () => {
     const payload = JSON.parse(fetchFn.mock.calls[0][1].body);
     expect(payload).toEqual(GATEWAY_REGISTER_COMMAND);
     expect(payload).not.toHaveProperty("options");
+  });
+
+  it("registers only the opt-in guild Activity command, without touching standard commands", async () => {
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValue(Response.json({ id: "790", name: "gacha-activity", type: 1 }));
+    await registerCommands({ ...env, DISCORD_GACHA_ACTIVITY_ENABLED: "true" }, fetchFn, "activity");
+    expect(fetchFn).toHaveBeenCalledOnce();
+    const [url, options] = fetchFn.mock.calls[0];
+    expect(url).toBe("https://discord.com/api/v10/applications/123/guilds/456/commands");
+    expect(options.method).toBe("POST");
+    expect(JSON.parse(options.body)).toEqual(GACHA_ACTIVITY_COMMAND);
+  });
+
+  it("does not register an Activity command unless explicitly enabled", async () => {
+    const fetchFn = vi.fn();
+    await expect(registerCommands(env, fetchFn, "activity")).rejects.toThrow(
+      "DISCORD_GACHA_ACTIVITY_ENABLED",
+    );
+    expect(fetchFn).not.toHaveBeenCalled();
   });
 
   it("rejects invalid configuration before a request", async () => {

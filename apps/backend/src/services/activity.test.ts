@@ -3,7 +3,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import type { Pool } from "pg";
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { createApp } from "../app";
-import { transition } from "./gacha";
+import { transition, transitionWebStart } from "./gacha";
 import { commitPostCreation } from "./post-write-service";
 
 const empty: GachaState = { active: null, history: [], completedPostId: null };
@@ -22,6 +22,30 @@ const postId = crypto.randomUUID();
 afterEach(() => vi.useRealTimers());
 
 describe("お題ガチャ", () => {
+  it("does not reopen the same Web challenge after retirement or completion", () => {
+    const draft = {
+      draw: first.history[0]!,
+      previous: null,
+      previousConsumed: false,
+      completedPostId: null,
+    };
+    const challenger = { displayName: "小鳥", avatar: null };
+    const accepted = transitionWebStart(empty, draft, challenger, now).state;
+    expect(accepted.active).toMatchObject({ id, challenger, endsAt: null });
+    expect(transitionWebStart(accepted, draft, challenger, now).started).toBe(false);
+    const retired = transition(accepted, { type: "retire", id }, now);
+    expect(() => transitionWebStart(retired, draft, challenger, now)).toThrow();
+    const done = {
+      ...accepted,
+      active: null,
+      completedPostId: postId,
+      history: [{ ...draft.draw, consumed: true as const }],
+    };
+    expect(() => transitionWebStart(done, draft, challenger, now)).toThrow();
+    const deleted = { ...done, completedPostId: null };
+    expect(() => transitionWebStart(deleted, draft, challenger, now)).toThrow();
+  });
+
   it("登録作品の削除後も完了した履歴では再確定できない", () => {
     const removed = { ...first, history: [{ ...first.history[0]!, consumed: true as const }] };
     expect(() => transition(removed, { type: "start", id, minutes: null }, now)).toThrow();
@@ -32,6 +56,7 @@ describe("お題ガチャ", () => {
   it("固定した要素を維持し、直近10件を保存する", () => {
     let state = first;
     for (let i = 0; i < 12; i++) {
+      const before = state.history[0]!.rule;
       state = transition(
         state,
         {
@@ -42,6 +67,7 @@ describe("お題ガチャ", () => {
         },
         now,
       );
+      expect(state.history[0]!.rule).not.toBe(before);
     }
     expect(state.history).toHaveLength(10);
     expect(state.history[0]).toMatchObject({
@@ -49,10 +75,9 @@ describe("お題ガチャ", () => {
       format: first.history[0]!.format,
       level: "chaos",
     });
-    expect(state.history[0]!.rule).not.toBe(first.history[0]!.rule);
     expect(() => transition(state, { type: "start", id, minutes: null }, now)).toThrow();
   });
-  it("特殊条件を固定した状態で難易度を変えて引き直しても保存される難易度と特殊条件が一致する", () => {
+  it("旧クライアントの抽選指定でも、固定した条件と保存済みのlevelは維持する", () => {
     const easyDraw = transition(
       empty,
       { type: "draw", level: "easy", previous: null, locked: [] },

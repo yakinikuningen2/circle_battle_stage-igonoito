@@ -30,10 +30,15 @@ export const PROFILE_COMMAND = {
   type: 1,
 };
 
-export const GACHA_COMMAND = { name: "gacha", description: "3カテゴリのお題を引きます", type: 1 };
+export const GACHA_COMMAND = { name: "gacha", description: "LOGのお題ガチャを開きます", type: 1 };
 export const CHALLENGE_COMMAND = {
   name: "challenge",
   description: "現在の挑戦を確認・リタイアします",
+  type: 1,
+};
+export const GACHA_ACTIVITY_COMMAND = {
+  name: "gacha-activity",
+  description: "お題ガチャを Discord Activity で開きます",
   type: 1,
 };
 export const GUILD_COMMANDS = [
@@ -80,7 +85,14 @@ export const registerCommands = async (
   fetchFn = globalThis.fetch,
   mode = "worker",
 ) => {
-  if (mode !== "gateway" && mode !== "worker") throw new Error("Use --worker or --gateway");
+  if (mode === "activity") {
+    if (env.DISCORD_GACHA_ACTIVITY_ENABLED !== "true") {
+      throw new Error("DISCORD_GACHA_ACTIVITY_ENABLED must be true for --activity");
+    }
+    return [await registerCommand(env, fetchFn, GACHA_ACTIVITY_COMMAND)];
+  }
+  if (mode !== "gateway" && mode !== "worker")
+    throw new Error("Use --worker, --gateway or --activity");
   const commands = mode === "gateway" ? [GATEWAY_REGISTER_COMMAND] : GUILD_COMMANDS;
   const registered = [];
   // 他コマンドを一括置換しないため PUT ではなくコマンド単位の POST で個別 upsert する
@@ -97,7 +109,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       ? "worker"
       : args[0] === "--gateway"
         ? "gateway"
-        : "";
+        : args[0] === "--activity"
+          ? "activity"
+          : "";
   registerCommands(process.env, globalThis.fetch, args.length <= 1 ? mode : "")
     .then((commands) => console.log(JSON.stringify({ ok: true, commands })))
     .catch(() => {

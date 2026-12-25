@@ -7,7 +7,7 @@ export const INTERACTION_TYPE = {
   MODAL_SUBMIT: 5,
 } as const;
 
-export const APPLICATION_COMMAND_TYPE = { CHAT_INPUT: 1 } as const;
+export const APPLICATION_COMMAND_TYPE = { CHAT_INPUT: 1, PRIMARY_ENTRY_POINT: 4 } as const;
 
 export const INTERACTION_RESPONSE_TYPE = {
   PONG: 1,
@@ -16,6 +16,7 @@ export const INTERACTION_RESPONSE_TYPE = {
   DEFERRED_UPDATE_MESSAGE: 6,
   UPDATE_MESSAGE: 7,
   MODAL: 9,
+  LAUNCH_ACTIVITY: 12,
 } as const;
 
 export const DISCORD_COMPONENT_TYPE = {
@@ -31,6 +32,7 @@ export const BUTTON_STYLE = {
   SECONDARY: 2,
   SUCCESS: 3,
   DANGER: 4,
+  LINK: 5,
 } as const;
 
 export const TEXT_INPUT_STYLE = {

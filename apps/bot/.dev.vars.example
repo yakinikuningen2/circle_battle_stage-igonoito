@@ -4,3 +4,7 @@ DISCORD_GUILD_ID=
 DISCORD_ALLOWED_CHANNEL_ID=
 DISCORD_ALLOWED_ROLE_ID=
 INTERNAL_API_SECRET=
+# Activity: enable only after configuring URL Mapping on the same Discord application.
+DISCORD_GACHA_ACTIVITY_ENABLED=false
+# Public HTTPS origin of LOG for /gacha. Use the same origin as the web backend.
+LOG_WEB_ORIGIN=

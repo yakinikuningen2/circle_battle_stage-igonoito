@@ -1,0 +1,725 @@
+.launcher {
+  display: flex;
+  justify-content: center;
+  margin: 0.75rem 0;
+}
+.trigger {
+  display: inline-flex;
+  gap: 0.5rem;
+  align-items: center;
+  min-height: 44px;
+  border: 1px solid #ec927f;
+  border-radius: 999px;
+  padding: 0.55rem 1.15rem;
+  color: #ffefda;
+  background: #48232b;
+  font-weight: 750;
+  transition: background-color 160ms ease;
+}
+.trigger:hover {
+  background: #69313a;
+}
+.triggerIcon {
+  color: #ffb48a;
+}
+.dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(25rem, calc(100% - 1.5rem));
+  max-width: none;
+  max-height: calc(100dvh - 1.5rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 3px solid #822c2e;
+  border-radius: 1.35rem;
+  padding: clamp(0.875rem, 4vw, 1.35rem);
+  background: radial-gradient(ellipse at 50% 45%, #fff8df 20%, #fde4ba 100%);
+  color: #542b24;
+  box-shadow:
+    0 22px 65px #090706b0,
+    inset 0 0 0 3px #ffefcf;
+  scrollbar-color: #b66d55 #ffe9bf;
+}
+.dialog::backdrop {
+  background: rgb(8 10 22 / 0.72);
+}
+.header {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: 1rem;
+}
+.eyebrow {
+  margin: 0 0 0.3rem;
+  color: #923b32;
+  font: 700 0.63rem/1.3 var(--font-mono, monospace);
+  letter-spacing: 0.13em;
+}
+.header h2 {
+  margin: 0;
+  font-size: clamp(1.5rem, 7vw, 1.95rem);
+  font-weight: 900;
+  letter-spacing: -0.025em;
+}
+.close {
+  flex: 0 0 44px;
+  height: 44px;
+  border: 1px solid #b56a56;
+  border-radius: 50%;
+  background: #fff0cf;
+  color: #612e29;
+  font: 700 1.5rem/1 sans-serif;
+}
+.close:hover {
+  background: #f6cdae;
+}
+.machine {
+  margin: 0.55rem auto 0;
+  max-width: 15.5rem;
+}
+.machine svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.balls {
+  transform-origin: 160px 142px;
+}
+.crank {
+  transform-origin: 160px 249px;
+}
+.capsule {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.capsule[data-visible="false"] {
+  visibility: hidden;
+}
+.capsuleTop,
+.capsuleBottom {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.machine[data-phase="drawing"] .balls {
+  animation: mix 650ms ease-in-out both;
+}
+.machine[data-phase="drawing"] .crank {
+  animation: crank 650ms cubic-bezier(0.33, 0.05, 0.35, 1) both;
+}
+.machine[data-phase="drawing"] .capsule {
+  animation: drop 1150ms cubic-bezier(0.45, 0.03, 0.55, 1) both;
+}
+.seamFlash,
+.seamLine {
+  opacity: 0;
+  filter: drop-shadow(0 0 3px #fff482);
+}
+.machine[data-phase="opening"] .capsule {
+  animation: liftAndRattle 900ms ease both;
+}
+.machine[data-phase="opening"] :is(.seamFlash, .seamLine) {
+  animation: flashSeam 900ms ease-out both;
+}
+.machine[data-phase="opening"] .capsuleTop {
+  animation: splitLeft 900ms ease-out both;
+}
+.machine[data-phase="opening"] .capsuleBottom {
+  animation: splitRight 900ms ease-out both;
+}
+@keyframes crank {
+  0% {
+    transform: rotate(0);
+  }
+  13% {
+    transform: rotate(-13deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+@keyframes mix {
+  0%,
+  100% {
+    transform: translate(0) rotate(0);
+  }
+  30% {
+    transform: translate(2px, -3px) rotate(3deg);
+  }
+  58% {
+    transform: translate(-2px, -5px) rotate(-3deg);
+  }
+  78% {
+    transform: translate(1px, 1px) rotate(1.5deg);
+  }
+}
+@keyframes drop {
+  0%,
+  49% {
+    transform: translate(15px, -74px) rotate(-56deg) scale(0.58);
+    opacity: 0;
+  }
+  51% {
+    opacity: 1;
+  }
+  76% {
+    transform: translate(-4px, 2px) rotate(12deg) scale(0.9);
+    opacity: 1;
+  }
+  87% {
+    transform: translate(1px, -6px) rotate(-7deg) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(0) rotate(0) scale(1);
+    opacity: 1;
+  }
+}
+@keyframes liftAndRattle {
+  0% {
+    transform: translate(0, 0) scale(1);
+  }
+  21% {
+    transform: translate(0, -94px) scale(2.15);
+  }
+  27% {
+    transform: translate(-3px, -95px) rotate(-13deg) scale(2.15);
+  }
+  33% {
+    transform: translate(4px, -92px) rotate(13deg) scale(2.15);
+  }
+  39% {
+    transform: translate(-4px, -96px) rotate(-11deg) scale(2.15);
+  }
+  45% {
+    transform: translate(2px, -94px) rotate(8deg) scale(2.15);
+  }
+  52%,
+  100% {
+    transform: translate(0, -94px) scale(2.15);
+  }
+}
+@keyframes flashSeam {
+  0%,
+  49%,
+  70%,
+  100% {
+    opacity: 0;
+  }
+  55%,
+  61% {
+    opacity: 1;
+  }
+}
+@keyframes splitLeft {
+  0%,
+  59% {
+    transform: none;
+    opacity: 1;
+  }
+  72% {
+    transform: translate(-21px, -4px) rotate(-24deg);
+    opacity: 1;
+  }
+  82%,
+  100% {
+    transform: translate(-30px, 3px) rotate(-38deg);
+    opacity: 0;
+  }
+}
+@keyframes splitRight {
+  0%,
+  59% {
+    transform: none;
+    opacity: 1;
+  }
+  72% {
+    transform: translate(21px, -4px) rotate(24deg);
+    opacity: 1;
+  }
+  82%,
+  100% {
+    transform: translate(30px, 3px) rotate(38deg);
+    opacity: 0;
+  }
+}
+@keyframes ticketPop {
+  0% {
+    transform: translateY(12px) scale(0.84);
+    opacity: 0;
+  }
+  62% {
+    transform: translateY(0) scale(1.03);
+    opacity: 1;
+  }
+  100% {
+    transform: none;
+    opacity: 1;
+  }
+}
+.status {
+  min-height: 1.55em;
+  margin: 0.45rem 0 0.7rem;
+  text-align: center;
+  font-size: 0.83rem;
+  font-weight: 680;
+}
+.primary {
+  width: 100%;
+  min-height: 46px;
+  border: 2px solid #852d31;
+  border-radius: 0.65rem;
+  background: #af3835;
+  padding: 0.65rem 0.8rem;
+  color: #fffdfa;
+  font-weight: 800;
+  box-shadow: 0 3px 0 #7d272a;
+  transition: background-color 160ms ease;
+}
+.primary:hover:not(:disabled) {
+  background: #902a2e;
+}
+.primary:disabled {
+  background: #79514a;
+  cursor: wait;
+}
+.close:focus-visible,
+.primary:focus-visible {
+  outline: 3px solid #183c53;
+  outline-offset: 3px;
+}
+.hint {
+  margin: 0.85rem 0 0;
+  color: #663d32;
+  font-size: 0.75rem;
+  line-height: 1.65;
+  text-align: center;
+}
+.hint code {
+  white-space: nowrap;
+  font-weight: 750;
+}
+.ticket {
+  animation: ticketPop 340ms cubic-bezier(0.22, 0.74, 0.36, 1) both;
+  margin: 0.7rem 0 0.95rem;
+  border: 1px dashed #ad6750;
+  border-radius: 0.75rem;
+  padding: 0.85rem;
+  background: #fff4d9;
+}
+.ticket h3 {
+  font-size: 1rem;
+  font-weight: 850;
+  color: #8d332f;
+  margin: 0 0 0.35rem;
+}
+.ticket dl {
+  margin: 0;
+}
+.copy {
+  min-height: 44px;
+  border: 1px solid #ad6750;
+  border-radius: 0.5rem;
+  background: #fff8e7;
+  color: #71372c;
+  padding-inline: 0.75rem;
+  margin-top: 0.25rem;
+  font-size: 0.8rem;
+  font-weight: 750;
+}
+.copy:hover {
+  background: #f9e0bd;
+}
+.ticketRow {
+  display: grid;
+  grid-template-columns: 5.15rem minmax(0, 1fr);
+  gap: 0.4rem;
+  align-items: baseline;
+  border-top: 1px solid #eec29b;
+  padding: 0.45rem 0;
+}
+.ticketRow dt {
+  font-size: 0.74rem;
+  font-weight: 750;
+  color: #754438;
+}
+.ticketRow dd {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 850;
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ticket,
+  .machine[data-phase]
+    :is(.balls, .crank, .capsule, .capsuleTop, .capsuleBottom, .seamFlash, .seamLine) {
+    animation: none;
+  }
+  .primary,
+  .trigger {
+    transition: none;
+  }
+}
+
+/* Standalone Discord Activity; the gallery modal keeps its original skin. */
+.activity {
+  width: 100%;
+  min-height: 100dvh;
+  box-sizing: border-box;
+  display: grid;
+  place-items: safe center;
+  padding: clamp(0.625rem, 3vw, 1.5rem);
+  color-scheme: dark;
+  background: radial-gradient(ellipse at 50% 25%, #272943 0%, #191a21 65%);
+  color: #f1f1f8;
+  font:
+    500 1rem/1.45 system-ui,
+    "Yu Gothic UI",
+    sans-serif;
+}
+
+.activity *,
+.activity *::before,
+.activity *::after {
+  box-sizing: border-box;
+}
+
+.activityPanel {
+  width: min(100%, 25rem);
+  border: 1px solid #3d4158;
+  border-radius: 1rem;
+  padding: clamp(0.85rem, 4vw, 1.35rem);
+  background: #242530;
+  box-shadow: 0 20px 64px #101016b3;
+}
+
+.activityIdentity {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.activityMark {
+  display: grid;
+  flex: 0 0 2.65rem;
+  height: 2.65rem;
+  place-items: center;
+  border-radius: 0.72rem;
+  background: #393d69;
+  color: #b1b9ff;
+}
+
+.activityMark svg {
+  width: 1.3rem;
+  height: 1.3rem;
+}
+
+.activity .eyebrow {
+  color: #aeb7fe;
+}
+
+.activity h1 {
+  margin: 0;
+  color: #f5f5fa;
+  font-size: clamp(1.42rem, 6vw, 1.95rem);
+  font-weight: 810;
+  line-height: 1.25;
+}
+
+.activity .machine {
+  margin: 0.55rem auto 0;
+  max-width: min(12rem, 37dvh);
+}
+
+.activity .balls {
+  transform-origin: 160px 112px;
+}
+
+.activityChamber {
+  transition: opacity 190ms ease;
+}
+
+.activity .machine[data-phase="opening"] .activityChamber {
+  opacity: 0.58;
+}
+
+.activity .capsule {
+  --capsule-bottom: #727dfa;
+  --capsule-top: #c0c7ff;
+  --capsule-edge: #3b428d;
+  --capsule-reflection: #f0f1ff;
+  --capsule-flash: #e0e5ff;
+}
+
+.activity .status {
+  color: #dddfee;
+}
+
+.activity .hint {
+  color: #c0c3d5;
+}
+
+.activity .hint code {
+  color: #e3e6ff;
+  background: #363950;
+  padding: 0.08rem 0.3rem;
+  border-radius: 0.25rem;
+}
+
+.activity button {
+  cursor: pointer;
+  font: inherit;
+  font-weight: 750;
+}
+
+.activity .primary {
+  border: 0;
+  border-radius: 0.55rem;
+  background: #4f5be1;
+  color: #fff;
+  box-shadow: none;
+}
+
+.activity .primary:hover:not(:disabled) {
+  background: #414dca;
+}
+
+.activity .primary:disabled {
+  background: #414565;
+  color: #eef0fa;
+  cursor: wait;
+}
+
+.activity :is(.primary, .copy):focus-visible {
+  outline: 2px solid #bdc5ff;
+  outline-offset: 3px;
+}
+
+.activity .ticket {
+  border: 1px solid #484f80;
+  background: #292e48;
+}
+
+.activity .ticket h3,
+.activity .ticketRow dt {
+  color: #cbd1ff;
+}
+
+.activity .ticketRow {
+  border-top-color: #41496e;
+}
+
+.activity .copy {
+  border-color: #505988;
+  background: #353e66;
+  color: #f1f2ff;
+}
+
+.activity .copy:hover {
+  background: #434e7e;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .activityChamber {
+    transition: none;
+  }
+}
+
+.activityCrank {
+  transform-origin: 160px 226px;
+}
+.activity .machine[data-phase="drawing"] .activityCrank {
+  animation: crank 650ms cubic-bezier(0.33, 0.05, 0.35, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .activity .machine[data-phase="drawing"] .activityCrank {
+    animation: none;
+  }
+}
+
+/* Keep the draw controls inside Discord's short landscape Activity canvas. */
+@media (min-width: 34rem) and (max-height: 38rem) {
+  .activity {
+    padding: clamp(0.625rem, 3dvh, 1rem);
+  }
+
+  .activityPanel {
+    display: grid;
+    width: min(100%, 42rem);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+    grid-template-rows: auto minmax(min-content, 1fr) auto minmax(min-content, 1fr);
+    grid-template-areas:
+      "header header"
+      "visual status"
+      "visual action"
+      "visual hint";
+    column-gap: clamp(0.875rem, 3vw, 1.5rem);
+    row-gap: 0.5rem;
+    padding: clamp(0.75rem, 3dvh, 1.15rem);
+  }
+
+  .activity .header {
+    grid-area: header;
+    margin-bottom: 0.15rem;
+  }
+
+  .activity .machine,
+  .activity .ticket {
+    grid-area: visual;
+    align-self: center;
+    margin: 0;
+  }
+
+  .activity .machine {
+    width: min(100%, 12rem, 42dvh);
+    max-width: none;
+    justify-self: center;
+  }
+
+  .activity .status {
+    grid-area: status;
+    align-self: end;
+  }
+
+  .activity .primary {
+    grid-area: action;
+  }
+
+  .activity .hint {
+    grid-area: hint;
+    align-self: start;
+  }
+
+  .activity :is(.status, .hint) {
+    margin: 0;
+    text-align: start;
+  }
+}
+
+/* Compact phones still get one column and can scroll if the canvas is tiny. */
+@media (max-width: 33.999rem) and (max-height: 38rem) {
+  .activity {
+    padding: 0.625rem;
+  }
+
+  .activityPanel {
+    padding: 0.75rem;
+  }
+
+  .activity .machine {
+    max-width: min(11rem, 32dvh);
+    margin-top: 0.25rem;
+  }
+
+  .activity .status {
+    margin: 0.35rem 0 0.55rem;
+  }
+
+  .activity .hint {
+    margin-top: 0.625rem;
+  }
+}
+
+@media (max-height: 28rem) {
+  .activityMark {
+    flex-basis: 2.125rem;
+    height: 2.125rem;
+  }
+
+  .activity .eyebrow {
+    margin-bottom: 0.12rem;
+  }
+
+  .activity h1 {
+    font-size: 1.4rem;
+  }
+
+  .activity .hint {
+    line-height: 1.4;
+  }
+
+  .activity .ticket {
+    padding: 0.5rem;
+  }
+
+  .activity .ticket h3 {
+    margin-bottom: 0.16rem;
+    line-height: 1.25;
+  }
+
+  .activity .ticketRow {
+    padding-block: 0.2rem;
+  }
+
+  .activity .ticketRow dd {
+    font-size: 0.93rem;
+    line-height: 1.3;
+  }
+
+  .activity .copy {
+    margin-top: 0.15rem;
+    font-size: 0.85rem;
+  }
+}
+
+@media (max-width: 33.999rem) and (max-height: 28rem) {
+  .activityPanel {
+    padding: 0.65rem;
+  }
+
+  .activity .ticket {
+    margin-block: 0.35rem 0.5rem;
+  }
+
+  .activity .hint {
+    margin-top: 0.5rem;
+  }
+}
+
+/* The same physical SVG is reused by LOG, without changing the Activity skin. */
+.logMachine[data-phase="drawing"] svg {
+  animation: machineShake 520ms ease-in-out both;
+}
+.logMachine[data-phase="drawing"] .activityCrank {
+  animation: crank 650ms cubic-bezier(0.33, 0.05, 0.35, 1) both;
+}
+.logMachine[data-phase="drawing"] .balls > g {
+  animation: hopperBounce 390ms ease-in-out 2 alternate;
+}
+.logMachine[data-phase="drawing"] .balls > g:nth-child(2n) {
+  animation-delay: 60ms;
+}
+.logMachine {
+  margin: 0;
+}
+@keyframes machineShake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20%,
+  65% {
+    transform: translateX(-3px) rotate(-1deg);
+  }
+  42%,
+  82% {
+    transform: translateX(3px) rotate(1deg);
+  }
+}
+@keyframes hopperBounce {
+  0%,
+  100% {
+    translate: 0;
+  }
+  40% {
+    translate: 0 -8px;
+  }
+  65% {
+    translate: 2px -4px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .logMachine[data-phase="drawing"] :is(svg, .activityCrank, .balls > g) {
+    animation: none;
+  }
+}

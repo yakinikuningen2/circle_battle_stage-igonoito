@@ -5,6 +5,8 @@ export interface BotWorkerConfig {
   channelId: string;
   roleId?: string;
   internalApiSecret: string;
+  gachaActivityEnabled: boolean;
+  gachaUrl?: string;
 }
 
 export interface BotWorkerRawBindings {
@@ -14,9 +16,22 @@ export interface BotWorkerRawBindings {
   DISCORD_ALLOWED_CHANNEL_ID?: string;
   DISCORD_ALLOWED_ROLE_ID?: string;
   INTERNAL_API_SECRET?: string;
+  DISCORD_GACHA_ACTIVITY_ENABLED?: string;
+  LOG_WEB_ORIGIN?: string;
 }
 
 const MAX_SNOWFLAKE = 18_446_744_073_709_551_615n;
+
+// A bad/missing LOG setting must not break /register, /challenge or Discord PING.
+function gachaUrl(value: string | undefined): string | undefined {
+  const origin = value?.trim();
+  if (!origin || !/^https:\/\/[^/?#@\s\\]+\/?$/i.test(origin)) return;
+  try {
+    return new URL("/?gacha=1", origin).href;
+  } catch {
+    return;
+  }
+}
 
 const parseSnowflake = (value: string | undefined): string | null => {
   const trimmed = value?.trim();
@@ -85,6 +100,8 @@ export const readBotWorkerConfig = (
       channelId,
       roleId,
       internalApiSecret,
+      gachaActivityEnabled: env.DISCORD_GACHA_ACTIVITY_ENABLED === "true",
+      gachaUrl: gachaUrl(env.LOG_WEB_ORIGIN),
     },
   };
 };

@@ -11,13 +11,18 @@
     "lint": "eslint .",
     "test": "vitest run --passWithNoTests",
     "build:workers-poc": "vite build",
-    "preview:workers-poc": "vite preview"
+    "preview:workers-poc": "vite preview",
+    "dev:discord-activity": "vite --config vite.discord-activity.config.ts",
+    "build:discord-activity": "vite build --config vite.discord-activity.config.ts",
+    "preview:discord-activity": "vite preview --config vite.discord-activity.config.ts"
   },
   "dependencies": {
+    "@discord/embedded-app-sdk": "2.5.0",
     "@logeek/shared": "workspace:*",
     "@radix-ui/react-slot": "^1.5.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "motion": "15.0.3",
     "next": "^15.1.7",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

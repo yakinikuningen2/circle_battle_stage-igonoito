@@ -12,6 +12,7 @@ import {
   CHALLENGE_COMMAND_NAME,
   GACHA_PREFIX,
   processGacha,
+  webGachaLink,
   activeChallenge,
 } from "./gacha";
 import {
@@ -741,6 +742,29 @@ export const createBotApp = (
       }
     }
 
+    // Activityは既存の署名・ギルド・チャンネル・ロール検証を通った操作からだけ起動する。
+    if (
+      interaction.type === INTERACTION_TYPE.APPLICATION_COMMAND &&
+      "data" in interaction &&
+      "name" in interaction.data &&
+      (interaction.data.type === APPLICATION_COMMAND_TYPE.PRIMARY_ENTRY_POINT ||
+        (interaction.data.type === APPLICATION_COMMAND_TYPE.CHAT_INPUT &&
+          interaction.data.name === "gacha-activity"))
+    ) {
+      if (interaction.application_id !== config.clientId || !interaction.member?.user?.id) {
+        return c.json(buildEphemeralMessageResponse(PERMISSION_DENIED_MESSAGE), 200);
+      }
+      if (!config.gachaActivityEnabled) {
+        return c.json(
+          buildEphemeralMessageResponse(
+            "お題ガチャのActivityは現在無効です。挑戦は /gacha を使ってください。",
+          ),
+          200,
+        );
+      }
+      return c.json({ type: INTERACTION_RESPONSE_TYPE.LAUNCH_ACTIVITY }, 200);
+    }
+
     // Discord署名と操作権限の検証後だけ、本人専用パネルを作成・更新する。
     if (
       (interaction.type === INTERACTION_TYPE.APPLICATION_COMMAND &&
@@ -755,7 +779,22 @@ export const createBotApp = (
         interaction.data.custom_id.startsWith(GACHA_PREFIX))
     ) {
       const discordId = interaction.member?.user?.id;
-      if (!discordId) return c.json(buildEphemeralMessageResponse(PERMISSION_DENIED_MESSAGE), 200);
+      if (!discordId || interaction.application_id !== config.clientId)
+        return c.json(buildEphemeralMessageResponse(PERMISSION_DENIED_MESSAGE), 200);
+      // The link contains no user credentials. Launching does not draw or register anything.
+      if ("name" in interaction.data && interaction.data.name === GACHA_COMMAND_NAME) {
+        return c.json(
+          {
+            type: INTERACTION_RESPONSE_TYPE.CHANNEL_MESSAGE_WITH_SOURCE,
+            data: {
+              ...webGachaLink(config.gachaUrl),
+              flags: EPHEMERAL_FLAG,
+              allowed_mentions: { parse: [] },
+            },
+          },
+          200,
+        );
+      }
       const binding = c.env.BACKEND;
       if (!binding)
         return c.json(
@@ -775,13 +814,7 @@ export const createBotApp = (
         discordId,
         interaction.id,
         input,
-        {
-          displayName: resolveDiscordDisplayName(interaction) ?? "メンバー",
-          avatar: interaction.member?.avatar ?? interaction.member?.user?.avatar ?? null,
-          ...(interaction.member?.avatar && interaction.guild_id
-            ? { guildId: interaction.guild_id }
-            : {}),
-        },
+        config.gachaUrl,
       );
       safeWaitUntil(
         c,
