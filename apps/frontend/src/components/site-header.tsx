@@ -31,7 +31,7 @@ export function SiteHeader() {
       <div className="shell header-inner">
         <Link className="brand" href="/" onClick={handleHomeReset}>
           <span className="brand-mark" aria-hidden="true" />
-          <span>LOG</span>
+          <span className="sr-only">LOG</span>
         </Link>
         <DiscordAccount
           pathname={pathname}
