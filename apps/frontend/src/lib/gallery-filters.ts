@@ -8,6 +8,22 @@ export function normalizeGalleryText(value: string): string {
   return value.normalize("NFKC").toLocaleLowerCase("ja");
 }
 
+export function normalizeGallerySearchText(value: string): string {
+  return normalizeGalleryText(value).trim().replace(/\s+/g, " ");
+}
+
+export interface ClickModifierState {
+  button: number;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+}
+
+export function isUnmodifiedPrimaryClick(event: ClickModifierState): boolean {
+  return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+}
+
 export function isSameNormalizedTag(left: string, right: string): boolean {
   const key = normalizeGalleryText(left).trim();
   return key !== "" && key === normalizeGalleryText(right).trim();
@@ -73,18 +89,13 @@ export function resolveBackToGalleryHref(referrer: string, currentOrigin: string
 }
 
 export function navigateOnPrimaryClick(
-  event: {
-    button: number;
-    metaKey: boolean;
-    ctrlKey: boolean;
-    shiftKey: boolean;
-    altKey: boolean;
+  event: ClickModifierState & {
     preventDefault: () => void;
   },
   path: string,
   beforeNavigate?: () => void,
 ): void {
-  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+  if (!isUnmodifiedPrimaryClick(event)) {
     return;
   }
   event.preventDefault();

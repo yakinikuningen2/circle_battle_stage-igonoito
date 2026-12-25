@@ -1,15 +1,27 @@
 "use client";
+import type { MouseEvent } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { GALLERY_RESET_EVENT } from "@/lib/gallery-filters";
+import {
+  GALLERY_RESET_EVENT,
+  isUnmodifiedPrimaryClick,
+  type ClickModifierState,
+} from "@/lib/gallery-filters";
 import { WEB_CHALLENGE_STARTED_EVENT } from "@/lib/post-events";
 import { DiscordAccount } from "./discord-account";
 import { LogGacha } from "./log-gacha";
 
+export function shouldResetGalleryOnHeaderClick(
+  pathname: string,
+  event: ClickModifierState,
+): boolean {
+  return pathname === "/" && isUnmodifiedPrimaryClick(event);
+}
+
 export function SiteHeader() {
   const pathname = usePathname();
-  const handleHomeReset = () => {
-    if (pathname === "/") {
+  const handleHomeReset = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (shouldResetGalleryOnHeaderClick(pathname, event)) {
       window.dispatchEvent(new Event(GALLERY_RESET_EVENT));
     }
   };

@@ -11,6 +11,7 @@ import {
   buildGalleryFilterSearch,
   GALLERY_RESET_EVENT,
   isSameNormalizedTag,
+  normalizeGallerySearchText,
   normalizeGalleryText,
   parseGalleryFilterSearch,
   type GalleryTagMatch,
@@ -44,7 +45,7 @@ function collectKnownNormalizedTags(posts: readonly PostResponse[]): string[] {
   const unique = new Set<string>();
   for (const post of posts) {
     for (const rawTag of post.tags) {
-      const normalized = normalizeGalleryText(rawTag).trim();
+      const normalized = normalizeGallerySearchText(rawTag);
       if (normalized) unique.add(normalized);
     }
   }
@@ -53,7 +54,7 @@ function collectKnownNormalizedTags(posts: readonly PostResponse[]): string[] {
 }
 
 function parseSearchTokens(query: string, knownTags: readonly string[]): SearchToken[] {
-  const normalized = normalizeGalleryText(query).trim();
+  const normalized = normalizeGallerySearchText(query);
   const tokens: SearchToken[] = [];
   let index = 0;
 
@@ -107,11 +108,11 @@ export function filterPosts(
 ): PostResponse[] {
   const knownTags = collectKnownNormalizedTags(posts);
   const tokens = parseSearchTokens(query, knownTags);
-  const selected = tags.map((tag) => normalizeGalleryText(tag).trim()).filter(Boolean);
+  const selected = tags.map((tag) => normalizeGallerySearchText(tag)).filter(Boolean);
   return posts.filter((post) => {
     if (gachaOnly && !post.prompt) return false;
     if (status !== "all" && post.status !== status) return false;
-    const normalizedTags = post.tags.map((value) => normalizeGalleryText(value).trim());
+    const normalizedTags = post.tags.map((value) => normalizeGallerySearchText(value));
     if (selected.length > 0) {
       const matches = (tag: string) => normalizedTags.includes(tag);
       if (!(match === "any" ? selected.some(matches) : selected.every(matches))) return false;
@@ -126,7 +127,7 @@ export function filterPosts(
       ...post.tags,
     ]
       .filter(Boolean)
-      .map(normalizeGalleryText);
+      .map(normalizeGallerySearchText);
 
     return tokens.every((token) => {
       if (token.kind === "anyTag") {

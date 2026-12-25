@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { SiteHeader } from "./site-header";
+import { shouldResetGalleryOnHeaderClick, SiteHeader } from "./site-header";
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/",
@@ -14,5 +14,16 @@ describe("SiteHeader", () => {
     expect(html).toContain("作品一覧");
     expect(html).toContain('href="/graph"');
     expect(html).toContain("技術マップ");
+  });
+
+  it("resets gallery filters only on unmodified primary clicks on the gallery route", () => {
+    const plain = { button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false };
+    expect(shouldResetGalleryOnHeaderClick("/", plain)).toBe(true);
+    expect(shouldResetGalleryOnHeaderClick("/graph", plain)).toBe(false);
+    expect(shouldResetGalleryOnHeaderClick("/", { ...plain, metaKey: true })).toBe(false);
+    expect(shouldResetGalleryOnHeaderClick("/", { ...plain, ctrlKey: true })).toBe(false);
+    expect(shouldResetGalleryOnHeaderClick("/", { ...plain, shiftKey: true })).toBe(false);
+    expect(shouldResetGalleryOnHeaderClick("/", { ...plain, altKey: true })).toBe(false);
+    expect(shouldResetGalleryOnHeaderClick("/", { ...plain, button: 1 })).toBe(false);
   });
 });
