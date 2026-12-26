@@ -298,10 +298,10 @@ input[type="search"]::-webkit-search-cancel-button {
 }
 
 .brand-mark {
-  inline-size: 32px;
-  block-size: 32px;
+  inline-size: 62px;
+  block-size: 34px;
   flex: none;
-  background: url("./logeek-mark.svg") center / contain no-repeat;
+  background: url("./log-mark.png") center / contain no-repeat;
 }
 
 .header-nav {
