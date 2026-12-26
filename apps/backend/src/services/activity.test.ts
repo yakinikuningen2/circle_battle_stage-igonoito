@@ -35,6 +35,7 @@ describe("お題ガチャ", () => {
   it("固定した要素を維持し、直近10件を保存する", () => {
     let state = first;
     for (let i = 0; i < 12; i++) {
+      const previousRule = state.history[0]!.rule;
       state = transition(
         state,
         {
@@ -45,6 +46,7 @@ describe("お題ガチャ", () => {
         },
         now,
       );
+      expect(state.history[0]!.rule).not.toBe(previousRule);
     }
     expect(state.history).toHaveLength(10);
     expect(state.history[0]).toMatchObject({
@@ -52,7 +54,6 @@ describe("お題ガチャ", () => {
       format: first.history[0]!.format,
       level: "easy",
     });
-    expect(state.history[0]!.rule).not.toBe(first.history[0]!.rule);
     expect(() => transition(state, { type: "start", id, minutes: null }, now)).toThrow();
   });
   it("旧難易度ボタンも同じカタログから引き、固定中の現行条件はそのまま残す", () => {
